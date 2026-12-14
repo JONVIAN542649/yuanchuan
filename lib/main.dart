@@ -21,6 +21,12 @@ void main(List<String> args) {
   final startInFloatingBar = args
       .any((argument) => argument == '--floating' || argument == '/floating');
   updateFailedOnLaunch = args.contains('--update-failed');
+  for (final argument in args) {
+    if (argument.startsWith('--updated-from=')) {
+      updatedFromVersion = argument.substring('--updated-from='.length);
+    }
+  }
+  UpdateService.cleanupAfterUpdate();
   final startSilent =
       args.any((argument) => argument == '--silent' || argument == '/silent');
   runApp(YuanChuanApp(

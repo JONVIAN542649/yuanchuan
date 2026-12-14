@@ -40,6 +40,15 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    final from = updatedFromVersion;
+    if (from != null) {
+      updatedFromVersion = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('已从 $from 更新到 $appVersion')));
+      });
+    }
     if (updateFailedOnLaunch) {
       updateFailedOnLaunch = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {

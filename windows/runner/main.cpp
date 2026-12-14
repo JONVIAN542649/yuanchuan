@@ -2,6 +2,9 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <cstdlib>
+#include <cwchar>
+
 #include "flutter_window.h"
 #include "utils.h"
 
@@ -11,6 +14,21 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
+  }
+
+  // After an in-app update the new copy starts while the old one is still
+  // exiting. Wait for it, otherwise the single-instance check below would see
+  // the old mutex, hand off to the dying process and quit.
+  if (command_line != nullptr) {
+    const wchar_t* flag = wcsstr(command_line, L"--wait-pid=");
+    if (flag != nullptr) {
+      const DWORD old_pid = static_cast<DWORD>(_wtol(flag + 11));
+      HANDLE old_process = ::OpenProcess(SYNCHRONIZE, FALSE, old_pid);
+      if (old_process != nullptr) {
+        ::WaitForSingleObject(old_process, 10000);
+        ::CloseHandle(old_process);
+      }
+    }
   }
 
   // Single instance: a second launch (shortcut double-click) asks the running

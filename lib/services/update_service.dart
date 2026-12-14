@@ -10,10 +10,24 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 当前版本。发版时与交付包版本号保持一致。
-const appVersion = '0.5.0';
+const appVersion = '0.5.1';
 
 /// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
 bool updateFailedOnLaunch = false;
+
+/// 刚由应用内更新启动：旧版本号（`--updated-from=x`），否则 null。
+String? updatedFromVersion;
+
+/// 被新文件顶替下来的旧文件后缀；新版启动后清理。
+const _oldSuffix = '.yc_old';
+
+/// 进程内替换时遇到被占用、改不了名的文件：退回安装脚本方案。
+class _LockedFileException implements Exception {
+  const _LockedFileException(this.path);
+  final String path;
+  @override
+  String toString() => '文件被占用：$path';
+}
 
 class ReleaseInfo {
   const ReleaseInfo({
@@ -276,6 +290,14 @@ class UpdateService {
     if (actual.toString() != hash) {
       throw StateError('安装前复验失败：SHA-256 不匹配');
     }
+    // 优先在进程内直接替换：不再依赖隐藏的 PowerShell 脚本（会被杀毒软件
+    // 静默拦截，出错也只写进没人看得到的日志）。失败原因会直接显示在更新弹窗里。
+    try {
+      await _installInProcess(packagePath);
+      return; // 成功时进程已退出，走不到这里
+    } on _LockedFileException catch (error) {
+      debugPrint('进程内替换遇到占用文件，改用安装脚本：$error');
+    }
     final exe = File(Platform.resolvedExecutable);
     final targetDir = exe.parent.path;
     final script =
@@ -306,6 +328,138 @@ class UpdateService {
     // 这里留 600ms 让脚本起来，然后直接结束进程（托盘图标由系统回收）。
     await Future<void>.delayed(const Duration(milliseconds: 600));
     exit(0);
+  }
+
+  /// 解压更新包：优先系统自带 tar.exe（Win10 1803+ 支持 zip），不行再用 PowerShell。
+  static Future<void> _extractZip(String zip, String to) async {
+    final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+    final tar = p.join(systemRoot, 'System32', 'tar.exe');
+    if (File(tar).existsSync()) {
+      final result = await Process.run(tar, ['-xf', zip, '-C', to]);
+      if (result.exitCode == 0) return;
+      debugPrint('tar 解压失败（${result.exitCode}）：${result.stderr}');
+    }
+    final escapedZip = zip.replaceAll("'", "''");
+    final escapedTo = to.replaceAll("'", "''");
+    final result = await Process.run('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "Expand-Archive -LiteralPath '$escapedZip' -DestinationPath '$escapedTo' -Force",
+    ]);
+    if (result.exitCode != 0) {
+      throw StateError('解压更新包失败：${result.stderr}');
+    }
+  }
+
+  static String _describeFsError(FileSystemException error) {
+    final code = error.osError?.errorCode;
+    if (code == 5) {
+      return '没有写入权限。原传装在需要管理员权限的目录（如 Program Files），'
+          '请把整个原传文件夹移到 D 盘或用户目录下再更新';
+    }
+    if (code == 32 || code == 33) return '文件被其他程序占用';
+    return error.osError?.message ?? error.message;
+  }
+
+  /// 进程内覆盖安装：
+  /// 1. 解压到临时目录；
+  /// 2. 把要替换的旧文件全部改名让位（Windows 允许给运行中的 exe/dll 改名）；
+  /// 3. 放入新文件；任何一步失败都整体回滚，原版本不受影响；
+  /// 4. 启动新版（新版先等本进程退出再做单实例检查），然后退出。
+  static Future<void> _installInProcess(String packagePath) async {
+    final exe = File(Platform.resolvedExecutable);
+    final targetDir = exe.parent.path;
+    final exeName = p.basename(exe.path);
+    final staging =
+        await Directory.systemTemp.createTemp('yuanchuan-staging-');
+    await _extractZip(packagePath, staging.path);
+    var src = staging;
+    final top = staging.listSync();
+    if (top.length == 1 && top.first is Directory) {
+      src = top.first as Directory;
+    }
+    if (!File(p.join(src.path, exeName)).existsSync()) {
+      throw StateError('更新包里没有 $exeName');
+    }
+    final files = src.listSync(recursive: true).whereType<File>().toList();
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final moved = <(String, String)>[];
+    final written = <String>[];
+    void rollback() {
+      for (final path in written.reversed) {
+        try {
+          File(path).deleteSync();
+        } catch (_) {}
+      }
+      for (final (original, backup) in moved.reversed) {
+        try {
+          File(backup).renameSync(original);
+        } catch (_) {}
+      }
+    }
+
+    try {
+      for (final file in files) {
+        final dest = p.join(targetDir, p.relative(file.path, from: src.path));
+        if (!File(dest).existsSync()) continue;
+        final backup = '$dest.$stamp$_oldSuffix';
+        try {
+          File(dest).renameSync(backup);
+        } on FileSystemException catch (error) {
+          final code = error.osError?.errorCode;
+          if (code == 32 || code == 33) throw _LockedFileException(dest);
+          throw StateError('无法替换 $dest：${_describeFsError(error)}');
+        }
+        moved.add((dest, backup));
+      }
+      for (final file in files) {
+        final dest = p.join(targetDir, p.relative(file.path, from: src.path));
+        try {
+          Directory(p.dirname(dest)).createSync(recursive: true);
+          file.copySync(dest);
+        } on FileSystemException catch (error) {
+          throw StateError('写入 $dest 失败：${_describeFsError(error)}');
+        }
+        written.add(dest);
+      }
+    } catch (_) {
+      rollback();
+      rethrow;
+    }
+    try {
+      await Process.start(
+        exe.path,
+        ['--wait-pid=$pid', '--updated-from=$appVersion'],
+        mode: ProcessStartMode.detached,
+        workingDirectory: targetDir,
+      );
+    } catch (error) {
+      rollback();
+      throw StateError('新版本启动失败，已恢复旧版本：$error');
+    }
+    try {
+      staging.deleteSync(recursive: true);
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    exit(0);
+  }
+
+  /// 新版启动后删掉被顶替下来的旧文件（旧进程已退出，不再占用）。
+  static void cleanupAfterUpdate() {
+    if (kIsWeb || !Platform.isWindows) return;
+    Timer(const Duration(seconds: 3), () {
+      try {
+        final dir = File(Platform.resolvedExecutable).parent;
+        for (final entity in dir.listSync(recursive: true)) {
+          if (entity is File && entity.path.endsWith(_oldSuffix)) {
+            try {
+              entity.deleteSync();
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    });
   }
 
   static String _windowsUpdaterScript() => r'''
