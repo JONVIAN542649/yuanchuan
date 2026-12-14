@@ -14,11 +14,13 @@ import 'pages/home_page.dart';
 import 'pages/quick_panel.dart';
 import 'services/app_state.dart';
 import 'services/single_instance.dart';
+import 'theme/app_theme.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
   if (!SingleInstance.acquire()) {
-    // 已有一个原传在运行：直接退出，避免端口冲突与双悬浮条。
+    // 已有一个原传在运行：把它的窗口唤到前台后退出，避免“双击没反应”。
+    SingleInstance.activateExisting();
     exit(0);
   }
   final startInFloatingBar = args
@@ -82,35 +84,7 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
           );
         },
         navigatorKey: navigatorKey,
-        theme: ThemeData(
-          useMaterial3: true,
-          visualDensity: VisualDensity.standard,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: seed,
-            brightness: Brightness.light,
-          ),
-          scaffoldBackgroundColor: const Color(0xFFF5F7F8),
-          textTheme: ThemeData.light().textTheme.apply(
-                // Windows 明确使用雅黑 UI，避免中英文混排时字重、基线不一致。
-                fontFamily: Platform.isWindows ? 'Microsoft YaHei UI' : null,
-                fontFamilyFallback: const [
-                  'Microsoft YaHei',
-                  'Noto Sans CJK SC',
-                  'Noto Sans SC',
-                  'sans-serif',
-                ],
-                bodyColor: const Color(0xFF1F2A2D),
-                displayColor: const Color(0xFF1F2A2D),
-              ),
-          cardTheme: const CardThemeData(
-            elevation: 0,
-            color: Colors.white,
-            margin: EdgeInsets.zero,
-          ),
-          inputDecorationTheme: const InputDecorationTheme(
-            border: OutlineInputBorder(),
-          ),
-        ),
+        theme: buildAppTheme(),
         home: AnimatedBuilder(
           animation: appState,
           builder: (context, _) {
@@ -140,8 +114,8 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      CircularProgressIndicator(),
-                      SizedBox(height: 20),
+                      LaunchMark(),
+                      SizedBox(height: 24),
                       Text('正在启动局域网传输服务…'),
                     ],
                   ),

@@ -53,6 +53,16 @@ jobs:
         with:
           name: 原传-Android
           path: build/app/outputs/flutter-apk/app-release.apk
+      - name: 准备发布包
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/yuanchuan-$VER-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/
+          retention-days: 3
 
   windows:
     name: 打包 Windows
@@ -70,3 +80,58 @@ jobs:
         with:
           name: 原传-Windows
           path: build/windows/x64/runner/Release/
+      - name: 准备发布包
+        shell: pwsh
+        run: |
+          $ver = ((Select-String -Path pubspec.yaml -Pattern '^version:').Line -replace 'version:\s*','' -replace '\+.*','').Trim()
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "dist/yuanchuan-$ver-windows.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/
+          retention-days: 3
+
+  release:
+    name: 发布 Release
+    needs: [android, windows]
+    # 只在推送到 main 时发布；同一版本号只发布一次（版本号没变就跳过）。
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 读取版本号
+        id: ver
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::v$VER 已发布过，本次跳过（要发新版请先改 pubspec.yaml 里的版本号）"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.ver.outputs.exists == 'false'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: 生成校验文件并发布
+        if: steps.ver.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.ver.outputs.ver }}
+        run: |
+          cd dist
+          for f in *.apk *.zip; do
+            sha256sum "$f" | awk '{print $1}' > "$f.sha256"
+          done
+          gh release create "v$VER" * \
+            --title "原传 $VER" \
+            --notes "自动构建。手机和电脑在「设置 → 检查更新」里即可升级。" \
+            --latest

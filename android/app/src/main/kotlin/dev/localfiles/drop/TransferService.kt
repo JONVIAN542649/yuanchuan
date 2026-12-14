@@ -237,14 +237,21 @@ class TransferService : Service() {
             android.os.Environment.DIRECTORY_DOWNLOADS,
         )
         if (!root.exists()) return
-        watchTree(root, 0)
+        // 遍历子目录放到后台线程：在主线程扫大量文件夹会卡住界面（ANR）。
+        kotlin.concurrent.thread(name = "YuanChuanDownloadScan") {
+            try {
+                watchTree(root, 0)
+            } catch (_: Throwable) {
+                // 无权限或目录异常：放弃监听，不影响传输。
+            }
+        }
     }
 
     private fun shouldSkipDir(dir: File): Boolean =
         dir.name.startsWith(".") || dir.name.equals("YuanChuan", ignoreCase = true)
 
     private fun watchTree(dir: File, depth: Int) {
-        if (depth > 4 || downloadObservers.size >= 200) return
+        if (depth > 4 || synchronized(downloadObservers) { downloadObservers.size } >= 200) return
         if (depth > 0 && shouldSkipDir(dir)) return
         watchDir(dir, depth)
         dir.listFiles()?.forEach { child ->
@@ -252,7 +259,7 @@ class TransferService : Service() {
         }
     }
 
-    private fun watchDir(dir: File, depth: Int) {
+    private fun watchDir(dir: File, depth: Int) = synchronized(downloadObservers) {
         val key = dir.absolutePath
         if (downloadObservers.containsKey(key)) return
         val mask = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.CREATE
@@ -263,8 +270,10 @@ class TransferService : Service() {
                 if (full.isDirectory) {
                     // 新建的子文件夹（如首次用某 App 下载）也纳入监听。
                     if ((event and (FileObserver.CREATE or FileObserver.MOVED_TO)) != 0) {
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            watchTree(full, depth + 1)
+                        kotlin.concurrent.thread {
+                            try {
+                                watchTree(full, depth + 1)
+                            } catch (_: Throwable) {}
                         }
                     }
                     return
@@ -278,7 +287,7 @@ class TransferService : Service() {
         downloadObservers[key] = observer
     }
 
-    private fun stopDownloadObserver() {
+    private fun stopDownloadObserver() = synchronized(downloadObservers) {
         downloadObservers.values.forEach { it.stopWatching() }
         downloadObservers.clear()
     }

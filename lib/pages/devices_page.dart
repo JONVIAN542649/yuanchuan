@@ -564,7 +564,7 @@ class _DeviceCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         onTap: () {
           Navigator.of(context).push(MaterialPageRoute<void>(
-            builder: (_) => ChatPage(appState: appState),
+            builder: (_) => _ChatScreen(appState: appState),
           ));
         },
         child: Padding(
@@ -607,7 +607,7 @@ class _DeviceCard extends StatelessWidget {
                   TextButton.icon(
                     onPressed: () {
                       Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => ChatPage(appState: appState),
+                        builder: (_) => _ChatScreen(appState: appState),
                       ));
                     },
                     icon: const Icon(Icons.chat_bubble_outline, size: 16),
@@ -772,6 +772,24 @@ class _FirewallBanner extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+
+/// 从设备卡片单独打开聊天时需要自己的 Scaffold：
+/// 否则没有 Material 背景，整页发黑、文字带黄色双下划线。
+class _ChatScreen extends StatelessWidget {
+  const _ChatScreen({required this.appState});
+
+  final AppState appState;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF5F7F8),
+      appBar: AppBar(title: const Text('聊天')),
+      body: ChatPage(appState: appState),
     );
   }
 }

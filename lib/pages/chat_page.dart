@@ -11,6 +11,7 @@ import '../models/transfer_models.dart';
 import '../services/app_state.dart';
 import '../services/speed_monitor.dart';
 import '../services/window_presenter.dart';
+import '../theme/app_theme.dart';
 import 'open_util.dart';
 
 /// 聊天页：所有文字 / 图片 / 文件传输的统一入口。
@@ -177,9 +178,16 @@ class _ChatPageState extends State<ChatPage> {
                       controller: _scrollController,
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                       itemCount: messages.length,
-                      itemBuilder: (context, index) => _buildBubble(
-                        messages[index],
-                        deviceName: device?.device.name ?? '设备',
+                      itemBuilder: (context, index) => Entrance(
+                        // 只给刚到的消息播放进场动画，翻历史记录时不闪。
+                        animate: DateTime.now()
+                                .difference(messages[index].timestamp)
+                                .inSeconds <
+                            4,
+                        child: _buildBubble(
+                          messages[index],
+                          deviceName: device?.device.name ?? '设备',
+                        ),
                       ),
                     ),
             ),
@@ -350,7 +358,17 @@ class _ChatPageState extends State<ChatPage> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
         constraints: BoxConstraints(maxWidth: maxWidth),
         decoration: BoxDecoration(
-          color: bubbleColor,
+          color: sending ? null : bubbleColor,
+          gradient: sending ? AppColors.brandGradient : null,
+          boxShadow: [
+            BoxShadow(
+              color: sending
+                  ? AppColors.brand.withValues(alpha: 0.22)
+                  : const Color(0x0F000000),
+              blurRadius: 14,
+              offset: const Offset(0, 4),
+            ),
+          ],
           borderRadius: BorderRadius.only(
             topLeft: const Radius.circular(14),
             topRight: const Radius.circular(14),

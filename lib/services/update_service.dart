@@ -10,7 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 当前版本。发版时与交付包版本号保持一致。
-const appVersion = '0.4.3';
+const appVersion = '0.4.4';
 
 class ReleaseInfo {
   const ReleaseInfo({
@@ -46,10 +46,13 @@ class UpdateService {
   static const _lastCheckKey = 'local_file_drop.update.last_check';
   static const _checkInterval = Duration(hours: 6);
 
+  static const defaultRepo = 'JONVIAN542649/yuanchuan';
+
   static Future<String?> configuredRepo() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_repoKey)?.trim() ?? '';
-    return raw.isEmpty ? null : raw;
+    // 未填写时默认本项目仓库：装上就能检查更新，不必手动配置。
+    return raw.isEmpty ? defaultRepo : raw;
   }
 
   static Future<void> setRepo(String repo) async {
@@ -131,18 +134,21 @@ class UpdateService {
       final assets = (json['assets'] as List<dynamic>? ?? const []);
       final wanted = Platform.isAndroid ? '.apk' : '.zip';
       Map<String, dynamic>? picked;
+      for (final raw in assets) {
+        if (raw is! Map<String, dynamic>) continue;
+        final name = (raw['name'] as String? ?? '').toLowerCase();
+        if (name.endsWith(wanted)) picked = raw;
+      }
+      if (picked == null) return null;
+      // 校验文件必须与安装包同名（xxx.apk.sha256 / xxx.zip.sha256），
+      // 避免同一 Release 里有多个 .sha256 时拿错。
+      final pickedName = (picked['name'] as String).toLowerCase();
       Map<String, dynamic>? shaAsset;
       for (final raw in assets) {
         if (raw is! Map<String, dynamic>) continue;
         final name = (raw['name'] as String? ?? '').toLowerCase();
-        if (name.endsWith(wanted)) {
-          picked = raw;
-        }
-        if (name.endsWith('$wanted.sha256') || name.endsWith('.sha256')) {
-          shaAsset = raw;
-        }
+        if (name == '$pickedName.sha256') shaAsset = raw;
       }
-      if (picked == null) return null;
 
       var digest = parseAssetDigest(picked['digest']);
       if (digest == null && shaAsset != null) {
