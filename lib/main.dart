@@ -12,6 +12,7 @@ import 'package:window_manager/legacy.dart' show DragToResizeArea;
 import 'pages/floating_bar.dart';
 import 'pages/home_page.dart';
 import 'pages/quick_panel.dart';
+import 'pages/screenshot_overlay.dart';
 import 'services/app_state.dart';
 import 'services/single_instance.dart';
 import 'theme/app_theme.dart';
@@ -84,7 +85,9 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
           );
         },
         navigatorKey: navigatorKey,
-        theme: buildAppTheme(),
+        theme: buildAppTheme(Brightness.light),
+        darkTheme: buildAppTheme(Brightness.dark),
+        themeMode: ThemeMode.system,
         home: AnimatedBuilder(
           animation: appState,
           builder: (context, _) {
@@ -121,6 +124,10 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
                   ),
                 ),
               );
+            }
+            // 截图框选期间整个窗口就是遮罩。
+            if (appState.screenshotImage != null) {
+              return ScreenshotOverlay(appState: appState);
             }
             final content = switch (appState.displayMode) {
               DisplayMode.bar =>

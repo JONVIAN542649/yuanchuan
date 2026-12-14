@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 // Keep the Material API used by this Flutter stable project.
@@ -201,15 +202,57 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 截图并发给设备：默认发给第一台在线设备（都不在线时排队给第一台已配对设备）。
+  /// 微信式截图：冻结的全屏画面（物理像素）；非空时界面显示框选遮罩。
+  ui.Image? screenshotImage;
+  DiscoveredDevice? _shotTarget;
+
+  /// Alt+A / 截图按钮：藏起窗口 → 抓屏 → 全屏遮罩框选。
   Future<void> captureAndSendScreenshot([DiscoveredDevice? target]) async {
     if (_capturing || !Platform.isWindows) return;
     _capturing = true;
+    _shotTarget = target;
     try {
-      final path = await ScreenshotService.capture();
-      if (path == null) return;
+      await WindowPresenter.hideForCapture();
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      final image = await ScreenshotService.captureScreen();
+      if (image == null) {
+        _capturing = false;
+        await WindowPresenter.exitOverlay();
+        return;
+      }
+      screenshotImage = image;
+      notifyListeners();
+      await WindowPresenter.enterOverlay();
+    } catch (error) {
+      debugPrint('截图失败：$error');
+      screenshotImage?.dispose();
+      screenshotImage = null;
+      _capturing = false;
+      notifyListeners();
+      await WindowPresenter.exitOverlay();
+    }
+  }
+
+  /// 框选结束。[region] 为 null 表示取消；[send] 为 false 时只复制。
+  Future<void> finishScreenshot(ui.Rect? region, {bool send = true}) async {
+    final image = screenshotImage;
+    screenshotImage = null;
+    notifyListeners();
+    await WindowPresenter.exitOverlay();
+    _capturing = false;
+    if (image == null) return;
+    if (region == null || region.width < 3 || region.height < 3) {
+      image.dispose();
+      return;
+    }
+    try {
+      final path = await ScreenshotService.saveRegion(image, region);
+      // 和微信一样：截图同时放进剪贴板，可直接粘贴到别处。
+      await WindowPresenter.copyFilesToClipboard([path])
+          .catchError((Object _) {});
+      if (!send) return;
       final online = onlineDevices;
-      final device = target ??
+      final device = _shotTarget ??
           (online.isNotEmpty
               ? online.first
               : (devices.isNotEmpty ? devices.first : null));
@@ -219,10 +262,22 @@ class AppState extends ChangeNotifier {
       await chatStore.sendFiles(device, items);
       TrayService.instance.showBalloon('截图已发送到 ${device.device.name}');
     } catch (error) {
-      debugPrint('截图失败：$error');
+      debugPrint('截图保存失败：$error');
     } finally {
-      _capturing = false;
+      image.dispose();
     }
+  }
+
+  bool? _trayUnread;
+
+  /// 托盘图标：有未处理的新文件时换成带红点的版本。
+  void _syncTrayIcon() {
+    if (!Platform.isWindows || !initialized) return;
+    final unread = pendingReceivedRecords.isNotEmpty;
+    if (unread == _trayUnread) return;
+    _trayUnread = unread;
+    final path = _trayIconPath(unread: unread);
+    if (path != null) TrayService.instance.setIcon(path);
   }
 
   /// Windows 入站防火墙自检结果；null 表示未检测/无需提示。
@@ -353,6 +408,7 @@ class AppState extends ChangeNotifier {
           DiscoveryService(identity: identity, onDevice: _onDiscovered);
       await _discovery!.start();
       _onlineTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        _syncTrayIcon();
         // 仅刷新在线状态；保留配对时的地址，广播暂时不可用时仍可尝试直连。
         notifyListeners();
       });
@@ -540,12 +596,13 @@ class AppState extends ChangeNotifier {
 
   /// 托盘图标路径：优先用安装目录旁的 ico（打包时随 EXE 一起放），
   /// 开发运行时回退到项目 assets 目录。
-  String? _trayIconPath() {
+  String? _trayIconPath({bool unread = false}) {
     if (!Platform.isWindows) return null;
     final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final name = unread ? 'tray_icon_unread.ico' : 'tray_icon.ico';
     final candidates = <String>[
-      '$exeDir${Platform.pathSeparator}tray_icon.ico',
-      '${Directory.current.path}${Platform.pathSeparator}assets${Platform.pathSeparator}tray_icon.ico',
+      '$exeDir${Platform.pathSeparator}$name',
+      '${Directory.current.path}${Platform.pathSeparator}assets${Platform.pathSeparator}$name',
     ];
     for (final path in candidates) {
       if (File(path).existsSync()) return path;
@@ -596,6 +653,8 @@ class AppState extends ChangeNotifier {
   /// exit(0) 由操作系统回收全部监听端口与 UDP 套接字；此前任何一步
   /// 卡住（插件无响应、窗口销毁挂起）都不允许挡住退出。
   Future<void> exitApp() async {
+    // 保底：无论退出链路卡在哪一步，3 秒后强制结束进程。
+    Timer(const Duration(seconds: 3), () => exit(0));
     try {
       if (isDesktop) {
         unawaited(TrayService.instance.stop());

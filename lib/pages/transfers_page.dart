@@ -66,7 +66,7 @@ class TransfersPage extends StatelessWidget {
                                   style: TextStyle(
                                       fontSize: 15,
                                       fontWeight: FontWeight.w600,
-                                      color: Color(0xFF37474F))),
+                                      color: null)),
                               SizedBox(height: 6),
                               Text('在“设备”页选择信任设备即可发送原文件',
                                   style: TextStyle(
@@ -230,7 +230,7 @@ class _RecordCard extends StatelessWidget {
                             style: const TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w700,
-                                color: Color(0xFF212B2E))),
+                                color: null)),
                         const SizedBox(height: 3),
                         Text(
                             '${sending ? '发送给' : '来自'} ${record.deviceName} · ${formatBytes(record.size)}',
@@ -278,7 +278,7 @@ class _RecordCard extends StatelessWidget {
                   width: double.infinity,
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF0F5F6),
+                    color: const Color(0x14808080),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
@@ -286,7 +286,7 @@ class _RecordCard extends StatelessWidget {
                     maxLines: 4,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                        fontSize: 12.5, color: Color(0xFF37474F), height: 1.45),
+                        fontSize: 12.5, color: null, height: 1.45),
                   ),
                 ),
               ],

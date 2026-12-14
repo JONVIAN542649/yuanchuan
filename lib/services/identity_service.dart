@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -71,8 +72,29 @@ class IdentityService {
   final FlutterSecureStorage _secureStorage;
   late DeviceIdentity identity;
 
+  /// 默认设备名：Android 用系统“关于手机”里的名字（如 vivo X100s Pro），
+  /// 不再是 Platform.localHostname 给的 localhost。
+  static Future<String> _defaultName() async {
+    if (Platform.isAndroid) {
+      try {
+        final name = await const MethodChannel('local_file_drop/system')
+            .invokeMethod<String>('deviceName');
+        if (name != null && name.trim().isNotEmpty) return name.trim();
+      } catch (_) {}
+      return 'Android 手机';
+    }
+    return Platform.localHostname;
+  }
+
   Future<DeviceIdentity> load() async {
     final preferences = await SharedPreferences.getInstance();
+    var storedName = preferences.getString(_deviceNameName);
+    if (storedName == null ||
+        storedName.trim().isEmpty ||
+        storedName == 'localhost') {
+      storedName = await _defaultName();
+      await preferences.setString(_deviceNameName, storedName);
+    }
     final privateBase64 = await _secureStorage.read(key: _privateKeyName);
     final publicBase64 = await _secureStorage.read(key: _publicKeyName);
     final id = preferences.getString(_deviceIdName);
@@ -86,7 +108,7 @@ class IdentityService {
       }
       identity = DeviceIdentity(
         id: id,
-        name: preferences.getString(_deviceNameName) ?? Platform.localHostname,
+        name: storedName,
         keyPair: keyPair,
         publicKey: actualPublic.bytes,
       );
@@ -94,7 +116,7 @@ class IdentityService {
     }
 
     identity = await DeviceIdentity.generate(
-      preferences.getString(_deviceNameName) ?? Platform.localHostname,
+      storedName,
     );
     await _secureStorage.write(
       key: _privateKeyName,

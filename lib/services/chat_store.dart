@@ -132,9 +132,10 @@ class ChatStore extends ChangeNotifier {
     return messages;
   }
 
+  /// 只在真的清掉了红点时才通知：聊天页在监听回调里会调用这里，
+  /// 无条件通知会形成“通知 → 刷新 → 清红点 → 通知”的死循环（点聊天就卡死）。
   void markOpened(String deviceId) {
-    devicesWithUnread.remove(deviceId);
-    notifyListeners();
+    if (devicesWithUnread.remove(deviceId)) notifyListeners();
   }
 
   void clearConversation(String deviceId) {
@@ -196,13 +197,21 @@ class ChatStore extends ChangeNotifier {
       if (message == null) continue;
       final updated = _statusFor(record);
       if (updated == null) continue;
-      _replace(message.copyWith(
+      final next = message.copyWith(
         textContent: record.textContent ?? message.textContent,
         filePath: record.savePath ?? message.filePath,
         status: updated,
         error: record.error,
         clearError: record.error == null,
-      ));
+      );
+      // 没有实际变化就不算改动：避免每次进度刷新都整页重建、反复写盘。
+      if (next.status == message.status &&
+          next.error == message.error &&
+          next.filePath == message.filePath &&
+          next.textContent == message.textContent) {
+        continue;
+      }
+      _replace(next);
       changed = true;
     }
     if (changed) {

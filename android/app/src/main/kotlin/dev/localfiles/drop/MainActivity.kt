@@ -124,6 +124,16 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(null)
                 }
+                "deviceName" -> {
+                    val name = try {
+                        Settings.Global.getString(contentResolver, "device_name")
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    result.success(
+                        if (name.isNullOrBlank()) "${Build.MANUFACTURER} ${Build.MODEL}" else name,
+                    )
+                }
                 "scanMedia" -> {
                     val path = call.argument<String>("path")
                     if (path != null) {

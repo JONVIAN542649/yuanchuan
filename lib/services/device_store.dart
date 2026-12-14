@@ -38,6 +38,11 @@ class DeviceStore extends ChangeNotifier {
         ? device.copyWith(platform: existing.platform)
         : device;
     _devices[device.id] = merged;
+    // 同一台设备重装后会以新身份重新配对：同名的旧记录直接替换掉，
+    // 不再出现“一台手机两个名字、一个永远离线”。
+    final key = merged.name.trim().toLowerCase();
+    _devices.removeWhere((id, other) =>
+        id != merged.id && other.name.trim().toLowerCase() == key);
     await _save();
     notifyListeners();
   }

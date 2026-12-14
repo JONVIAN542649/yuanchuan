@@ -346,7 +346,7 @@ class _SettingsPageState extends State<SettingsPage>
                       style: const TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w600,
-                          color: Color(0xFF37474F)),
+                          color: null),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -669,17 +669,17 @@ class _SettingsPageState extends State<SettingsPage>
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 10, vertical: 7),
                               decoration: BoxDecoration(
-                                color: const Color(0xFFF0F5F6),
+                                color: const Color(0x14808080),
                                 borderRadius: BorderRadius.circular(9),
                                 border:
-                                    Border.all(color: const Color(0xFFD7E1E3)),
+                                    Border.all(color: const Color(0x29808080)),
                               ),
                               child: Text(
                                 '${_startupMode.label}  ▾',
                                 style: const TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w600,
-                                    color: Color(0xFF37474F)),
+                                    color: null),
                               ),
                             ),
                           ),
@@ -780,7 +780,7 @@ class _Section extends StatelessWidget {
                         fontSize: 15.5,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.2,
-                        color: AppColors.ink)),
+                        color: null)),
               ],
             ),
             const SizedBox(height: 16),

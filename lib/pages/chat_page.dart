@@ -46,22 +46,43 @@ class _ChatPageState extends State<ChatPage> {
     super.dispose();
   }
 
+  int _lastCount = -1;
+
   void _onStoreChanged() {
-    final store = widget.appState.chatStore;
-    if (_selectedDeviceId != null) store.markOpened(_selectedDeviceId!);
-    if (mounted) {
-      setState(() {});
+    if (!mounted) return;
+    final id = _selectedDeviceId;
+    final count =
+        id == null ? 0 : widget.appState.chatStore.messagesOf(id).length;
+    setState(() {});
+    // 只在有新消息时滚到底，进度刷新不打断翻看历史。
+    if (count != _lastCount) {
+      _lastCount = count;
       _scrollToBottom();
     }
+    _markOpenedLater();
+  }
+
+  /// 清红点放到下一帧：不能在通知回调或 build 里同步触发新的通知。
+  void _markOpenedLater() {
+    final id = _selectedDeviceId;
+    if (id == null ||
+        !widget.appState.chatStore.devicesWithUnread.contains(id)) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.appState.chatStore.markOpened(id);
+    });
   }
 
   void _selectDefaultDevice() {
     final devices = widget.appState.devices;
     if (_selectedDeviceId == null && devices.isNotEmpty) {
-      _selectedDeviceId = devices.first.device.id;
+      // 优先选在线设备，其次第一台。
+      final online = devices.where((device) => device.online);
+      _selectedDeviceId =
+          (online.isNotEmpty ? online.first : devices.first).device.id;
     }
-    final store = widget.appState.chatStore;
-    if (_selectedDeviceId != null) store.markOpened(_selectedDeviceId!);
+    _markOpenedLater();
   }
 
   void _scrollToBottom() {
@@ -170,7 +191,7 @@ class _ChatPageState extends State<ChatPage> {
         child: Column(
           children: [
             _buildDeviceBar(devices, selected),
-            const Divider(height: 1, color: Color(0xFFE5E9EB)),
+            const Divider(height: 1, color: Color(0x29808080)),
             Expanded(
               child: messages.isEmpty
                   ? _buildEmptyState(device)
@@ -191,7 +212,7 @@ class _ChatPageState extends State<ChatPage> {
                       ),
                     ),
             ),
-            const Divider(height: 1, color: Color(0xFFE5E9EB)),
+            const Divider(height: 1, color: Color(0x29808080)),
             _buildComposer(selected != null && device != null),
           ],
         ),
@@ -238,7 +259,7 @@ class _ChatPageState extends State<ChatPage> {
                       ),
                       onSelected: (_) {
                         setState(() => _selectedDeviceId = device.device.id);
-                        store.markOpened(device.device.id);
+                        _markOpenedLater();
                         _scrollToBottom();
                       },
                     ),
@@ -265,7 +286,7 @@ class _ChatPageState extends State<ChatPage> {
             style: const TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w600,
-                color: Color(0xFF37474F)),
+                color: null),
           ),
           const SizedBox(height: 6),
           Text(
@@ -280,58 +301,71 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Widget _buildComposer(bool enabled) {
+    final canSend = enabled && _inputController.text.trim().isNotEmpty;
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-        child: Row(
-          children: [
-            IconButton(
-              tooltip: '发文件',
-              onPressed: enabled ? () => _pickAndSend(images: false) : null,
-              icon: const Icon(Icons.attach_file, color: Color(0xFF54666B)),
-            ),
-            IconButton(
-              tooltip: '发图片',
-              onPressed: enabled ? () => _pickAndSend(images: true) : null,
-              icon: const Icon(Icons.image_outlined, color: Color(0xFF54666B)),
-            ),
-            if (Platform.isWindows)
-              IconButton(
-                tooltip: '截图发送（Alt + A）',
-                onPressed: enabled ? () => unawaited(_screenshot()) : null,
-                icon: const Icon(Icons.content_cut, color: Color(0xFF54666B)),
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(4, 4, 5, 4),
+          decoration: BoxDecoration(
+            color: context.surface,
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(color: context.line),
+            boxShadow: [
+              BoxShadow(
+                color:
+                    Colors.black.withValues(alpha: context.isDark ? 0.45 : 0.06),
+                blurRadius: 24,
+                offset: const Offset(0, 8),
               ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: TextField(
-                controller: _inputController,
-                enabled: enabled,
-                minLines: 1,
-                maxLines: 4,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (_) => _sendText(),
-                decoration: InputDecoration(
-                  hintText: enabled ? '输入消息，回车发送' : '选择设备后开始聊天',
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(22),
+            ],
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              _ComposerIcon(
+                icon: Icons.add_circle_outline_rounded,
+                tooltip: '发文件',
+                onTap: enabled ? () => _pickAndSend(images: false) : null,
+              ),
+              _ComposerIcon(
+                icon: Icons.image_outlined,
+                tooltip: '发图片',
+                onTap: enabled ? () => _pickAndSend(images: true) : null,
+              ),
+              if (Platform.isWindows)
+                _ComposerIcon(
+                  icon: Icons.crop_rounded,
+                  tooltip: '截图（Alt + A）',
+                  onTap: enabled ? () => unawaited(_screenshot()) : null,
+                ),
+              Expanded(
+                child: TextField(
+                  controller: _inputController,
+                  enabled: enabled,
+                  minLines: 1,
+                  maxLines: 5,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => _sendText(),
+                  onChanged: (_) => setState(() {}),
+                  style: TextStyle(fontSize: 14.5, color: context.ink),
+                  decoration: InputDecoration(
+                    hintText: enabled ? '发消息…' : '选择设备后开始聊天',
+                    filled: false,
+                    isDense: true,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 13),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF087F8C),
-                minimumSize: const Size(44, 44),
-                padding: EdgeInsets.zero,
-              ),
-              onPressed: enabled ? _sendText : null,
-              child: const Icon(Icons.send, size: 20),
-            ),
-          ],
+              _SendButton(active: canSend, onTap: canSend ? _sendText : null),
+            ],
+          ),
         ),
       ),
     );
@@ -348,8 +382,8 @@ class _ChatPageState extends State<ChatPage> {
     final eta = speed == null || rec == null
         ? null
         : formatEta(speed, rec.size - rec.bytesTransferred);
-    final bubbleColor = sending ? const Color(0xFF087F8C) : Colors.white;
-    final textColor = sending ? Colors.white : const Color(0xFF212B2E);
+    final bubbleColor = sending ? AppColors.brand : context.surface;
+    final textColor = sending ? Colors.white : context.ink;
     final maxWidth = MediaQuery.of(context).size.width * 0.66;
     return Align(
       alignment: sending ? Alignment.centerRight : Alignment.centerLeft,
@@ -370,12 +404,12 @@ class _ChatPageState extends State<ChatPage> {
             ),
           ],
           borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(14),
-            topRight: const Radius.circular(14),
-            bottomLeft: Radius.circular(sending ? 14 : 3),
-            bottomRight: Radius.circular(sending ? 3 : 14),
+            topLeft: const Radius.circular(20),
+            topRight: const Radius.circular(20),
+            bottomLeft: Radius.circular(sending ? 20 : 6),
+            bottomRight: Radius.circular(sending ? 6 : 20),
           ),
-          border: sending ? null : Border.all(color: const Color(0xFFE5E9EB)),
+          border: sending ? null : Border.all(color: context.line),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -411,7 +445,7 @@ class _ChatPageState extends State<ChatPage> {
                   minHeight: 4,
                   borderRadius: BorderRadius.circular(3),
                   backgroundColor:
-                      sending ? Colors.white24 : const Color(0xFFE5E9EB),
+                      sending ? Colors.white24 : const Color(0x29808080),
                   valueColor: const AlwaysStoppedAnimation(Color(0xFF087F8C)),
                 ),
               ),
@@ -564,5 +598,79 @@ class _ChatPageState extends State<ChatPage> {
     final mm = time.minute.toString().padLeft(2, '0');
     if (sameDay) return '$hh:$mm';
     return '${time.month}/${time.day} $hh:$mm';
+  }
+}
+
+
+class _ComposerIcon extends StatelessWidget {
+  const _ComposerIcon({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Pressable(
+        scale: 0.85,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Icon(icon,
+              size: 22,
+              color: onTap == null
+                  ? context.subtle.withValues(alpha: 0.4)
+                  : context.subtle),
+        ),
+      ),
+    );
+  }
+}
+
+/// 发送键：有内容时弹出渐变圆钮，没内容时缩小变灰。
+class _SendButton extends StatelessWidget {
+  const _SendButton({required this.active, required this.onTap});
+
+  final bool active;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Pressable(
+      scale: 0.86,
+      onTap: onTap,
+      child: AnimatedScale(
+        scale: active ? 1 : 0.86,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutBack,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 260),
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: active ? AppColors.brandGradient : null,
+            color: active ? null : context.line,
+            boxShadow: active
+                ? [
+                    BoxShadow(
+                      color: AppColors.brand.withValues(alpha: 0.35),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Icon(Icons.arrow_upward_rounded,
+              size: 22, color: active ? Colors.white : context.subtle),
+        ),
+      ),
+    );
   }
 }

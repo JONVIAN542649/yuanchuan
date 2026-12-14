@@ -56,6 +56,9 @@ class TrayService {
 
   void setTooltip(String text) => _commands?.send(['tip', text]);
 
+  /// 更换托盘图标（.ico 路径）。
+  void setIcon(String path) => _commands?.send(['icon', path]);
+
   void setUnread(bool hasUnread, {String tooltip = '原传'}) =>
       setTooltip(hasUnread ? '$tooltip · 有新文件' : tooltip);
 
@@ -201,6 +204,28 @@ void _trayEntry(List<dynamic> args) {
           _nid!.ref.szTip = list[1] as String;
           Shell_NotifyIcon(NIM_MODIFY, _nid!);
           break;
+        case 'icon':
+          final iconPath = (list[1] as String).toNativeUtf16();
+          try {
+            final image = LoadImage(
+              0,
+              iconPath,
+              IMAGE_ICON,
+              0,
+              0,
+              LR_LOADFROMFILE | LR_DEFAULTSIZE,
+            );
+            if (image != 0 && _nid != null) {
+              _nid!.ref.hIcon = image;
+              _nid!.ref.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+              Shell_NotifyIcon(NIM_MODIFY, _nid!);
+              if (loadedIcon != 0) DestroyIcon(loadedIcon);
+              loadedIcon = image;
+            }
+          } finally {
+            calloc.free(iconPath);
+          }
+          break;
         case 'balloon':
           _nid!.ref.szInfoTitle = list[1] as String;
           _nid!.ref.szInfo = list[2] as String;
@@ -291,9 +316,11 @@ void _showMenu(int hwnd) {
     try {
       GetCursorPos(point);
       SetForegroundWindow(hwnd);
+      // 必须带 TPM_RETURNCMD（0x0100）：否则返回值只是“成功=1”，
+      // 恰好等于 _idOpen，导致点任何菜单项（包括“退出”）都变成“显示主界面”。
       final picked = TrackPopupMenu(
         menu,
-        TPM_RIGHTBUTTON,
+        TPM_RIGHTBUTTON | 0x0100,
         point.ref.x,
         point.ref.y,
         0,

@@ -10,7 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 当前版本。发版时与交付包版本号保持一致。
-const appVersion = '0.4.4';
+const appVersion = '0.4.5';
 
 class ReleaseInfo {
   const ReleaseInfo({
@@ -294,6 +294,11 @@ class UpdateService {
       ],
       mode: ProcessStartMode.detached,
     );
+    // 关键：脚本要等本进程退出才能覆盖文件。旧版只启动脚本、自己不退出，
+    // 脚本干等 90 秒后覆盖失败（exe 被占用），表现为“下载完没反应”。
+    // 这里留 600ms 让脚本起来，然后直接结束进程（托盘图标由系统回收）。
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    exit(0);
   }
 
   static String _windowsUpdaterScript() => r'''
@@ -306,18 +311,37 @@ $actual = (Get-FileHash -Algorithm SHA256 -Path $Zip).Hash.ToLowerInvariant()
 if ($actual -ne $ExpectedSha256.ToLowerInvariant()) {
   throw "更新包哈希不匹配：$actual"
 }
-$ErrorActionPreference = 'SilentlyContinue'
-$deadline = (Get-Date).AddSeconds(90)
-while ((Get-Process -Id $AppPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
-  Start-Sleep -Milliseconds 200
+$log = Join-Path $env:TEMP 'yuanchuan_update.log'
+"[$(Get-Date)] 开始更新 $Zip -> $Target" | Out-File $log -Encoding utf8
+try {
+  $deadline = (Get-Date).AddSeconds(30)
+  while ((Get-Process -Id $AppPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 200
+  }
+  # 进程还在（极少见）就强制结束，否则 exe/dll 被占用无法覆盖。
+  Stop-Process -Id $AppPid -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 500
+  $extract = Join-Path $env:TEMP 'yuanchuan_update_extract'
+  if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
+  Expand-Archive -Path $Zip -DestinationPath $extract -Force
+  $src = $extract
+  $items = @(Get-ChildItem -Force $extract)
+  if ($items.Count -eq 1 -and $items[0].PSIsContainer) { $src = $items[0].FullName }
+  # 文件刚释放时可能还被杀软短暂占用：重试几次。
+  for ($i = 0; $i -lt 10; $i++) {
+    try {
+      Copy-Item -Path (Join-Path $src '*') -Destination $Target -Recurse -Force -ErrorAction Stop
+      break
+    } catch {
+      if ($i -eq 9) { throw }
+      Start-Sleep -Seconds 1
+    }
+  }
+  "[$(Get-Date)] 覆盖完成" | Out-File $log -Append -Encoding utf8
+} catch {
+  "[$(Get-Date)] 失败：$_" | Out-File $log -Append -Encoding utf8
 }
-$extract = Join-Path $env:TEMP 'yuanchuan_update_extract'
-if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
-Expand-Archive -Path $Zip -DestinationPath $extract -Force
-$src = $extract
-$items = @(Get-ChildItem -Force $extract)
-if ($items.Count -eq 1 -and $items[0].PSIsContainer) { $src = $items[0].FullName }
-Copy-Item -Path (Join-Path $src '*') -Destination $Target -Recurse -Force
-Start-Process -FilePath (Join-Path $Target $Exe) -ArgumentList '--silent'
+# 无论成败都把原传重新打开（失败时就是旧版本），并显示窗口。
+Start-Process -FilePath (Join-Path $Target $Exe)
 ''';
 }

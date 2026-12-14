@@ -4,7 +4,8 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-/// 原传统一视觉：青蓝渐变品牌色、柔和画布、大圆角、细描边、克制阴影。
+/// 原传视觉：参考 Grok 的克制留白。浅色是柔和灰白，深色是纯黑 + 炭灰卡片，
+/// 品牌色为青→蓝渐变，只用在关键元素上。
 class AppColors {
   AppColors._();
 
@@ -24,6 +25,16 @@ class AppColors {
   );
 }
 
+/// 随系统深浅色变化的颜色。
+extension AppPalette on BuildContext {
+  bool get isDark => Theme.of(this).brightness == Brightness.dark;
+  Color get ink => isDark ? const Color(0xFFF1F3F5) : AppColors.ink;
+  Color get subtle => isDark ? const Color(0xFF8E979D) : AppColors.subtle;
+  Color get canvas => isDark ? const Color(0xFF000000) : AppColors.canvas;
+  Color get surface => isDark ? const Color(0xFF16181C) : Colors.white;
+  Color get line => isDark ? const Color(0xFF2A2D33) : AppColors.line;
+}
+
 const _fallbackFonts = [
   'Microsoft YaHei',
   'Noto Sans CJK SC',
@@ -31,29 +42,42 @@ const _fallbackFonts = [
   'sans-serif',
 ];
 
-ThemeData buildAppTheme() {
+ThemeData buildAppTheme([Brightness brightness = Brightness.light]) {
+  final dark = brightness == Brightness.dark;
+  final ink = dark ? const Color(0xFFF1F3F5) : AppColors.ink;
+  final subtle = dark ? const Color(0xFF8E979D) : AppColors.subtle;
+  final canvas = dark ? const Color(0xFF000000) : AppColors.canvas;
+  final surface = dark ? const Color(0xFF16181C) : Colors.white;
+  final line = dark ? const Color(0xFF2A2D33) : AppColors.line;
   final font = Platform.isWindows ? 'Microsoft YaHei UI' : null;
   final scheme = ColorScheme.fromSeed(
     seedColor: AppColors.brand,
-    brightness: Brightness.light,
-  ).copyWith(primary: AppColors.brand, surface: Colors.white);
+    brightness: brightness,
+  ).copyWith(
+    primary: dark ? const Color(0xFF2CC3BD) : AppColors.brand,
+    surface: surface,
+    onSurface: ink,
+  );
   final base = ThemeData(
     useMaterial3: true,
+    brightness: brightness,
     colorScheme: scheme,
     fontFamily: font,
-    scaffoldBackgroundColor: AppColors.canvas,
+    scaffoldBackgroundColor: canvas,
+    canvasColor: canvas,
     visualDensity: VisualDensity.standard,
-    splashFactory: InkRipple.splashFactory,
+    splashFactory: InkSparkle.splashFactory,
   );
   final radius12 = BorderRadius.circular(12);
-  final radius14 = BorderRadius.circular(14);
+  final radius16 = BorderRadius.circular(16);
   return base.copyWith(
     textTheme: base.textTheme.apply(
       fontFamily: font,
       fontFamilyFallback: _fallbackFonts,
-      bodyColor: AppColors.ink,
-      displayColor: AppColors.ink,
+      bodyColor: ink,
+      displayColor: ink,
     ),
+    iconTheme: IconThemeData(color: subtle),
     pageTransitionsTheme: const PageTransitionsTheme(builders: {
       TargetPlatform.android: ZoomPageTransitionsBuilder(),
       TargetPlatform.windows: ZoomPageTransitionsBuilder(),
@@ -61,9 +85,9 @@ ThemeData buildAppTheme() {
       TargetPlatform.linux: ZoomPageTransitionsBuilder(),
     }),
     appBarTheme: AppBarTheme(
-      backgroundColor: AppColors.canvas,
+      backgroundColor: canvas,
       surfaceTintColor: Colors.transparent,
-      foregroundColor: AppColors.ink,
+      foregroundColor: ink,
       elevation: 0,
       scrolledUnderElevation: 0,
       centerTitle: false,
@@ -72,116 +96,92 @@ ThemeData buildAppTheme() {
         fontFamilyFallback: _fallbackFonts,
         fontSize: 18,
         fontWeight: FontWeight.w800,
-        color: AppColors.ink,
+        color: ink,
       ),
     ),
     cardTheme: CardThemeData(
       elevation: 0,
-      color: Colors.white,
+      color: surface,
       surfaceTintColor: Colors.transparent,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: const BorderSide(color: AppColors.line),
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(color: line),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
-        backgroundColor: AppColors.brand,
+        backgroundColor: scheme.primary,
         foregroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: radius14),
+        shape: RoundedRectangleBorder(borderRadius: radius16),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         textStyle: const TextStyle(fontWeight: FontWeight.w700),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
-        foregroundColor: AppColors.brandDeep,
-        side: const BorderSide(color: AppColors.line),
-        shape: RoundedRectangleBorder(borderRadius: radius14),
+        foregroundColor: scheme.primary,
+        side: BorderSide(color: line),
+        shape: RoundedRectangleBorder(borderRadius: radius16),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
-        foregroundColor: AppColors.brandDeep,
+        foregroundColor: scheme.primary,
         shape: RoundedRectangleBorder(borderRadius: radius12),
       ),
     ),
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(
+        foregroundColor: subtle,
         shape: RoundedRectangleBorder(borderRadius: radius12),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: Colors.white,
+      fillColor: surface,
+      hintStyle: TextStyle(color: subtle),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       border: OutlineInputBorder(
-        borderRadius: radius14,
-        borderSide: const BorderSide(color: AppColors.line),
+        borderRadius: radius16,
+        borderSide: BorderSide(color: line),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: radius14,
-        borderSide: const BorderSide(color: AppColors.line),
+        borderRadius: radius16,
+        borderSide: BorderSide(color: line),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: radius14,
-        borderSide: const BorderSide(color: AppColors.brand, width: 1.6),
-      ),
-    ),
-    navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: Colors.white,
-      surfaceTintColor: Colors.transparent,
-      elevation: 0,
-      height: 66,
-      indicatorColor: AppColors.brand.withValues(alpha: 0.14),
-      indicatorShape: RoundedRectangleBorder(borderRadius: radius14),
-      iconTheme: WidgetStateProperty.resolveWith(
-        (states) => IconThemeData(
-          color: states.contains(WidgetState.selected)
-              ? AppColors.brand
-              : AppColors.subtle,
-        ),
-      ),
-      labelTextStyle: WidgetStateProperty.resolveWith(
-        (states) => TextStyle(
-          fontSize: 12,
-          fontWeight: states.contains(WidgetState.selected)
-              ? FontWeight.w700
-              : FontWeight.w500,
-          color: states.contains(WidgetState.selected)
-              ? AppColors.brandDeep
-              : AppColors.subtle,
-        ),
+        borderRadius: radius16,
+        borderSide: BorderSide(color: scheme.primary, width: 1.6),
       ),
     ),
     chipTheme: ChipThemeData(
-      backgroundColor: Colors.white,
-      selectedColor: AppColors.brand.withValues(alpha: 0.14),
-      side: const BorderSide(color: AppColors.line),
+      backgroundColor: surface,
+      selectedColor: scheme.primary.withValues(alpha: 0.16),
+      checkmarkColor: scheme.primary,
+      side: BorderSide(color: line),
       shape: const StadiumBorder(),
-      labelStyle: const TextStyle(fontWeight: FontWeight.w600),
+      labelStyle: TextStyle(fontWeight: FontWeight.w600, color: ink),
+      secondaryLabelStyle:
+          TextStyle(fontWeight: FontWeight.w700, color: scheme.primary),
     ),
     switchTheme: SwitchThemeData(
       thumbColor: WidgetStateProperty.resolveWith((states) =>
           states.contains(WidgetState.selected) ? Colors.white : null),
       trackColor: WidgetStateProperty.resolveWith((states) =>
-          states.contains(WidgetState.selected) ? AppColors.brand : null),
+          states.contains(WidgetState.selected) ? scheme.primary : null),
     ),
     listTileTheme: ListTileThemeData(
       shape: RoundedRectangleBorder(borderRadius: radius12),
-      iconColor: AppColors.brand,
+      iconColor: scheme.primary,
+      textColor: ink,
     ),
-    dividerTheme: const DividerThemeData(
-      color: AppColors.line,
-      space: 1,
-      thickness: 1,
-    ),
+    dividerTheme: DividerThemeData(color: line, space: 1, thickness: 1),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      backgroundColor: AppColors.ink,
-      shape: RoundedRectangleBorder(borderRadius: radius14),
+      backgroundColor: dark ? const Color(0xFF26292F) : AppColors.ink,
+      shape: RoundedRectangleBorder(borderRadius: radius16),
       contentTextStyle: TextStyle(
         fontFamily: font,
         color: Colors.white,
@@ -189,18 +189,18 @@ ThemeData buildAppTheme() {
       ),
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: Colors.white,
+      backgroundColor: surface,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
     ),
     popupMenuTheme: PopupMenuThemeData(
-      color: Colors.white,
+      color: surface,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: radius14),
+      shape: RoundedRectangleBorder(borderRadius: radius16),
     ),
     tooltipTheme: TooltipThemeData(
       decoration: BoxDecoration(
-        color: AppColors.ink,
+        color: dark ? const Color(0xFF2A2D33) : AppColors.ink,
         borderRadius: BorderRadius.circular(8),
       ),
       textStyle: const TextStyle(color: Colors.white, fontSize: 12),
@@ -268,7 +268,7 @@ class _LaunchMarkState extends State<LaunchMark>
   }
 }
 
-/// 列表项进场动画：淡入 + 轻微上浮 + 缩放（仅对新出现的内容播放）。
+/// 进场动画：淡入 + 上浮 + 轻微回弹缩放（只给新内容播放）。
 class Entrance extends StatefulWidget {
   const Entrance({
     required this.child,
@@ -289,7 +289,7 @@ class _EntranceState extends State<Entrance>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 420),
+    duration: const Duration(milliseconds: 520),
     value: widget.animate ? 0 : 1,
   );
 
@@ -311,15 +311,60 @@ class _EntranceState extends State<Entrance>
 
   @override
   Widget build(BuildContext context) {
-    final curve =
+    final fade =
         CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic);
+    final spring =
+        CurvedAnimation(parent: _controller, curve: Curves.easeOutBack);
     return FadeTransition(
-      opacity: curve,
+      opacity: fade,
       child: SlideTransition(
-        position: Tween(begin: const Offset(0, 0.12), end: Offset.zero)
-            .animate(curve),
+        position: Tween(begin: const Offset(0, 0.25), end: Offset.zero)
+            .animate(fade),
         child: ScaleTransition(
-          scale: Tween(begin: 0.97, end: 1.0).animate(curve),
+          scale: Tween(begin: 0.92, end: 1.0).animate(spring),
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+/// 按下回弹：按住缩小，松开弹回。
+class Pressable extends StatefulWidget {
+  const Pressable({required this.child, this.onTap, this.scale = 0.92, super.key});
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final double scale;
+
+  @override
+  State<Pressable> createState() => _PressableState();
+}
+
+class _PressableState extends State<Pressable> {
+  bool _down = false;
+
+  void _set(bool value) {
+    if (widget.onTap == null || _down == value) return;
+    setState(() => _down = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: widget.onTap == null
+          ? SystemMouseCursors.basic
+          : SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => _set(true),
+        onTapUp: (_) => _set(false),
+        onTapCancel: () => _set(false),
+        onTap: widget.onTap,
+        child: AnimatedScale(
+          scale: _down ? widget.scale : 1,
+          duration: Duration(milliseconds: _down ? 90 : 380),
+          curve: _down ? Curves.easeOut : Curves.easeOutBack,
           child: widget.child,
         ),
       ),

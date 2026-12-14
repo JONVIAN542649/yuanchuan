@@ -62,7 +62,7 @@ class _QuickPanelState extends State<QuickPanel> {
           },
           child: Container(
             color:
-                _dragHover ? const Color(0xFFE0F2F1) : const Color(0xFFF5F7F8),
+                _dragHover ? const Color(0x14808080) : const Color(0x14808080),
             child: SafeArea(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -116,8 +116,8 @@ class _PanelHeader extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(16, 6, 4, 6),
         decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(bottom: BorderSide(color: Color(0xFFE5E9EB))),
+          color: Color(0x0A808080),
+          border: Border(bottom: BorderSide(color: Color(0x29808080))),
         ),
         child: Row(
           children: [
@@ -126,7 +126,7 @@ class _PanelHeader extends StatelessWidget {
             const Text(
               '原传',
               style: TextStyle(
-                color: Color(0xFF1F2A2D),
+                color: null,
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
               ),
@@ -167,9 +167,9 @@ class _PendingStrip extends StatelessWidget {
       margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF4E5),
+        color: const Color(0x29FFA726),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFFFD8A8)),
+        border: Border.all(color: const Color(0x66FFA726)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

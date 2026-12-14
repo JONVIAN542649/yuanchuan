@@ -254,7 +254,7 @@ class DevicesPage extends StatelessWidget {
                       style: TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF1F2A2D))),
+                          color: null)),
                   const SizedBox(height: 12),
                   if (devices.isEmpty)
                     const Card(
@@ -270,7 +270,7 @@ class DevicesPage extends StatelessWidget {
                                 style: TextStyle(
                                     fontSize: 15,
                                     fontWeight: FontWeight.w600,
-                                    color: Color(0xFF37474F))),
+                                    color: null)),
                             SizedBox(height: 8),
                             Text('电脑显示二维码，手机扫一次；以后打开应用就会自动连接。',
                                 textAlign: TextAlign.center,
@@ -383,7 +383,7 @@ class _ChatComposerState extends State<_ChatComposer> {
     return Container(
       decoration: const BoxDecoration(
         color: Colors.white,
-        border: Border(top: BorderSide(color: Color(0xFFE3E9EA))),
+        border: Border(top: BorderSide(color: Color(0x29808080))),
       ),
       child: SafeArea(
         top: false,
@@ -436,7 +436,7 @@ class _ChatComposerState extends State<_ChatComposer> {
                       decoration: InputDecoration(
                         isDense: true,
                         filled: true,
-                        fillColor: const Color(0xFFF3F6F7),
+                        fillColor: const Color(0x14808080),
                         hintText: target == null
                             ? '先配对设备，再发送文字或文件'
                             : '发送给 ${target.device.name}…',
@@ -455,7 +455,7 @@ class _ChatComposerState extends State<_ChatComposer> {
                   _RoundComposerButton(
                     tooltip: '添加文件或图片',
                     enabled: target != null,
-                    background: const Color(0xFFE4F1F2),
+                    background: const Color(0x14808080),
                     foreground: const Color(0xFF087F8C),
                     glyph: '＋',
                     onPressed:
@@ -513,7 +513,7 @@ class _RoundComposerButton extends StatelessWidget {
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: enabled ? background : const Color(0xFFE9EDEE),
+        color: enabled ? background : const Color(0x14808080),
         shape: const CircleBorder(),
         child: InkWell(
           customBorder: const CircleBorder(),
@@ -573,7 +573,7 @@ class _DeviceCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Icon(_deviceIcon(), size: 30, color: const Color(0xFF37474F)),
+                  Icon(_deviceIcon(), size: 30, color: null),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
@@ -603,7 +603,39 @@ class _DeviceCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const Spacer(),
+                  PopupMenuButton<String>(
+                    tooltip: '更多',
+                    icon: const Icon(Icons.more_horiz_rounded, size: 20),
+                    onSelected: (value) async {
+                      if (value != 'remove') return;
+                      final confirmed = await showDialog<bool>(
+                        context: context,
+                        builder: (dialogContext) => AlertDialog(
+                          title: const Text('删除这台设备？'),
+                          content: Text(
+                              '删除「${device.device.name}」的配对记录。重装过应用的旧记录可以放心删除，之后需要重新配对才能互传。'),
+                          actions: [
+                            TextButton(
+                              onPressed: () =>
+                                  Navigator.pop(dialogContext, false),
+                              child: const Text('取消'),
+                            ),
+                            FilledButton(
+                              onPressed: () =>
+                                  Navigator.pop(dialogContext, true),
+                              child: const Text('删除'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (confirmed == true) {
+                        await appState.removeDevice(device.device.id);
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'remove', child: Text('删除设备')),
+                    ],
+                  ),
                   TextButton.icon(
                     onPressed: () {
                       Navigator.of(context).push(MaterialPageRoute<void>(
@@ -719,7 +751,7 @@ class _FirewallBanner extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Card(
-        color: const Color(0xFFFFF4E5),
+        color: const Color(0x29FFA726),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 14, 8, 10),
           child: Column(
@@ -787,7 +819,6 @@ class _ChatScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F7F8),
       appBar: AppBar(title: const Text('聊天')),
       body: ChatPage(appState: appState),
     );

@@ -142,7 +142,7 @@ class TransferTile extends StatelessWidget {
                 width: double.infinity,
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF0F5F6),
+                  color: const Color(0x14808080),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
@@ -150,7 +150,7 @@ class TransferTile extends StatelessWidget {
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                      fontSize: 12, color: Color(0xFF37474F), height: 1.45),
+                      fontSize: 12, color: null, height: 1.45),
                 ),
               ),
             ],

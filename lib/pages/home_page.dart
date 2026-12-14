@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -69,29 +71,41 @@ class _HomePageState extends State<HomePage> {
     };
   }
 
+  /// 页面切换：新页从轻微模糊 + 缩小中清晰浮现，旧页快速淡出。
+  Widget _switcher() {
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 460),
+      reverseDuration: const Duration(milliseconds: 180),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeIn,
+      transitionBuilder: (child, animation) => AnimatedBuilder(
+        animation: animation,
+        child: child,
+        builder: (context, child) {
+          final t = animation.value.clamp(0.0, 1.0);
+          final blur = (1 - t) * 12;
+          Widget result = Transform.scale(scale: 0.96 + 0.04 * t, child: child);
+          if (blur > 0.2) {
+            result = ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+              child: result,
+            );
+          }
+          return Opacity(opacity: t, child: result);
+        },
+      ),
+      child: KeyedSubtree(key: ValueKey(_index), child: _page()),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = widget.appState;
     final unread = app.chatStore.devicesWithUnread.isNotEmpty;
-    // 页面切换：淡入 + 轻微上移（fade-through），旧页同时淡出。
-    final body = AnimatedSwitcher(
-      duration: const Duration(milliseconds: 340),
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
-      transitionBuilder: (child, animation) => FadeTransition(
-        opacity: animation,
-        child: SlideTransition(
-          position: Tween(begin: const Offset(0, 0.02), end: Offset.zero)
-              .animate(animation),
-          child: child,
-        ),
-      ),
-      child: KeyedSubtree(key: ValueKey(_index), child: _page()),
-    );
-
     final wide = MediaQuery.sizeOf(context).width >= 760;
     if (wide) {
       return Scaffold(
+        backgroundColor: context.canvas,
         body: SafeArea(
           child: Row(
             children: [
@@ -109,7 +123,7 @@ class _HomePageState extends State<HomePage> {
                       title: _dests[_index].label,
                       showBrand: false,
                     ),
-                    Expanded(child: body),
+                    Expanded(child: _switcher()),
                   ],
                 ),
               ),
@@ -119,40 +133,167 @@ class _HomePageState extends State<HomePage> {
       );
     }
     return Scaffold(
+      backgroundColor: context.canvas,
       body: SafeArea(
         bottom: false,
         child: Column(
           children: [
             _TopBar(appState: app, title: '原传', showBrand: true),
-            Expanded(child: body),
+            Expanded(child: _switcher()),
           ],
         ),
       ),
-      bottomNavigationBar: DecoratedBox(
-        decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: AppColors.line)),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+          child: _PillNav(index: _index, unread: unread, onSelect: _select),
         ),
-        child: NavigationBar(
-          selectedIndex: _index,
-          onDestinationSelected: _select,
-          animationDuration: const Duration(milliseconds: 420),
-          destinations: [
-            for (var i = 0; i < _dests.length; i++)
-              NavigationDestination(
-                icon: Badge(
-                  isLabelVisible: i == 1 && unread,
-                  smallSize: 8,
-                  child: Icon(_dests[i].icon),
-                ),
-                selectedIcon: Badge(
-                  isLabelVisible: i == 1 && unread,
-                  smallSize: 8,
-                  child: Icon(_dests[i].selectedIcon),
-                ),
-                label: _dests[i].label,
+      ),
+    );
+  }
+}
+
+/// 悬浮胶囊导航：毛玻璃底 + 弹簧滑动的选中块。
+class _PillNav extends StatelessWidget {
+  const _PillNav({
+    required this.index,
+    required this.unread,
+    required this.onSelect,
+  });
+
+  final int index;
+  final bool unread;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(32);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: context.isDark ? 0.55 : 0.08),
+            blurRadius: 30,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Container(
+            height: 64,
+            decoration: BoxDecoration(
+              color: context.surface.withValues(alpha: 0.88),
+              borderRadius: radius,
+              border: Border.all(color: context.line),
+            ),
+            padding: const EdgeInsets.all(6),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth / _dests.length;
+                return Stack(
+                  children: [
+                    AnimatedPositioned(
+                      duration: const Duration(milliseconds: 560),
+                      curve: Curves.easeOutBack,
+                      left: index * width,
+                      top: 0,
+                      bottom: 0,
+                      width: width,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(colors: [
+                            AppColors.brand.withValues(alpha: 0.22),
+                            AppColors.accent.withValues(alpha: 0.18),
+                          ]),
+                          borderRadius: BorderRadius.circular(26),
+                        ),
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        for (var i = 0; i < _dests.length; i++)
+                          SizedBox(
+                            width: width,
+                            child: Pressable(
+                              scale: 0.86,
+                              onTap: () => onSelect(i),
+                              child: _NavItem(
+                                dest: _dests[i],
+                                selected: i == index,
+                                badge: i == 1 && unread,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NavItem extends StatelessWidget {
+  const _NavItem({
+    required this.dest,
+    required this.selected,
+    required this.badge,
+  });
+
+  final _Dest dest;
+  final bool selected;
+  final bool badge;
+
+  @override
+  Widget build(BuildContext context) {
+    final color =
+        selected ? Theme.of(context).colorScheme.primary : context.subtle;
+    return Center(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Badge(
+            isLabelVisible: badge,
+            smallSize: 8,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 260),
+              transitionBuilder: (child, animation) => ScaleTransition(
+                scale: CurvedAnimation(
+                    parent: animation, curve: Curves.easeOutBack),
+                child: child,
               ),
-          ],
-        ),
+              child: Icon(
+                selected ? dest.selectedIcon : dest.icon,
+                key: ValueKey(selected),
+                size: 22,
+                color: color,
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 360),
+            curve: Curves.easeOutCubic,
+            child: selected
+                ? Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: Text(dest.label,
+                        style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: color)),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
       ),
     );
   }
@@ -180,17 +321,25 @@ class _TopBar extends StatelessWidget {
             const SizedBox(width: 10),
           ],
           AnimatedSwitcher(
-            duration: const Duration(milliseconds: 260),
-            transitionBuilder: (child, animation) =>
-                FadeTransition(opacity: animation, child: child),
+            duration: const Duration(milliseconds: 320),
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation,
+              child: SlideTransition(
+                position: Tween(
+                        begin: const Offset(0, 0.4), end: Offset.zero)
+                    .animate(CurvedAnimation(
+                        parent: animation, curve: Curves.easeOutCubic)),
+                child: child,
+              ),
+            ),
             child: Text(
               title,
               key: ValueKey(title),
               style: TextStyle(
-                fontSize: showBrand ? 19 : 22,
+                fontSize: showBrand ? 20 : 24,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 0.3,
-                color: AppColors.ink,
+                color: context.ink,
               ),
             ),
           ),
@@ -200,12 +349,12 @@ class _TopBar extends StatelessWidget {
               tooltip: appState.desktopPinned ? '取消置顶' : '窗口置顶',
               onPressed: () => appState.toggleDesktopPinned(),
               isSelected: appState.desktopPinned,
-              icon: const Icon(Icons.push_pin_outlined, size: 20),
-              selectedIcon: const Icon(Icons.push_pin_rounded,
-                  size: 20, color: AppColors.brand),
-              color: AppColors.subtle,
+              icon: Icon(Icons.push_pin_outlined,
+                  size: 20, color: context.subtle),
+              selectedIcon: Icon(Icons.push_pin_rounded,
+                  size: 20, color: Theme.of(context).colorScheme.primary),
             ),
-            WindowModeButton(appState: appState, color: AppColors.subtle),
+            WindowModeButton(appState: appState, color: context.subtle),
           ],
         ],
       ),
@@ -229,23 +378,23 @@ class _Sidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 224,
+      width: 228,
       margin: const EdgeInsets.fromLTRB(12, 12, 0, 12),
       padding: const EdgeInsets.fromLTRB(14, 20, 14, 16),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppColors.line),
+        color: context.surface,
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: context.line),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 6),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
             child: Row(
               children: [
-                BrandMark(size: 38),
-                SizedBox(width: 12),
+                const BrandMark(size: 38),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -254,11 +403,11 @@ class _Sidebar extends StatelessWidget {
                           style: TextStyle(
                               fontSize: 19,
                               fontWeight: FontWeight.w800,
-                              color: AppColors.ink)),
-                      SizedBox(height: 2),
+                              color: context.ink)),
+                      const SizedBox(height: 2),
                       Text('局域网原文件互传',
                           style: TextStyle(
-                              fontSize: 11.5, color: AppColors.subtle)),
+                              fontSize: 11.5, color: context.subtle)),
                     ],
                   ),
                 ),
@@ -280,7 +429,7 @@ class _Sidebar extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: AppColors.canvas,
+              color: context.canvas,
               borderRadius: BorderRadius.circular(16),
             ),
             child: Row(
@@ -295,14 +444,14 @@ class _Sidebar extends StatelessWidget {
                         appState.identityService.identity.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
-                            color: AppColors.ink),
+                            color: context.ink),
                       ),
-                      const Text('服务运行中',
+                      Text('服务运行中',
                           style: TextStyle(
-                              fontSize: 11, color: AppColors.subtle)),
+                              fontSize: 11, color: context.subtle)),
                     ],
                   ),
                 ),
@@ -338,27 +487,28 @@ class _SideItemState extends State<_SideItem> {
   @override
   Widget build(BuildContext context) {
     final selected = widget.selected;
-    final color = selected ? AppColors.brandDeep : AppColors.subtle;
+    final primary = Theme.of(context).colorScheme.primary;
+    final color = selected ? primary : context.subtle;
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
+      child: Pressable(
+        scale: 0.96,
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 240),
+          duration: const Duration(milliseconds: 260),
           curve: Curves.easeOutCubic,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
             color: selected
-                ? AppColors.brand.withValues(alpha: 0.12)
-                : (_hover ? AppColors.canvas : Colors.transparent),
-            borderRadius: BorderRadius.circular(14),
+                ? primary.withValues(alpha: 0.14)
+                : (_hover ? context.canvas : Colors.transparent),
+            borderRadius: BorderRadius.circular(16),
           ),
           child: Row(
             children: [
               AnimatedSwitcher(
-                duration: const Duration(milliseconds: 200),
+                duration: const Duration(milliseconds: 220),
                 child: Icon(
                   selected ? widget.dest.selectedIcon : widget.dest.icon,
                   key: ValueKey(selected),
@@ -373,7 +523,7 @@ class _SideItemState extends State<_SideItem> {
                         fontSize: 14.5,
                         fontWeight:
                             selected ? FontWeight.w700 : FontWeight.w500,
-                        color: color)),
+                        color: selected ? primary : context.ink)),
               ),
               if (widget.badge)
                 Container(

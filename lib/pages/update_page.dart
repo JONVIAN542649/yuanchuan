@@ -90,7 +90,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
             ],
             const SizedBox(height: 12),
             const Text(
-              'Windows 下载后会自动安装并重启；Android 会拉起系统安装器。',
+              'Windows 下载后原传会自动关闭，几秒后以新版本重新打开；Android 会拉起系统安装器。',
               style: TextStyle(fontSize: 11, color: Colors.grey),
             ),
           ],
