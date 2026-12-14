@@ -270,7 +270,7 @@ void _trayEntry(List<dynamic> args) {
       }
     });
     // 看门狗：每 8 秒确认一次图标还在，被系统丢掉就重新添加。
-    final watchdog = Timer.periodic(const Duration(seconds: 8), (timer) {
+    Timer.periodic(const Duration(seconds: 8), (timer) {
       if (!running || _nid == null) {
         timer.cancel();
         return;

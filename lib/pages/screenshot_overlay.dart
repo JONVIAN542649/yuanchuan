@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
 
 import '../services/app_state.dart';
