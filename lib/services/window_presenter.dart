@@ -430,12 +430,18 @@ class WindowPresenter with WindowListener {
   // ---- 截图全屏遮罩 ----
   static int _overlayPrevStyle = 0;
   static bool _overlayWasVisible = true;
+  static bool _overlayWasMinimized = false;
 
   /// 截图前先把自己藏起来，避免截进画面。
   static Future<void> hideForCapture() async {
     if (!supported) return;
     final hwnd = _findFlutterWindow();
-    _overlayWasVisible = hwnd != 0 && win32.IsWindowVisible(hwnd) != 0;
+    // 最小化的窗口 IsWindowVisible 也是真；要单独记下来，结束后还原成最小化，
+    // 否则截完图窗口会自己弹出来。
+    _overlayWasMinimized = hwnd != 0 && win32.IsIconic(hwnd) != 0;
+    _overlayWasVisible = hwnd != 0 &&
+        win32.IsWindowVisible(hwnd) != 0 &&
+        !_overlayWasMinimized;
     await windowManager.hide();
   }
 
@@ -444,7 +450,11 @@ class WindowPresenter with WindowListener {
     if (!supported) return;
     final hwnd = _findFlutterWindow();
     if (hwnd == 0) return;
-    _overlayPrevStyle = win32.GetWindowLongPtr(hwnd, win32.GWL_STYLE);
+    // 最小化状态下 SetWindowPos 改不了大小，遮罩只剩原窗口那么大
+    // （画面被缩在一个小框里、框选坐标全错）。先还原再铺满全屏。
+    if (win32.IsIconic(hwnd) != 0) win32.ShowWindow(hwnd, win32.SW_RESTORE);
+    _overlayPrevStyle = win32.GetWindowLongPtr(hwnd, win32.GWL_STYLE)
+        & ~win32.WS_MINIMIZE;
     win32.SetWindowLongPtr(
         hwnd, win32.GWL_STYLE, win32.WS_POPUP | win32.WS_VISIBLE);
     final width = win32.GetSystemMetrics(win32.SM_CXSCREEN);
@@ -467,7 +477,13 @@ class WindowPresenter with WindowListener {
     final mode = _currentMode ?? DisplayMode.full;
     _currentMode = null; // 强制按原形态重建尺寸与标题栏
     await applyMode(mode, restorePosition: mode == DisplayMode.full);
-    if (!_overlayWasVisible) await windowManager.hide();
+    if (_overlayWasMinimized) {
+      final current = _findFlutterWindow();
+      if (current != 0) win32.ShowWindow(current, win32.SW_MINIMIZE);
+    } else if (!_overlayWasVisible) {
+      await windowManager.hide();
+    }
+    _overlayWasMinimized = false;
   }
 
   /// 隐藏到托盘（窗口仍在，服务继续运行）。

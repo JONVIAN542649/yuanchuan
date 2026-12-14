@@ -154,6 +154,24 @@ class AppState extends ChangeNotifier {
 
   /// 本机头像（PNG base64），配对/连接时发给对方。
   String? selfAvatar;
+  String? _selfAvatarDecodedFrom;
+  Uint8List? _selfAvatarBytes;
+
+  /// 解码后的本机头像。缓存同一份字节：每次 build 都重新 base64Decode
+  /// 会生成新的图片对象，头像就会反复重载、一直闪。
+  Uint8List? get selfAvatarBytes {
+    final raw = selfAvatar;
+    if (raw == null) return null;
+    if (raw != _selfAvatarDecodedFrom) {
+      _selfAvatarDecodedFrom = raw;
+      try {
+        _selfAvatarBytes = base64Decode(raw);
+      } catch (_) {
+        _selfAvatarBytes = null;
+      }
+    }
+    return _selfAvatarBytes;
+  }
 
   Future<void> _loadHotkeys() async {
     final preferences = await SharedPreferences.getInstance();
@@ -222,7 +240,29 @@ class AppState extends ChangeNotifier {
     } else {
       await preferences.setString(_avatarKey, base64Png);
     }
+    // 头像变了：所有设备都要重新推一次。
+    _avatarPushed.clear();
     notifyListeners();
+    for (final device in onlineDevices) {
+      _pushAvatarTo(device.device.id);
+    }
+  }
+
+  /// 本次运行里已经成功推过当前头像的设备。
+  final Set<String> _avatarPushed = {};
+  final Set<String> _avatarPushing = {};
+
+  /// 单独推送本机头像（不受握手帧大小限制）。设备上线、头像变更时调用。
+  void _pushAvatarTo(String deviceId) {
+    if (_avatarPushed.contains(deviceId) || !_avatarPushing.add(deviceId)) {
+      return;
+    }
+    final raw = selfAvatar;
+    final bytes = raw == null ? Uint8List(0) : (selfAvatarBytes ?? Uint8List(0));
+    unawaited(transferManager.sendAvatar(deviceId, bytes).then((ok) {
+      // 推送期间头像又改了，就不算推过，下次上线重推。
+      if (ok && raw == selfAvatar) _avatarPushed.add(deviceId);
+    }).whenComplete(() => _avatarPushing.remove(deviceId)));
   }
 
   /// 本机默认名（机型 / 电脑名），昵称留空时使用。
@@ -492,6 +532,7 @@ class AppState extends ChangeNotifier {
         endpointFor: endpointFor,
         authorize: _authorize,
         authorizeOffer: _handleIncomingOffer,
+        onPeerAvatar: (id, avatar) => unawaited(deviceStore.setAvatar(id, avatar)),
         onBackgroundMessage: (message) {
           unawaited(gateway.updateBackgroundService(message));
         },
@@ -856,6 +897,10 @@ class AppState extends ChangeNotifier {
     if (trusted.name != mergedDevice.name ||
         trusted.platform != mergedDevice.platform) {
       unawaited(deviceStore.addOrUpdate(mergedDevice));
+    }
+    // 对方上线：把本机头像单独补发一次（每次运行、每台设备只发一次）。
+    if (selfAvatar != null && discovered.host.isNotEmpty) {
+      _pushAvatarTo(discovered.device.id);
     }
     notifyListeners();
   }

@@ -408,16 +408,13 @@ class DeviceAvatar extends StatelessWidget {
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        color: context.chip,
-        shape: BoxShape.circle,
-        image: data == null
-            ? null
-            : DecorationImage(image: MemoryImage(data), fit: BoxFit.cover),
-      ),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(color: context.chip, shape: BoxShape.circle),
       child: data == null
           ? Icon(icon, size: size * 0.5, color: context.subtle)
-          : null,
+          // gaplessPlayback：换图/重建时保留上一帧，不会先空白再出现。
+          : Image.memory(data,
+              fit: BoxFit.cover, gaplessPlayback: true, width: size, height: size),
     );
   }
 }

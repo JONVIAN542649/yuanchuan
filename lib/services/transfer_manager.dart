@@ -77,6 +77,7 @@ class TransferManager extends ChangeNotifier {
     this.relayDial,
     this.onSenderChannelOpened,
     this.authorizeOffer,
+    this.onPeerAvatar,
     this.readTimeout = defaultReadTimeout,
     TransferHistoryStore? historyStore,
   }) : historyStore = historyStore ?? TransferHistoryStore();
@@ -97,6 +98,9 @@ class TransferManager extends ChangeNotifier {
   /// 接收前询问（Quick Share 精华）：每个新会话的首个 offer 回调一次，
   /// 返回 false 时对端收到 refused 并停止本批；60 秒内同设备免重复询问。
   final Future<bool> Function(IncomingOffer offer)? authorizeOffer;
+
+  /// 对方单独推送头像时回调（PNG base64；空字符串表示对方清除了头像）。
+  final void Function(String deviceId, String avatar)? onPeerAvatar;
 
   /// 可注入的历史存储（测试可指向临时目录）。
   final TransferHistoryStore historyStore;
@@ -816,6 +820,12 @@ class TransferManager extends ChangeNotifier {
           case 'ping':
             await channel.sendJson('pong');
             break;
+          case 'avatar':
+            // 头像走独立加密帧（上限 3MB），不再受握手帧大小限制。
+            onPeerAvatar?.call(channel.peerId,
+                message.payload.isEmpty ? '' : base64Encode(message.payload));
+            await channel.sendJson('avatarAck');
+            break;
           default:
             await channel.sendJson('error', {'message': '不支持的操作'});
             break;
@@ -1283,6 +1293,24 @@ class TransferManager extends ChangeNotifier {
       // 损坏的历史记录不影响配对与传输服务。
     }
     _loading = false;
+  }
+
+  /// 把本机头像单独推给一台设备；[png] 为空表示清除。成功返回 true。
+  /// 旧版对端不认识这条消息会回 error，按失败处理，不影响其他功能。
+  Future<bool> sendAvatar(String deviceId, Uint8List png) async {
+    SecureChannel? channel;
+    try {
+      channel = await _openSenderChannel(deviceId);
+      if (channel == null) return false;
+      await channel.sendMessage('avatar', const {}, png);
+      final reply = await channel.read(timeout: const Duration(seconds: 8));
+      return reply.type == 'avatarAck';
+    } catch (error) {
+      debugPrint('头像发送失败：$error');
+      return false;
+    } finally {
+      await _closeChannel(channel);
+    }
   }
 
   Future<void> _closeChannel(SecureChannel? channel) async {

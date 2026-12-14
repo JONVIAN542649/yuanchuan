@@ -46,6 +46,8 @@ class _ChatPageState extends State<ChatPage> {
     super.initState();
     widget.appState.chatStore.addListener(_onStoreChanged);
     _selectDefaultDevice();
+    // 打开聊天就停在最新消息。
+    _scrollToBottom();
   }
 
   @override
@@ -96,10 +98,20 @@ class _ChatPageState extends State<ChatPage> {
     _markOpenedLater();
   }
 
-  void _scrollToBottom() {
+  /// ListView.builder 的总高度是边排版边估算的，跳一次往往停在半路；
+  /// 连续几帧跳到底，直到真正到底为止。
+  void _scrollToBottom([int attempts = 6]) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) return;
-      _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+      if (!mounted || !_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      position.jumpTo(position.maxScrollExtent);
+      if (attempts > 1) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollController.hasClients) return;
+          final p = _scrollController.position;
+          if (p.pixels < p.maxScrollExtent - 1) _scrollToBottom(attempts - 1);
+        });
+      }
     });
   }
 

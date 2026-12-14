@@ -423,9 +423,7 @@ class _SettingsPageState extends State<SettingsPage>
                           icon: state.gateway.isAndroid
                               ? Icons.smartphone
                               : Icons.computer,
-                          bytes: state.selfAvatar == null
-                              ? null
-                              : base64Decode(state.selfAvatar!),
+                          bytes: state.selfAvatarBytes,
                         ),
                       ),
                     ),

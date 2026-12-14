@@ -46,7 +46,12 @@ class DeviceStore extends ChangeNotifier {
 
   Future<void> setAvatar(String id, String avatar) async {
     if (_avatars[id] == avatar) return;
-    _avatars[id] = avatar;
+    if (avatar.isEmpty) {
+      if (!_avatars.containsKey(id)) return;
+      _avatars.remove(id);
+    } else {
+      _avatars[id] = avatar;
+    }
     _avatarBytes.remove(id);
     final preferences = await SharedPreferences.getInstance();
     await preferences.setString(_avatarKey, jsonEncode(_avatars));

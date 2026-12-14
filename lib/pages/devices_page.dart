@@ -146,9 +146,7 @@ class DevicesPage extends StatelessWidget {
                             icon: appState.gateway.isAndroid
                                 ? Icons.smartphone
                                 : Icons.computer,
-                            bytes: appState.selfAvatar == null
-                                ? null
-                                : base64Decode(appState.selfAvatar!),
+                            bytes: appState.selfAvatarBytes,
                           );
                           final details = Expanded(
                             child: Column(
