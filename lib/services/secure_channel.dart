@@ -177,7 +177,12 @@ class SecureChannel {
   Future<void> _writeChain = Future<void>.value();
 
   Future<T> _serializedWrite<T>(Future<T> Function() action) {
-    final next = _writeChain.catchError((_) {}).then((_) => action());
+    final next = _writeChain.catchError((_) {}).then((_) {
+      // 已关闭的连接不能再写：dart:io 在 debug 下会直接断言失败（测试里表现为未捕获错误），
+      // release 下则是 StateError。统一转成 SocketException 走断线流程。
+      if (_closed) throw const SocketException('连接已关闭');
+      return action();
+    });
     _writeChain = next.then((_) {}, onError: (_) {});
     return next;
   }

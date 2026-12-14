@@ -163,12 +163,23 @@ void main() {
     expect(senderStore.messagesOf(receiverIdentity.id).length, countBefore);
   });
 
-  test('文件开关默认关：下载文件不入队不发送', () async {
+  test('文件开关默认开；关掉后下载文件不入队不发送', () async {
+    expect(sync.filesEnabled, isTrue);
+    await sync.setFilesEnabled(false);
     online = [endpoint];
     final doc = File(p.join(temp.path, 'download', 'doc.zip'));
     await doc.create(recursive: true);
     await doc.writeAsBytes(List<int>.filled(1024, 3));
     await sync.handleNativeDownload(doc.path, 1024);
+    expect(senderStore.messagesOf(receiverIdentity.id), isEmpty);
+  });
+
+  test('安装包即使文件开关开着也不同步', () async {
+    online = [endpoint];
+    final apk = File(p.join(temp.path, 'download', 'app.apk'));
+    await apk.create(recursive: true);
+    await apk.writeAsBytes(List<int>.filled(1024, 5));
+    await sync.handleNativeDownload(apk.path, 1024);
     expect(senderStore.messagesOf(receiverIdentity.id), isEmpty);
   });
 

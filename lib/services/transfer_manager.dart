@@ -296,6 +296,9 @@ class TransferManager extends ChangeNotifier {
             try {
               // 建连与哈希并行：过期局域网地址不再串行挡住整段哈希。
               final connectFuture = _openSenderChannel(record.deviceId);
+              // 先挂上错误处理：等哈希期间建连若先失败（如握手被拒），
+              // 不能变成未处理的异步错误；下面 await 时仍会照常抛出。
+              unawaited(connectFuture.then((_) {}, onError: (_) {}));
               if (hashFuture != null &&
                   _records.firstWhere((entry) => entry.id == id).sha256.isEmpty) {
                 final result = await hashFuture;
@@ -1296,9 +1299,11 @@ class TransferManager extends ChangeNotifier {
     await _server?.close();
     _server = null;
     // 迭代副本：关闭通道会触发接收端 finally 并移除 _controls。
+    // 退出=断线，不是取消：先关连接再置标志，避免收发循环抢先发出 cancel，
+    // 让对端误删断点（对端应保留 .part，下次启动后续传）。
     for (final control in List.of(_controls.values)) {
-      control.cancelRequested = true;
       await control.channel?.close();
+      control.cancelRequested = true;
     }
     _controls.clear();
     await gateway.closeAllHandles();
