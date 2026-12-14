@@ -133,6 +133,7 @@ class AppState extends ChangeNotifier {
 
   /// Alt+A 被其他软件（QQ/微信截图等）占用时为 true。
   bool screenshotHotkeyUnavailable = false;
+  String screenshotHotkeyLabel = 'Alt+A';
   bool _capturing = false;
 
   Future<void> setAutoCopyReceived(bool value) async {
@@ -624,6 +625,10 @@ class AppState extends ChangeNotifier {
         break;
       case 'screenshot':
         unawaited(captureAndSendScreenshot());
+        break;
+      case 'hotkey-fallback':
+        screenshotHotkeyLabel = 'Ctrl+Alt+A';
+        notifyListeners();
         break;
       case 'hotkey-failed':
         screenshotHotkeyUnavailable = true;

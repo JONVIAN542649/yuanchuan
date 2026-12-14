@@ -64,7 +64,7 @@ class _TextComposeDialogState extends State<_TextComposeDialog> {
           const SizedBox(height: 4),
           Text(
             '到 ${widget.deviceName} · 内容走加密分块通道',
-            style: const TextStyle(fontSize: 12.5, color: Color(0xFF5A6A70)),
+            style: const TextStyle(fontSize: 12.5, color: Color(0xFF71767B)),
           ),
         ],
       ),
@@ -92,7 +92,7 @@ class _TextComposeDialogState extends State<_TextComposeDialog> {
           valueListenable: _controller,
           builder: (context, value, _) => Text(
             '${value.text.runes.length} 字 · 无长度上限',
-            style: const TextStyle(fontSize: 12, color: Color(0xFF5A6A70)),
+            style: const TextStyle(fontSize: 12, color: Color(0xFF71767B)),
           ),
         ),
         const SizedBox(width: 8),

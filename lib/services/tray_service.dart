@@ -108,6 +108,7 @@ const int _trayIconId = 1;
 const int _hotkeyScreenshot = 1;
 const int _wmHotkey = 0x0312;
 const int _modAlt = 0x0001;
+const int _modControl = 0x0002;
 const int _modNoRepeat = 0x4000;
 const int _vkA = 0x41;
 
@@ -191,7 +192,12 @@ void _trayEntry(List<dynamic> args) {
     final hotkeyOk = RegisterHotKey(
             _hwnd, _hotkeyScreenshot, _modAlt | _modNoRepeat, _vkA) !=
         0;
-    if (!hotkeyOk) _eventPort?.send('hotkey-failed');
+    if (!hotkeyOk) {
+      final fallbackOk = RegisterHotKey(_hwnd, _hotkeyScreenshot,
+              _modAlt | _modControl | _modNoRepeat, _vkA) !=
+          0;
+      _eventPort?.send(fallbackOk ? 'hotkey-fallback' : 'hotkey-failed');
+    }
 
     final msg = calloc<MSG>();
     var running = true;

@@ -84,7 +84,7 @@ class _QuickPanelState extends State<QuickPanel> {
                     padding: EdgeInsets.symmetric(horizontal: 16),
                     child: Text(
                       '拖动顶部可移动窗口，拖动边缘可缩放；把文件拖进本窗口即可发送。',
-                      style: TextStyle(color: Color(0xFF5A6A70), fontSize: 12),
+                      style: TextStyle(color: Color(0xFF71767B), fontSize: 12),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -121,7 +121,7 @@ class _PanelHeader extends StatelessWidget {
         ),
         child: Row(
           children: [
-            const Icon(Icons.all_inclusive, color: Color(0xFF087F8C), size: 21),
+            const Icon(Icons.all_inclusive, color: Color(0xFF536471), size: 21),
             const SizedBox(width: 8),
             const Text(
               '原传',
@@ -137,14 +137,14 @@ class _PanelHeader extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               onPressed: () => appState.setDisplayMode(DisplayMode.bar),
               icon: const Icon(Icons.horizontal_rule,
-                  color: Color(0xFF54666B), size: 20),
+                  color: Color(0xFF71767B), size: 20),
             ),
             IconButton(
               tooltip: '打开完整窗口',
               visualDensity: VisualDensity.compact,
               onPressed: () => appState.setDisplayMode(DisplayMode.full),
               icon: const Icon(Icons.open_in_full,
-                  color: Color(0xFF54666B), size: 18),
+                  color: Color(0xFF71767B), size: 18),
             ),
             WindowModeButton(appState: appState),
           ],
@@ -212,7 +212,7 @@ class _PendingStrip extends StatelessWidget {
                 TextButton(
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    foregroundColor: const Color(0xFF087F8C),
+                    foregroundColor: const Color(0xFF536471),
                   ),
                   onPressed: () async {
                     try {
@@ -348,10 +348,10 @@ class _RecordList extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.swap_vert, size: 40, color: Color(0xFF9AA7AB)),
+            Icon(Icons.swap_vert, size: 40, color: Color(0xFF8B98A5)),
             SizedBox(height: 8),
             Text('还没有传输记录',
-                style: TextStyle(fontSize: 13, color: Color(0xFF5A6A70))),
+                style: TextStyle(fontSize: 13, color: Color(0xFF71767B))),
           ],
         ),
       );

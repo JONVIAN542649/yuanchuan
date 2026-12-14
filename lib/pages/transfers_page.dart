@@ -40,7 +40,7 @@ class TransfersPage extends StatelessWidget {
                             style: const TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
-                                color: Color(0xFF087F8C)),
+                                color: Color(0xFF536471)),
                           ),
                         const Spacer(),
                         TextButton.icon(
@@ -60,7 +60,7 @@ class TransfersPage extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.swap_vert,
-                                  size: 54, color: Color(0xFF9AA7AB)),
+                                  size: 54, color: Color(0xFF8B98A5)),
                               SizedBox(height: 14),
                               Text('还没有传输记录',
                                   style: TextStyle(
@@ -70,7 +70,7 @@ class TransfersPage extends StatelessWidget {
                               SizedBox(height: 6),
                               Text('在“设备”页选择信任设备即可发送原文件',
                                   style: TextStyle(
-                                      fontSize: 13, color: Color(0xFF5A6A70))),
+                                      fontSize: 13, color: Color(0xFF71767B))),
                             ],
                           ),
                         )
@@ -143,7 +143,7 @@ class _RecordCard extends StatelessWidget {
           receiving
               ? '取消后将删除已接收的不完整文件，不会在保存位置留下残缺文件。'
               : '取消后本次发送立即停止，对方的接收进度也会一并取消。',
-          style: const TextStyle(fontSize: 13.5, color: Color(0xFF5A6A70)),
+          style: const TextStyle(fontSize: 13.5, color: Color(0xFF71767B)),
         ),
         actions: [
           TextButton(
@@ -237,7 +237,7 @@ class _RecordCard extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                                fontSize: 12.5, color: Color(0xFF5A6A70))),
+                                fontSize: 12.5, color: Color(0xFF71767B))),
                       ],
                     ),
                   ),
@@ -262,7 +262,7 @@ class _RecordCard extends StatelessWidget {
                     '${speed == null ? '' : ' · ${formatBytes(speed)}/s'}'
                     '${eta == null ? '' : ' · 剩余 $eta'}',
                     style: const TextStyle(
-                        fontSize: 12.5, color: Color(0xFF5A6A70))),
+                        fontSize: 12.5, color: Color(0xFF71767B))),
               ],
               if (record.error != null) ...[
                 const SizedBox(height: 10),
@@ -296,7 +296,7 @@ class _RecordCard extends StatelessWidget {
                 Row(
                   children: [
                     const Icon(Icons.folder_open_outlined,
-                        size: 14, color: Color(0xFF5A6A70)),
+                        size: 14, color: Color(0xFF71767B)),
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
@@ -306,7 +306,7 @@ class _RecordCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                            color: Color(0xFF5A6A70), fontSize: 12.5),
+                            color: Color(0xFF71767B), fontSize: 12.5),
                       ),
                     ),
                   ],
@@ -320,7 +320,7 @@ class _RecordCard extends StatelessWidget {
                   alignment: Alignment.centerRight,
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF087F8C),
+                      backgroundColor: const Color(0xFF536471),
                     ),
                     onPressed: () => _confirmReceivedCopy(context),
                     icon: const Icon(Icons.content_paste_go, size: 17),
@@ -359,7 +359,7 @@ class _RecordCard extends StatelessWidget {
                         padding: EdgeInsets.symmetric(horizontal: 12),
                         child: Text('在发送端点“继续”即可续传',
                             style: TextStyle(
-                                color: Color(0xFF5A6A70), fontSize: 12.5)),
+                                color: Color(0xFF71767B), fontSize: 12.5)),
                       ),
                     if (active || record.status == TransferStatus.paused)
                       TextButton.icon(

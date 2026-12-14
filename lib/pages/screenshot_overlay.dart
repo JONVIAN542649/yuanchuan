@@ -185,11 +185,11 @@ class _MaskPainter extends CustomPainter {
     canvas.drawRect(
       selection,
       Paint()
-        ..color = const Color(0xFF2CC3BD)
+        ..color = const Color(0xFFFFFFFF)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2,
     );
-    final handle = Paint()..color = const Color(0xFF2CC3BD);
+    final handle = Paint()..color = const Color(0xFFFFFFFF);
     for (final point in [
       selection.topLeft,
       selection.topRight,

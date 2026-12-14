@@ -52,7 +52,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
     return AlertDialog(
       title: Row(
         children: [
-          const Icon(Icons.system_update, color: Color(0xFF087F8C)),
+          const Icon(Icons.system_update, color: Color(0xFF536471)),
           const SizedBox(width: 10),
           const Text('发现新版本'),
           const Spacer(),
@@ -74,7 +74,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
               release.notes.isEmpty ? '修复问题与体验优化' : release.notes,
               maxLines: 6,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 13, color: Color(0xFF54666B)),
+              style: const TextStyle(fontSize: 13, color: Color(0xFF71767B)),
             ),
             if (_downloading) ...[
               const SizedBox(height: 18),

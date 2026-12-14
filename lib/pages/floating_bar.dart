@@ -92,8 +92,8 @@ class _FloatingBarState extends State<FloatingBar> {
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
                   color: _dragHover
-                      ? const Color(0xFF0A97A6)
-                      : const Color(0xF0087F8C),
+                      ? const Color(0xFF2F3336)
+                      : const Color(0xF00F1419),
                   borderRadius: BorderRadius.circular(20),
                   boxShadow: const [
                     BoxShadow(
@@ -174,7 +174,7 @@ class _FloatingBarState extends State<FloatingBar> {
                                 color: const Color(0xFFE53935),
                                 borderRadius: BorderRadius.circular(8),
                                 border: Border.all(
-                                    color: const Color(0xF0087F8C), width: 1),
+                                    color: const Color(0xF00F1419), width: 1),
                               ),
                               child: Text(
                                 pending > 9 ? '9+' : '$pending',

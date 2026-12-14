@@ -28,6 +28,16 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   String? _selectedDeviceId;
   final _inputController = TextEditingController();
+  late final FocusNode _enterNode = FocusNode(onKeyEvent: (node, e) {
+    if (e is KeyDownEvent &&
+        (e.logicalKey == LogicalKeyboardKey.enter ||
+            e.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+        !HardwareKeyboard.instance.isShiftPressed) {
+      if (_inputController.text.trim().isNotEmpty) _sendText();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  });
   final _scrollController = ScrollController();
   bool _sending = false;
 
@@ -42,6 +52,7 @@ class _ChatPageState extends State<ChatPage> {
   void dispose() {
     widget.appState.chatStore.removeListener(_onStoreChanged);
     _inputController.dispose();
+    _enterNode.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -227,7 +238,7 @@ class _ChatPageState extends State<ChatPage> {
       child: devices.isEmpty
           ? const Center(
               child: Text('还没有配对设备，先到"设备"页完成配对',
-                  style: TextStyle(fontSize: 13, color: Color(0xFF5A6A70))),
+                  style: TextStyle(fontSize: 13, color: Color(0xFF71767B))),
             )
           : ListView(
               scrollDirection: Axis.horizontal,
@@ -278,7 +289,7 @@ class _ChatPageState extends State<ChatPage> {
           Icon(
             device?.online == true ? Icons.chat_bubble_outline : Icons.link_off,
             size: 52,
-            color: const Color(0xFF9AA7AB),
+            color: const Color(0xFF8B98A5),
           ),
           const SizedBox(height: 14),
           Text(
@@ -293,7 +304,7 @@ class _ChatPageState extends State<ChatPage> {
             device?.online == true
                 ? '发文字、图片、文件都直接到对方聊天框，自动接收'
                 : '设备暂时离线，发出的内容会在设备上线后自动续传',
-            style: const TextStyle(fontSize: 13, color: Color(0xFF5A6A70)),
+            style: const TextStyle(fontSize: 13, color: Color(0xFF71767B)),
           ),
         ],
       ),
@@ -315,9 +326,9 @@ class _ChatPageState extends State<ChatPage> {
             boxShadow: [
               BoxShadow(
                 color:
-                    Colors.black.withValues(alpha: context.isDark ? 0.45 : 0.06),
-                blurRadius: 24,
-                offset: const Offset(0, 8),
+                    Colors.black.withValues(alpha: context.isDark ? 0.5 : 0.05),
+                blurRadius: 30,
+                offset: const Offset(0, 6),
               ),
             ],
           ),
@@ -337,7 +348,7 @@ class _ChatPageState extends State<ChatPage> {
               if (Platform.isWindows)
                 _ComposerIcon(
                   icon: Icons.crop_rounded,
-                  tooltip: '截图（Alt + A）',
+                  tooltip: '截图（${widget.appState.screenshotHotkeyLabel}）',
                   onTap: enabled ? () => unawaited(_screenshot()) : null,
                 ),
               Expanded(
@@ -346,6 +357,7 @@ class _ChatPageState extends State<ChatPage> {
                   enabled: enabled,
                   minLines: 1,
                   maxLines: 5,
+                  focusNode: _enterNode,
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _sendText(),
                   onChanged: (_) => setState(() {}),
@@ -382,7 +394,7 @@ class _ChatPageState extends State<ChatPage> {
     final eta = speed == null || rec == null
         ? null
         : formatEta(speed, rec.size - rec.bytesTransferred);
-    final bubbleColor = sending ? AppColors.brand : context.surface;
+    final bubbleColor = sending ? context.bubbleSend : context.surface;
     final textColor = sending ? Colors.white : context.ink;
     final maxWidth = MediaQuery.of(context).size.width * 0.66;
     return Align(
@@ -392,17 +404,7 @@ class _ChatPageState extends State<ChatPage> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
         constraints: BoxConstraints(maxWidth: maxWidth),
         decoration: BoxDecoration(
-          color: sending ? null : bubbleColor,
-          gradient: sending ? AppColors.brandGradient : null,
-          boxShadow: [
-            BoxShadow(
-              color: sending
-                  ? AppColors.brand.withValues(alpha: 0.22)
-                  : const Color(0x0F000000),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
-            ),
-          ],
+          color: bubbleColor,
           borderRadius: BorderRadius.only(
             topLeft: const Radius.circular(20),
             topRight: const Radius.circular(20),
@@ -422,7 +424,7 @@ class _ChatPageState extends State<ChatPage> {
                         fontSize: 10.5,
                         color: sending
                             ? Colors.white70
-                            : const Color(0xFF9AA7AB))),
+                            : const Color(0xFF8B98A5))),
               ),
             _buildContent(message, sending, textColor),
             if (statusLine != null) ...[
@@ -434,7 +436,7 @@ class _ChatPageState extends State<ChatPage> {
                           ? Colors.white70
                           : (message.status == ChatStatus.failed
                               ? Colors.red.shade700
-                              : const Color(0xFF5A6A70)))),
+                              : const Color(0xFF71767B)))),
             ],
             if (message.active && record != null) ...[
               const SizedBox(height: 5),
@@ -446,7 +448,7 @@ class _ChatPageState extends State<ChatPage> {
                   borderRadius: BorderRadius.circular(3),
                   backgroundColor:
                       sending ? Colors.white24 : const Color(0x29808080),
-                  valueColor: const AlwaysStoppedAnimation(Color(0xFF087F8C)),
+                  valueColor: const AlwaysStoppedAnimation(Color(0xFF536471)),
                 ),
               ),
               if (speed != null)
@@ -457,7 +459,7 @@ class _ChatPageState extends State<ChatPage> {
                     style: TextStyle(
                         fontSize: 10.5,
                         color:
-                            sending ? Colors.white70 : const Color(0xFF5A6A70)),
+                            sending ? Colors.white70 : const Color(0xFF71767B)),
                   ),
                 ),
             ],
@@ -469,7 +471,7 @@ class _ChatPageState extends State<ChatPage> {
                     style: TextStyle(
                         fontSize: 10,
                         color:
-                            sending ? Colors.white60 : const Color(0xFF9AA7AB))),
+                            sending ? Colors.white60 : const Color(0xFF8B98A5))),
                 if (_canCopy(message)) ...[
                   const SizedBox(width: 8),
                   Tooltip(
@@ -483,7 +485,7 @@ class _ChatPageState extends State<ChatPage> {
                             size: 14,
                             color: sending
                                 ? Colors.white70
-                                : const Color(0xFF7A8A90)),
+                                : const Color(0xFF8B98A5)),
                       ),
                     ),
                   ),
@@ -568,7 +570,7 @@ class _ChatPageState extends State<ChatPage> {
               fontSize: 11,
               color: sendingSubtle(message.direction)
                   ? Colors.white70
-                  : const Color(0xFF5A6A70)),
+                  : const Color(0xFF71767B)),
         ),
       ],
     );
@@ -655,20 +657,10 @@ class _SendButton extends StatelessWidget {
           height: 42,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            gradient: active ? AppColors.brandGradient : null,
-            color: active ? null : context.line,
-            boxShadow: active
-                ? [
-                    BoxShadow(
-                      color: AppColors.brand.withValues(alpha: 0.35),
-                      blurRadius: 14,
-                      offset: const Offset(0, 4),
-                    ),
-                  ]
-                : null,
+            color: active ? context.accentFill : context.chip,
           ),
           child: Icon(Icons.arrow_upward_rounded,
-              size: 22, color: active ? Colors.white : context.subtle),
+              size: 22, color: active ? context.onAccent : context.subtle),
         ),
       ),
     );

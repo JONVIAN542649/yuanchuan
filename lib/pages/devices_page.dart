@@ -8,6 +8,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/transfer_models.dart';
 import '../services/app_state.dart';
+import '../theme/app_theme.dart';
 import 'chat_page.dart';
 import 'scanner_page.dart';
 
@@ -52,7 +53,7 @@ class DevicesPage extends StatelessWidget {
                     const Text('已启用跨网中继：手机用流量（不在同一网络）扫码也能配对和传输，速度受本机上行带宽限制。',
                         textAlign: TextAlign.center,
                         style:
-                            TextStyle(fontSize: 12, color: Color(0xFF087F8C))),
+                            TextStyle(fontSize: 12, color: Color(0xFF536471))),
                   ],
                   if (!appState.gateway.isAndroid) ...[
                     _ReverseCodeEntry(appState: appState),
@@ -174,7 +175,7 @@ class DevicesPage extends StatelessWidget {
                                   style: TextStyle(
                                       fontSize: 13,
                                       height: 1.4,
-                                      color: Color(0xFF5A6A70)),
+                                      color: Color(0xFF71767B)),
                                 ),
                               ],
                             ),
@@ -264,7 +265,7 @@ class DevicesPage extends StatelessWidget {
                         child: Column(
                           children: [
                             Icon(Icons.link_outlined,
-                                size: 48, color: Color(0xFF9AA7AB)),
+                                size: 48, color: Color(0xFF8B98A5)),
                             SizedBox(height: 16),
                             Text('还没有配对设备',
                                 style: TextStyle(
@@ -275,7 +276,7 @@ class DevicesPage extends StatelessWidget {
                             Text('电脑显示二维码，手机扫一次；以后打开应用就会自动连接。',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
-                                    fontSize: 12.5, color: Color(0xFF5A6A70))),
+                                    fontSize: 12.5, color: Color(0xFF71767B))),
                           ],
                         ),
                       ),
@@ -315,6 +316,7 @@ class _ChatComposerState extends State<_ChatComposer> {
   @override
   void dispose() {
     _controller.dispose();
+    _enterNode?.dispose();
     super.dispose();
   }
 
@@ -328,6 +330,8 @@ class _ChatComposerState extends State<_ChatComposer> {
     }
     return devices.first;
   }
+
+  FocusNode? _enterNode;
 
   Future<void> _sendText(DiscoveredDevice device) async {
     final text = _controller.text;
@@ -350,13 +354,13 @@ class _ChatComposerState extends State<_ChatComposer> {
           children: [
             ListTile(
               leading: const Icon(Icons.photo_library_outlined,
-                  color: Color(0xFF087F8C)),
+                  color: Color(0xFF536471)),
               title: const Text('图片'),
               subtitle: const Text('选择一张或多张照片，原图发送'),
               onTap: () => Navigator.pop(sheetContext, _AttachmentKind.image),
             ),
             ListTile(
-              leading: const Icon(Icons.attach_file, color: Color(0xFF087F8C)),
+              leading: const Icon(Icons.attach_file, color: Color(0xFF536471)),
               title: const Text('文件'),
               subtitle: const Text('选择手机或电脑中的文件'),
               onTap: () => Navigator.pop(sheetContext, _AttachmentKind.file),
@@ -381,15 +385,26 @@ class _ChatComposerState extends State<_ChatComposer> {
       _targetId = target.device.id;
     }
     return Container(
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(top: BorderSide(color: Color(0x29808080))),
-      ),
+      color: Colors.transparent,
       child: SafeArea(
         top: false,
         minimum: const EdgeInsets.only(bottom: 4),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 9, 14, 8),
+        child: Container(
+          margin: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+          padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
+          decoration: BoxDecoration(
+            color: context.surface,
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: context.line),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black
+                    .withValues(alpha: context.isDark ? 0.5 : 0.05),
+                blurRadius: 30,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -398,7 +413,7 @@ class _ChatComposerState extends State<_ChatComposer> {
                   children: [
                     const Text('发送给',
                         style:
-                            TextStyle(fontSize: 12, color: Color(0xFF5A6A70))),
+                            TextStyle(fontSize: 12, color: Color(0xFF71767B))),
                     const SizedBox(width: 8),
                     DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
@@ -407,7 +422,7 @@ class _ChatComposerState extends State<_ChatComposer> {
                         style: const TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
-                            color: Color(0xFF087F8C)),
+                            color: Color(0xFF536471)),
                         items: [
                           for (final device in devices)
                             DropdownMenuItem(
@@ -431,20 +446,45 @@ class _ChatComposerState extends State<_ChatComposer> {
                       enabled: target != null,
                       minLines: 1,
                       maxLines: 4,
+                      focusNode: _enterNode ??= FocusNode(onKeyEvent: (node, e) {
+                        if (e is KeyDownEvent &&
+                            (e.logicalKey == LogicalKeyboardKey.enter ||
+                                e.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+                            !HardwareKeyboard.instance.isShiftPressed) {
+                          final now = _targetFor(widget.appState.devices);
+                          if (now != null &&
+                              _controller.text.trim().isNotEmpty) {
+                            _sendText(now);
+                          }
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      }),
                       textInputAction: TextInputAction.newline,
                       style: const TextStyle(fontSize: 14, height: 1.4),
                       decoration: InputDecoration(
                         isDense: true,
-                        filled: true,
-                        fillColor: const Color(0x14808080),
+                        filled: false,
                         hintText: target == null
                             ? '先配对设备，再发送文字或文件'
                             : '发送给 ${target.device.name}…',
                         hintStyle: const TextStyle(
-                            fontSize: 13, color: Color(0xFF87979C)),
+                            fontSize: 13, color: Color(0xFF8B98A5)),
                         contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 11),
+                            horizontal: 2, vertical: 11),
                         border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(20),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(20),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(20),
+                          borderSide: BorderSide.none,
+                        ),
+                        disabledBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(20),
                           borderSide: BorderSide.none,
                         ),
@@ -455,8 +495,8 @@ class _ChatComposerState extends State<_ChatComposer> {
                   _RoundComposerButton(
                     tooltip: '添加文件或图片',
                     enabled: target != null,
-                    background: const Color(0x14808080),
-                    foreground: const Color(0xFF087F8C),
+                    background: context.chip,
+                    foreground: context.ink,
                     glyph: '＋',
                     onPressed:
                         target == null ? null : () => _openAttachments(target),
@@ -471,8 +511,8 @@ class _ChatComposerState extends State<_ChatComposer> {
                           _RoundComposerButton(
                             tooltip: '发送文字',
                             enabled: target != null,
-                            background: const Color(0xFF087F8C),
-                            foreground: Colors.white,
+                            background: context.accentFill,
+                            foreground: context.onAccent,
                             glyph: '↑',
                             onPressed:
                                 target == null ? null : () => _sendText(target),
@@ -513,7 +553,7 @@ class _RoundComposerButton extends StatelessWidget {
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: enabled ? background : const Color(0x14808080),
+        color: enabled ? background : context.chip,
         shape: const CircleBorder(),
         child: InkWell(
           customBorder: const CircleBorder(),
@@ -528,7 +568,7 @@ class _RoundComposerButton extends StatelessWidget {
                   fontSize: 23,
                   height: 1,
                   fontWeight: FontWeight.w500,
-                  color: enabled ? foreground : const Color(0xFF9AA7AB),
+                  color: enabled ? foreground : const Color(0xFF8B98A5),
                 ),
               ),
             ),
@@ -598,7 +638,7 @@ class _DeviceCard extends StatelessWidget {
                               height: 1.4,
                               color: online
                                   ? Colors.green.shade700
-                                  : const Color(0xFF5A6A70)),
+                                  : const Color(0xFF71767B)),
                         ),
                       ],
                     ),

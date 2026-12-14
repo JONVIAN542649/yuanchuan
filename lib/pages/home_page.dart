@@ -83,8 +83,10 @@ class _HomePageState extends State<HomePage> {
         child: child,
         builder: (context, child) {
           final t = animation.value.clamp(0.0, 1.0);
-          final blur = (1 - t) * 12;
-          Widget result = Transform.scale(scale: 0.96 + 0.04 * t, child: child);
+          final blur = (1 - t) * 8;
+          Widget result = Transform.translate(
+              offset: Offset(0, (1 - t) * 14),
+              child: Transform.scale(scale: 0.985 + 0.015 * t, child: child));
           if (blur > 0.2) {
             result = ImageFiltered(
               imageFilter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
@@ -123,7 +125,14 @@ class _HomePageState extends State<HomePage> {
                       title: _dests[_index].label,
                       showBrand: false,
                     ),
-                    Expanded(child: _switcher()),
+                    Expanded(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 880),
+                          child: _switcher(),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -206,10 +215,7 @@ class _PillNav extends StatelessWidget {
                       width: width,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          gradient: LinearGradient(colors: [
-                            AppColors.brand.withValues(alpha: 0.22),
-                            AppColors.accent.withValues(alpha: 0.18),
-                          ]),
+                          color: context.chip,
                           borderRadius: BorderRadius.circular(26),
                         ),
                       ),
@@ -255,8 +261,7 @@ class _NavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color =
-        selected ? Theme.of(context).colorScheme.primary : context.subtle;
+    final color = selected ? context.ink : context.subtle;
     return Center(
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -336,9 +341,9 @@ class _TopBar extends StatelessWidget {
               title,
               key: ValueKey(title),
               style: TextStyle(
-                fontSize: showBrand ? 20 : 24,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.3,
+                fontSize: showBrand ? 20 : 22,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
                 color: context.ink,
               ),
             ),
@@ -352,7 +357,7 @@ class _TopBar extends StatelessWidget {
               icon: Icon(Icons.push_pin_outlined,
                   size: 20, color: context.subtle),
               selectedIcon: Icon(Icons.push_pin_rounded,
-                  size: 20, color: Theme.of(context).colorScheme.primary),
+                  size: 20, color: context.ink),
             ),
             WindowModeButton(appState: appState, color: context.subtle),
           ],
@@ -378,13 +383,11 @@ class _Sidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 228,
-      margin: const EdgeInsets.fromLTRB(12, 12, 0, 12),
-      padding: const EdgeInsets.fromLTRB(14, 20, 14, 16),
+      width: 236,
+      padding: const EdgeInsets.fromLTRB(14, 22, 14, 16),
       decoration: BoxDecoration(
-        color: context.surface,
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(color: context.line),
+        color: context.canvas,
+        border: Border(right: BorderSide(color: context.line)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -429,8 +432,8 @@ class _Sidebar extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: context.canvas,
-              borderRadius: BorderRadius.circular(16),
+              color: context.chip,
+              borderRadius: BorderRadius.circular(18),
             ),
             child: Row(
               children: [
@@ -487,8 +490,7 @@ class _SideItemState extends State<_SideItem> {
   @override
   Widget build(BuildContext context) {
     final selected = widget.selected;
-    final primary = Theme.of(context).colorScheme.primary;
-    final color = selected ? primary : context.subtle;
+    final color = selected ? context.ink : context.subtle;
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
@@ -498,12 +500,12 @@ class _SideItemState extends State<_SideItem> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 260),
           curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: EdgeInsets.fromLTRB(_hover && !selected ? 18 : 14, 11, 14, 11),
           decoration: BoxDecoration(
             color: selected
-                ? primary.withValues(alpha: 0.14)
-                : (_hover ? context.canvas : Colors.transparent),
-            borderRadius: BorderRadius.circular(16),
+                ? context.chip
+                : (_hover ? context.chipHover.withValues(alpha: 0.6) : Colors.transparent),
+            borderRadius: BorderRadius.circular(999),
           ),
           child: Row(
             children: [
@@ -523,7 +525,7 @@ class _SideItemState extends State<_SideItem> {
                         fontSize: 14.5,
                         fontWeight:
                             selected ? FontWeight.w700 : FontWeight.w500,
-                        color: selected ? primary : context.ink)),
+                        color: selected ? context.ink : context.subtle)),
               ),
               if (widget.badge)
                 Container(

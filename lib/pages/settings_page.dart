@@ -230,7 +230,7 @@ class _SettingsPageState extends State<SettingsPage>
                     Row(
                       children: [
                         const Icon(Icons.format_size,
-                            size: 20, color: Color(0xFF087F8C)),
+                            size: 20, color: Color(0xFF536471)),
                         const SizedBox(width: 10),
                         const Expanded(
                           child: Text(
@@ -244,7 +244,7 @@ class _SettingsPageState extends State<SettingsPage>
                           style: const TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w700,
-                            color: Color(0xFF087F8C),
+                            color: Color(0xFF536471),
                           ),
                         ),
                         if ((scale - 1.0).abs() > 0.001)
@@ -299,7 +299,7 @@ class _SettingsPageState extends State<SettingsPage>
                       style: TextStyle(
                           fontSize: 12.5,
                           height: 1.5,
-                          color: Color(0xFF5A6A70)),
+                          color: Color(0xFF71767B)),
                     ),
                   ],
                 ),
@@ -352,7 +352,7 @@ class _SettingsPageState extends State<SettingsPage>
                   const SizedBox(height: 8),
                   const Text(
                     '信任设备发来的文件会自动保存到这里；同名文件自动加序号，不覆盖原文件。',
-                    style: TextStyle(color: Color(0xFF5A6A70), fontSize: 12.5),
+                    style: TextStyle(color: Color(0xFF71767B), fontSize: 12.5),
                   ),
                   if (state.gateway.isAndroid) ...[
                     const SizedBox(height: 16),
@@ -447,7 +447,7 @@ class _SettingsPageState extends State<SettingsPage>
                       child: Row(
                         children: [
                           Icon(Icons.info_outline,
-                              size: 15, color: Color(0xFF5A6A70)),
+                              size: 15, color: Color(0xFF71767B)),
                           SizedBox(width: 6),
                           Expanded(
                             child: Text(
@@ -455,7 +455,7 @@ class _SettingsPageState extends State<SettingsPage>
                               style: TextStyle(
                                   fontSize: 12,
                                   height: 1.45,
-                                  color: Color(0xFF5A6A70)),
+                                  color: Color(0xFF71767B)),
                             ),
                           ),
                         ],
@@ -628,7 +628,7 @@ class _SettingsPageState extends State<SettingsPage>
                     const Text(
                       '悬浮条常驻桌面右下角，可拖动；点它展开小窗。小窗可拖拽边缘调整大小，尺寸会自动记住。把文件拖到条上或小窗里即可发送。',
                       style:
-                          TextStyle(color: Color(0xFF5A6A70), fontSize: 12.5),
+                          TextStyle(color: Color(0xFF71767B), fontSize: 12.5),
                     ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
@@ -644,7 +644,7 @@ class _SettingsPageState extends State<SettingsPage>
                         children: [
                           const SizedBox(width: 16),
                           const Icon(Icons.launch_outlined,
-                              size: 18, color: Color(0xFF5A6A70)),
+                              size: 18, color: Color(0xFF71767B)),
                           const SizedBox(width: 12),
                           const Expanded(
                             child: Text(
@@ -690,7 +690,7 @@ class _SettingsPageState extends State<SettingsPage>
                         child: Text(
                           '静默驻托盘：无窗口，点托盘图标可随时唤出；悬浮条：常驻桌面右下角。',
                           style: TextStyle(
-                              color: Color(0xFF5A6A70),
+                              color: Color(0xFF71767B),
                               fontSize: 12.5,
                               height: 1.5),
                         ),
@@ -709,7 +709,7 @@ class _SettingsPageState extends State<SettingsPage>
                 children: [
                   Text('当前版本 v$appVersion',
                       style: const TextStyle(
-                          fontSize: 14, color: Color(0xFF54666B))),
+                          fontSize: 14, color: Color(0xFF71767B))),
                   const SizedBox(height: 10),
                   TextField(
                     controller: repoController,

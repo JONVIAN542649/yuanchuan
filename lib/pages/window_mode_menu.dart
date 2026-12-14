@@ -90,7 +90,7 @@ Future<void> showWindowMenuAt(
 class WindowModeButton extends StatelessWidget {
   const WindowModeButton({
     required this.appState,
-    this.color = const Color(0xFF54666B),
+    this.color = const Color(0xFF71767B),
     super.key,
   });
 

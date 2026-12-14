@@ -68,7 +68,7 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
 
   @override
   Widget build(BuildContext context) {
-    const seed = Color(0xFF087F8C);
+    const seed = Color(0xFF536471);
     return ValueListenableBuilder<double>(
       valueListenable: appState.fontScaleNotifier,
       builder: (context, fontScale, _) => MaterialApp(

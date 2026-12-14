@@ -171,7 +171,7 @@ class TransferTile extends StatelessWidget {
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    backgroundColor: const Color(0xFF087F8C),
+                    backgroundColor: const Color(0xFF536471),
                   ),
                   onPressed: () => _confirmReceived(context),
                   icon: const Icon(Icons.content_paste_go, size: 16),
