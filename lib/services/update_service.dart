@@ -10,7 +10,10 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 当前版本。发版时与交付包版本号保持一致。
-const appVersion = '0.4.7';
+const appVersion = '0.4.8';
+
+/// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
+bool updateFailedOnLaunch = false;
 
 class ReleaseInfo {
   const ReleaseInfo({
@@ -277,11 +280,15 @@ class UpdateService {
     final targetDir = exe.parent.path;
     final script =
         File(p.join(Directory.systemTemp.path, 'yuanchuan_updater.ps1'));
-    await script.writeAsString(_windowsUpdaterScript());
+    // 带 BOM 的 UTF-8：Windows PowerShell 5.1 读无 BOM 文件会按 GBK 解析。
+    await script.writeAsBytes(
+        [0xEF, 0xBB, 0xBF, ...utf8.encode(_windowsUpdaterScript())]);
     await Process.start(
       'powershell.exe',
       [
         '-NoProfile',
+        '-WindowStyle',
+        'Hidden',
         '-ExecutionPolicy',
         'Bypass',
         '-File',
@@ -304,44 +311,52 @@ class UpdateService {
   static String _windowsUpdaterScript() => r'''
 param([string]$Zip, [string]$Target, [string]$Exe, [int]$AppPid, [string]$ExpectedSha256)
 $ErrorActionPreference = 'Stop'
-if (-not $ExpectedSha256 -or $ExpectedSha256.Length -ne 64) {
-  throw '缺少 ExpectedSha256，拒绝覆盖安装'
-}
-$actual = (Get-FileHash -Algorithm SHA256 -Path $Zip).Hash.ToLowerInvariant()
-if ($actual -ne $ExpectedSha256.ToLowerInvariant()) {
-  throw "更新包哈希不匹配：$actual"
-}
 $log = Join-Path $env:TEMP 'yuanchuan_update.log'
-"[$(Get-Date)] 开始更新 $Zip -> $Target" | Out-File $log -Encoding utf8
+function Log([string]$text) { "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $text" | Out-File $log -Append -Encoding utf8 }
+"" | Out-File $log -Encoding utf8
+Log "start: $Zip -> $Target"
+$ok = $false
 try {
-  $deadline = (Get-Date).AddSeconds(30)
+  $actual = (Get-FileHash -Algorithm SHA256 -Path $Zip).Hash.ToLowerInvariant()
+  if ($actual -ne $ExpectedSha256.ToLowerInvariant()) { throw "sha256 mismatch: $actual" }
+  $deadline = (Get-Date).AddSeconds(20)
   while ((Get-Process -Id $AppPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 200
   }
-  # 进程还在（极少见）就强制结束，否则 exe/dll 被占用无法覆盖。
   Stop-Process -Id $AppPid -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 500
+  # Also kill any other copy running from the target folder.
+  Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and $_.Path.StartsWith($Target, [StringComparison]::OrdinalIgnoreCase) } |
+    Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 800
   $extract = Join-Path $env:TEMP 'yuanchuan_update_extract'
   if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
   Expand-Archive -Path $Zip -DestinationPath $extract -Force
   $src = $extract
   $items = @(Get-ChildItem -Force $extract)
   if ($items.Count -eq 1 -and $items[0].PSIsContainer) { $src = $items[0].FullName }
-  # 文件刚释放时可能还被杀软短暂占用：重试几次。
-  for ($i = 0; $i -lt 10; $i++) {
-    try {
-      Copy-Item -Path (Join-Path $src '*') -Destination $Target -Recurse -Force -ErrorAction Stop
-      break
-    } catch {
-      if ($i -eq 9) { throw }
-      Start-Sleep -Seconds 1
-    }
+  if (-not (Test-Path (Join-Path $src $Exe))) { throw "package has no $Exe" }
+  # robocopy merges folders correctly. Copy-Item -Recurse into an existing
+  # 'data' folder could nest it as data\data, leaving the old app.so in place:
+  # the app restarted but was still the old version.
+  & robocopy $src $Target /E /IS /IT /R:15 /W:1 /NFL /NDL /NJH /NP | Out-Null
+  $code = $LASTEXITCODE
+  Log "robocopy exit $code"
+  if ($code -ge 8) { throw "copy failed, robocopy exit $code" }
+  $newSo = Join-Path $src 'data\app.so'
+  $oldSo = Join-Path $Target 'data\app.so'
+  if ((Test-Path $newSo) -and ((Get-FileHash $newSo).Hash -ne (Get-FileHash $oldSo).Hash)) {
+    throw 'app.so was not replaced'
   }
-  "[$(Get-Date)] 覆盖完成" | Out-File $log -Append -Encoding utf8
+  $ok = $true
+  Log 'done'
 } catch {
-  "[$(Get-Date)] 失败：$_" | Out-File $log -Append -Encoding utf8
+  Log "FAILED: $_"
 }
-# 无论成败都把原传重新打开（失败时就是旧版本），并显示窗口。
-Start-Process -FilePath (Join-Path $Target $Exe)
+if ($ok) {
+  Start-Process -FilePath (Join-Path $Target $Exe)
+} else {
+  Start-Process -FilePath (Join-Path $Target $Exe) -ArgumentList '--update-failed'
+}
 ''';
 }

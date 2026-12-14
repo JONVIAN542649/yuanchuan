@@ -4,7 +4,16 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
+
+import '../services/hotkey.dart';
 import '../theme/app_theme.dart';
+import '../theme/fonts.dart';
 
 import '../services/app_state.dart';
 import '../services/autostart_service.dart';
@@ -211,6 +220,59 @@ class _SettingsPageState extends State<SettingsPage>
     super.dispose();
   }
 
+  /// 选一张图，裁成正方形缩到 96×96 PNG 再保存（握手帧有大小上限）。
+  Future<void> _pickAvatar() async {
+    try {
+      final picked = await FilePicker.platform
+          .pickFiles(type: FileType.image, withData: true);
+      final file = picked?.files.single;
+      if (file == null) return;
+      final bytes = file.bytes ??
+          (file.path == null ? null : await File(file.path!).readAsBytes());
+      if (bytes == null) return;
+      final codec = await ui.instantiateImageCodec(bytes);
+      final source = (await codec.getNextFrame()).image;
+      final side = source.width < source.height ? source.width : source.height;
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawImageRect(
+        source,
+        ui.Rect.fromLTWH((source.width - side) / 2,
+            (source.height - side) / 2, side.toDouble(), side.toDouble()),
+        const ui.Rect.fromLTWH(0, 0, 96, 96),
+        ui.Paint()..filterQuality = ui.FilterQuality.high,
+      );
+      final small = await recorder.endRecording().toImage(96, 96);
+      final png = await small.toByteData(format: ui.ImageByteFormat.png);
+      source.dispose();
+      small.dispose();
+      if (png == null) return;
+      await widget.appState
+          .setSelfAvatar(base64Encode(png.buffer.asUint8List()));
+      if (mounted) setState(() {});
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('头像设置失败：$error')));
+      }
+    }
+  }
+
+  Future<void> _recordHotkey() async {
+    final result = await showDialog<(int, int)>(
+      context: context,
+      builder: (_) => const _HotkeyRecorder(),
+    );
+    if (result == null || !mounted) return;
+    final ok =
+        await widget.appState.setScreenshotHotkey(result.$1, result.$2);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(ok
+            ? '截图快捷键已改为 ${widget.appState.screenshotHotkeyLabel}'
+            : '${hotkeyLabel(result.$1, result.$2)} 已被其他软件占用，换一个试试')));
+    setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = widget.appState;
@@ -294,6 +356,42 @@ class _SettingsPageState extends State<SettingsPage>
                         ),
                       ],
                     ),
+                    const SizedBox(height: 4),
+                    ValueListenableBuilder<String?>(
+                      valueListenable: state.fontFamilyNotifier,
+                      builder: (context, family, _) => Row(
+                        children: [
+                          const Icon(Icons.font_download_outlined,
+                              size: 20, color: Color(0xFF536471)),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Text('界面字体',
+                                style: TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600)),
+                          ),
+                          DropdownButton<String?>(
+                            value: fontChoices.any((c) => c.family == family)
+                                ? family
+                                : null,
+                            underline: const SizedBox.shrink(),
+                            borderRadius: BorderRadius.circular(14),
+                            items: [
+                              for (final choice in fontChoices)
+                                DropdownMenuItem<String?>(
+                                  value: choice.family,
+                                  child: Text(choice.label,
+                                      style:
+                                          TextStyle(fontFamily: choice.family)),
+                                ),
+                            ],
+                            onChanged: (value) =>
+                                unawaited(state.setFontFamily(value)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
                     const Text(
                       '只调整原传界面，不受系统字体大小影响；设置会保存在本机。',
                       style: TextStyle(
@@ -310,11 +408,37 @@ class _SettingsPageState extends State<SettingsPage>
               title: '本机',
               child: Row(
                 children: [
+                  Tooltip(
+                    message: '点击更换头像，右键清除',
+                    child: GestureDetector(
+                      onTap: _pickAvatar,
+                      onSecondaryTap: () =>
+                          unawaited(state.setSelfAvatar(null)),
+                      onLongPress: () =>
+                          unawaited(state.setSelfAvatar(null)),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: DeviceAvatar(
+                          size: 52,
+                          icon: state.gateway.isAndroid
+                              ? Icons.smartphone
+                              : Icons.computer,
+                          bytes: state.selfAvatar == null
+                              ? null
+                              : base64Decode(state.selfAvatar!),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
                   Expanded(
                     child: TextField(
                       controller: nameController,
-                      decoration: const InputDecoration(
-                          labelText: '设备名称', helperText: '对方设备上显示的名字'),
+                      decoration: InputDecoration(
+                          labelText: '昵称',
+                          hintText: state.defaultDeviceName,
+                          helperText:
+                              '对方看到的名字；留空则显示机型「${state.defaultDeviceName}」'),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -409,15 +533,40 @@ class _SettingsPageState extends State<SettingsPage>
                         ? '收到文字直接复制，可立即粘贴；图片、文件自动保存，图片同时加入相册'
                         : '收到文字、图片、文件立即复制，可直接 Ctrl+V 粘贴（一批文件合并为一次粘贴）'),
                   ),
-                  if (!state.gateway.isAndroid)
+                  if (!state.gateway.isAndroid) ...[
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.screenshot_monitor_outlined),
-                      title: const Text('截图快捷键 Alt + A'),
+                      leading: const Icon(Icons.keyboard_outlined),
+                      title: const Text('截图快捷键'),
                       subtitle: Text(state.screenshotHotkeyUnavailable
-                          ? 'Alt + A 已被其他软件（如 QQ、微信截图）占用，请先在那边改掉，再重启原传；也可点聊天框里的截图按钮'
-                          : '框选截图后自动发送到在线手机，截图同时留在剪贴板'),
+                          ? '${state.screenshotHotkeyLabel} 被其他软件占用，请点右边换一个'
+                          : '当前：${state.screenshotHotkeyLabel}'),
+                      trailing: OutlinedButton(
+                        onPressed: _recordHotkey,
+                        child: const Text('修改'),
+                      ),
                     ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.mouse_outlined),
+                      title: const Text('鼠标侧键截图'),
+                      subtitle: const Text('选中的侧键按下即截图，原来的前进/后退功能会被屏蔽'),
+                      trailing: DropdownButton<int>(
+                        value: state.mouseHotkey,
+                        underline: const SizedBox.shrink(),
+                        borderRadius: BorderRadius.circular(14),
+                        items: const [
+                          DropdownMenuItem(value: 0, child: Text('不使用')),
+                          DropdownMenuItem(value: 1, child: Text('后退侧键')),
+                          DropdownMenuItem(value: 2, child: Text('前进侧键')),
+                        ],
+                        onChanged: (value) async {
+                          await state.setMouseHotkey(value ?? 0);
+                          if (mounted) setState(() {});
+                        },
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -788,6 +937,104 @@ class _Section extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 按下想要的组合键即录入；Esc 取消。
+class _HotkeyRecorder extends StatefulWidget {
+  const _HotkeyRecorder();
+
+  @override
+  State<_HotkeyRecorder> createState() => _HotkeyRecorderState();
+}
+
+class _HotkeyRecorderState extends State<_HotkeyRecorder> {
+  final _focus = FocusNode();
+  String _preview = '请按下新的快捷键…';
+  String? _error;
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  int _mods() {
+    final keyboard = HardwareKeyboard.instance;
+    return (keyboard.isControlPressed ? modControl : 0) |
+        (keyboard.isAltPressed ? modAlt : 0) |
+        (keyboard.isShiftPressed ? modShift : 0) |
+        (keyboard.isMetaPressed ? modWin : 0);
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.handled;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      Navigator.pop(context);
+      return KeyEventResult.handled;
+    }
+    final mods = _mods();
+    final vk = windowsVirtualKey(event.logicalKey);
+    if (vk == null) {
+      setState(() => _preview = hotkeyLabel(mods, 0) == '未设置'
+          ? '请按下新的快捷键…'
+          : '${hotkeyLabel(mods, 0x41).replaceAll('+A', '')} + …');
+      return KeyEventResult.handled;
+    }
+    if (mods == 0 && !isStandaloneKey(vk)) {
+      setState(() => _error = '需要配合 Ctrl / Alt / Shift 使用（F1–F12、PrtSc 可单独用）');
+      return KeyEventResult.handled;
+    }
+    Navigator.pop(context, (mods, vk));
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('设置截图快捷键'),
+      content: Focus(
+        focusNode: _focus,
+        autofocus: true,
+        onKeyEvent: _onKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: context.chip,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Text(_preview,
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w700)),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(_error!,
+                  style: const TextStyle(fontSize: 12.5, color: Colors.red)),
+            ],
+            const SizedBox(height: 8),
+            const Text('Esc 取消',
+                style: TextStyle(fontSize: 12, color: Color(0xFF71767B))),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, (0, 0)),
+          child: const Text('不使用键盘快捷键'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+      ],
     );
   }
 }

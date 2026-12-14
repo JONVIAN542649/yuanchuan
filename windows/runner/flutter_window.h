@@ -1,33 +1,54 @@
 #ifndef RUNNER_FLUTTER_WINDOW_H_
 #define RUNNER_FLUTTER_WINDOW_H_
 
+#include <windows.h>
+#include <shellapi.h>
+
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
+#include <string>
 
 #include "win32_window.h"
 
-// A window that does nothing but host a Flutter view.
+// A window that hosts a Flutter view, plus the tray icon, the global
+// screenshot hotkey and the mouse side-button hook. All of these live on the
+// main UI thread: Dart isolates are not pinned to an OS thread, so creating
+// windows / hooks inside an isolate made the tray vanish and hotkeys flaky.
 class FlutterWindow : public Win32Window {
  public:
-  // Creates a new FlutterWindow hosting a Flutter view running |project|.
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
 
  protected:
-  // Win32Window:
   bool OnCreate() override;
   void OnDestroy() override;
   LRESULT MessageHandler(HWND window, UINT const message, WPARAM const wparam,
                          LPARAM const lparam) noexcept override;
 
  private:
-  // The project to run.
-  flutter::DartProject project_;
+  void SetupNativeChannel();
+  void HandleNativeCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+  bool AddTrayIcon();
+  void RemoveTrayIcon();
+  void ShowTrayMenu();
+  void ShowMainWindow();
+  void Notify(const std::string& event);
 
-  // The Flutter instance hosted by this window.
+  flutter::DartProject project_;
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      native_channel_;
+  NOTIFYICONDATAW nid_ = {};
+  bool tray_wanted_ = false;
+  HICON tray_icon_ = nullptr;
+  UINT taskbar_created_msg_ = 0;
+  UINT activate_msg_ = 0;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

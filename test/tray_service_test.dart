@@ -1,27 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_file_drop/services/tray_service.dart';
 
-/// 托盘命令通道修复验证：stop 必须收到 isolate 回执（图标已删除），
-/// 且整个过程不能超过 stop 的 500ms 回执窗口太多。
-/// 仅 Windows 有效；其他平台直接跳过。
+/// 托盘已改由原生端实现；测试环境没有原生端，调用必须静默失败而不是抛异常。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('托盘 isolate 启动后 stop 能收到回执', () async {
-    if (!TrayService.supported) {
-      return;
-    }
-    final events = <String>[];
-    final started = await TrayService.instance.start(
-      events.add,
-      tooltip: '原传-测试',
-    );
-    expect(started, true);
-    final watch = Stopwatch()..start();
+  test('没有原生端时托盘与快捷键调用不抛异常', () async {
+    final started = await TrayService.instance.start((_) {}, tooltip: '测试');
+    expect(started, isFalse);
+    expect(await TrayService.instance.setHotkey(1, 0x41), isFalse);
     await TrayService.instance.stop();
-    watch.stop();
-    // 修复前命令通道收不到 stop，这里只能走 500ms 超时兜底；
-    // 修复后回执应在 100ms 量级内到达。
-    expect(watch.elapsedMilliseconds, lessThan(1500));
   });
 }

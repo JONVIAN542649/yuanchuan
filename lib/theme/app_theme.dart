@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
@@ -55,14 +56,16 @@ const _fallbackFonts = [
   'sans-serif',
 ];
 
-ThemeData buildAppTheme([Brightness brightness = Brightness.light]) {
+ThemeData buildAppTheme(
+    [Brightness brightness = Brightness.light, String? fontFamily]) {
   final dark = brightness == Brightness.dark;
   final ink = dark ? const Color(0xFFE7E9EA) : AppColors.ink;
   final subtle = dark ? const Color(0xFF8E979D) : AppColors.subtle;
   final canvas = dark ? const Color(0xFF000000) : AppColors.canvas;
   final surface = dark ? const Color(0xFF16181C) : Colors.white;
   final line = dark ? const Color(0xFF2F3336) : AppColors.line;
-  final font = Platform.isWindows ? 'Microsoft YaHei UI' : null;
+  final font =
+      fontFamily ?? (Platform.isWindows ? 'Microsoft YaHei UI' : null);
   final scheme = ColorScheme.fromSeed(
     seedColor: AppColors.brand,
     brightness: brightness,
@@ -382,6 +385,39 @@ class _PressableState extends State<Pressable> {
           child: widget.child,
         ),
       ),
+    );
+  }
+}
+
+/// 设备头像：有图片显示圆形图片，没有就显示设备图标。
+class DeviceAvatar extends StatelessWidget {
+  const DeviceAvatar({
+    required this.icon,
+    this.bytes,
+    this.size = 40,
+    super.key,
+  });
+
+  final Uint8List? bytes;
+  final IconData icon;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final data = bytes;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: context.chip,
+        shape: BoxShape.circle,
+        image: data == null
+            ? null
+            : DecorationImage(image: MemoryImage(data), fit: BoxFit.cover),
+      ),
+      child: data == null
+          ? Icon(icon, size: size * 0.5, color: context.subtle)
+          : null,
     );
   }
 }

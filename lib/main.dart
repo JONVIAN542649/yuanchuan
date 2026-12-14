@@ -1,6 +1,5 @@
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
-import 'dart:io';
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
@@ -14,18 +13,14 @@ import 'pages/home_page.dart';
 import 'pages/quick_panel.dart';
 import 'pages/screenshot_overlay.dart';
 import 'services/app_state.dart';
-import 'services/single_instance.dart';
+import 'services/update_service.dart';
 import 'theme/app_theme.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
-  if (!SingleInstance.acquire()) {
-    // 已有一个原传在运行：把它的窗口唤到前台后退出，避免“双击没反应”。
-    SingleInstance.activateExisting();
-    exit(0);
-  }
   final startInFloatingBar = args
       .any((argument) => argument == '--floating' || argument == '/floating');
+  updateFailedOnLaunch = args.contains('--update-failed');
   final startSilent =
       args.any((argument) => argument == '--silent' || argument == '/silent');
   runApp(YuanChuanApp(
@@ -68,7 +63,9 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<double>(
+    return ValueListenableBuilder<String?>(
+      valueListenable: appState.fontFamilyNotifier,
+      builder: (context, fontFamily, _) => ValueListenableBuilder<double>(
       valueListenable: appState.fontScaleNotifier,
       builder: (context, fontScale, _) => MaterialApp(
         title: '原传',
@@ -84,8 +81,8 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
           );
         },
         navigatorKey: navigatorKey,
-        theme: buildAppTheme(Brightness.light),
-        darkTheme: buildAppTheme(Brightness.dark),
+        theme: buildAppTheme(Brightness.light, fontFamily),
+        darkTheme: buildAppTheme(Brightness.dark, fontFamily),
         themeMode: ThemeMode.system,
         home: AnimatedBuilder(
           animation: appState,
@@ -141,6 +138,7 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
             return DragToResizeArea(resizeEdgeSize: 8, child: content);
           },
         ),
+      ),
       ),
     );
   }

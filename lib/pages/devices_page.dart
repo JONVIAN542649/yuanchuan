@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
@@ -140,19 +141,14 @@ class DevicesPage extends StatelessWidget {
                       child: LayoutBuilder(
                         builder: (context, constraints) {
                           final compact = constraints.maxWidth < 480;
-                          final avatar = CircleAvatar(
-                            radius: compact ? 22 : 26,
-                            backgroundColor:
-                                Theme.of(context).colorScheme.primaryContainer,
-                            child: Icon(
-                              appState.gateway.isAndroid
-                                  ? Icons.smartphone
-                                  : Icons.devices,
-                              size: compact ? 22 : 26,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onPrimaryContainer,
-                            ),
+                          final avatar = DeviceAvatar(
+                            size: compact ? 44 : 52,
+                            icon: appState.gateway.isAndroid
+                                ? Icons.smartphone
+                                : Icons.computer,
+                            bytes: appState.selfAvatar == null
+                                ? null
+                                : base64Decode(appState.selfAvatar!),
                           );
                           final details = Expanded(
                             child: Column(
@@ -613,7 +609,11 @@ class _DeviceCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Icon(_deviceIcon(), size: 30, color: null),
+                  DeviceAvatar(
+                    size: 44,
+                    icon: _deviceIcon(),
+                    bytes: appState.deviceStore.avatarOf(device.device.id),
+                  ),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
@@ -629,6 +629,17 @@ class _DeviceCard extends StatelessWidget {
                               height: 1.3),
                         ),
                         const SizedBox(height: 2),
+                        if (appState.deviceStore.remarkOf(device.device.id) !=
+                            null)
+                          Text(
+                            appState.deviceStore
+                                    .originalNameOf(device.device.id) ??
+                                '',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 12, color: context.subtle),
+                          ),
                         Text(
                           online ? '在线 · 可原样互传' : '离线 · 可选择文件，上线后自动传输',
                           maxLines: 2,
@@ -647,6 +658,45 @@ class _DeviceCard extends StatelessWidget {
                     tooltip: '更多',
                     icon: const Icon(Icons.more_horiz_rounded, size: 20),
                     onSelected: (value) async {
+                      if (value == 'remark') {
+                        final controller = TextEditingController(
+                            text: appState.deviceStore
+                                    .remarkOf(device.device.id) ??
+                                '');
+                        final remark = await showDialog<String>(
+                          context: context,
+                          builder: (dialogContext) => AlertDialog(
+                            title: const Text('设置备注'),
+                            content: TextField(
+                              controller: controller,
+                              autofocus: true,
+                              decoration: InputDecoration(
+                                hintText: appState.deviceStore
+                                        .originalNameOf(device.device.id) ??
+                                    '',
+                                helperText: '只有你自己看得到；留空恢复显示对方的昵称',
+                              ),
+                              onSubmitted: (text) =>
+                                  Navigator.pop(dialogContext, text),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(dialogContext),
+                                child: const Text('取消'),
+                              ),
+                              FilledButton(
+                                onPressed: () => Navigator.pop(
+                                    dialogContext, controller.text),
+                                child: const Text('保存'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (remark != null) {
+                          await appState.setRemark(device.device.id, remark);
+                        }
+                        return;
+                      }
                       if (value != 'remove') return;
                       final confirmed = await showDialog<bool>(
                         context: context,
@@ -673,6 +723,7 @@ class _DeviceCard extends StatelessWidget {
                       }
                     },
                     itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'remark', child: Text('设置备注')),
                       PopupMenuItem(value: 'remove', child: Text('删除设备')),
                     ],
                   ),

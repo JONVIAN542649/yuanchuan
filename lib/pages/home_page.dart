@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../services/app_state.dart';
+import '../services/update_service.dart';
 import '../theme/app_theme.dart';
 import 'chat_page.dart';
 import 'devices_page.dart';
@@ -41,6 +42,27 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    if (updateFailedOnLaunch) {
+      updateFailedOnLaunch = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('自动更新没有成功'),
+            content: const Text(
+                '原传还是旧版本。请把 %TEMP%\\yuanchuan_update.log 截图发给开发者，'
+                '这次可以先从 GitHub Releases 手动下载新版覆盖。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('知道了'),
+              ),
+            ],
+          ),
+        );
+      });
+    }
     widget.appState.onUpdateAvailable = (release) {
       if (_updateShown || !mounted) return;
       _updateShown = true;

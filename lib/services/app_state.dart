@@ -18,6 +18,7 @@ import 'chat_store.dart';
 import 'device_store.dart';
 import 'discovery_service.dart';
 import 'firewall_check.dart';
+import 'hotkey.dart';
 import 'identity_service.dart';
 import 'platform_gateway.dart';
 import 'relay_service.dart';
@@ -133,7 +134,109 @@ class AppState extends ChangeNotifier {
 
   /// Alt+A 被其他软件（QQ/微信截图等）占用时为 true。
   bool screenshotHotkeyUnavailable = false;
-  String screenshotHotkeyLabel = 'Alt+A';
+
+  /// 截图快捷键（Win32 修饰键 + 虚拟键码），默认 Alt+A。
+  int hotkeyMods = modAlt;
+  int hotkeyKey = 0x41;
+
+  /// 鼠标侧键截图：0 关闭，1 后退侧键，2 前进侧键。
+  int mouseHotkey = 0;
+  String get screenshotHotkeyLabel => hotkeyLabel(hotkeyMods, hotkeyKey);
+
+  static const _hotkeyModsKey = 'local_file_drop.hotkey.mods';
+  static const _hotkeyKeyKey = 'local_file_drop.hotkey.key';
+  static const _mouseHotkeyKey = 'local_file_drop.hotkey.mouse';
+  static const _fontFamilyKey = 'local_file_drop.display.font_family';
+  static const _avatarKey = 'local_file_drop.self.avatar';
+
+  /// 界面字体；null 为默认。
+  final ValueNotifier<String?> fontFamilyNotifier = ValueNotifier(null);
+
+  /// 本机头像（PNG base64），配对/连接时发给对方。
+  String? selfAvatar;
+
+  Future<void> _loadHotkeys() async {
+    final preferences = await SharedPreferences.getInstance();
+    hotkeyMods = preferences.getInt(_hotkeyModsKey) ?? modAlt;
+    hotkeyKey = preferences.getInt(_hotkeyKeyKey) ?? 0x41;
+    mouseHotkey = preferences.getInt(_mouseHotkeyKey) ?? 0;
+    await _applyHotkeys();
+  }
+
+  Future<void> _applyHotkeys() async {
+    if (!Platform.isWindows) return;
+    final ok = await TrayService.instance.setHotkey(hotkeyMods, hotkeyKey);
+    screenshotHotkeyUnavailable = hotkeyKey != 0 && !ok;
+    await TrayService.instance.setMouseHotkey(mouseHotkey);
+    notifyListeners();
+  }
+
+  /// 修改截图快捷键。返回 false 表示被其他软件占用（已回退为旧快捷键）。
+  Future<bool> setScreenshotHotkey(int mods, int key) async {
+    final oldMods = hotkeyMods;
+    final oldKey = hotkeyKey;
+    hotkeyMods = mods;
+    hotkeyKey = key;
+    final ok = key == 0 || await TrayService.instance.setHotkey(mods, key);
+    if (!ok) {
+      hotkeyMods = oldMods;
+      hotkeyKey = oldKey;
+      await TrayService.instance.setHotkey(oldMods, oldKey);
+      notifyListeners();
+      return false;
+    }
+    if (key == 0) await TrayService.instance.setHotkey(0, 0);
+    screenshotHotkeyUnavailable = false;
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setInt(_hotkeyModsKey, mods);
+    await preferences.setInt(_hotkeyKeyKey, key);
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> setMouseHotkey(int button) async {
+    mouseHotkey = button;
+    await TrayService.instance.setMouseHotkey(button);
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setInt(_mouseHotkeyKey, button);
+    notifyListeners();
+  }
+
+  Future<void> setFontFamily(String? family) async {
+    fontFamilyNotifier.value = family;
+    final preferences = await SharedPreferences.getInstance();
+    if (family == null) {
+      await preferences.remove(_fontFamilyKey);
+    } else {
+      await preferences.setString(_fontFamilyKey, family);
+    }
+  }
+
+  /// 设置本机头像（已压缩的 PNG base64）；null 清除。
+  Future<void> setSelfAvatar(String? base64Png) async {
+    selfAvatar = base64Png;
+    SecureChannel.localAvatar = base64Png;
+    final preferences = await SharedPreferences.getInstance();
+    if (base64Png == null) {
+      await preferences.remove(_avatarKey);
+    } else {
+      await preferences.setString(_avatarKey, base64Png);
+    }
+    notifyListeners();
+  }
+
+  /// 本机默认名（机型 / 电脑名），昵称留空时使用。
+  String get defaultDeviceName => identityService.defaultName;
+
+  Future<void> setRemark(String deviceId, String? remark) async {
+    await deviceStore.setRemark(deviceId, remark);
+    notifyListeners();
+  }
+
+  void _savePeerAvatar(String id, String? avatar) {
+    if (avatar == null || avatar.isEmpty) return;
+    unawaited(deviceStore.setAvatar(id, avatar));
+  }
   bool _capturing = false;
 
   Future<void> setAutoCopyReceived(bool value) async {
@@ -335,12 +438,14 @@ class AppState extends ChangeNotifier {
   List<DiscoveredDevice> get devices {
     final now = DateTime.now();
     return deviceStore.devices.map((trusted) {
-      return _discovered[trusted.id] ??
+      final found = _discovered[trusted.id] ??
           DiscoveredDevice(
               device: trusted,
               host: '',
               port: 0,
               lastSeen: now.subtract(const Duration(days: 1)));
+      final remark = deviceStore.remarkOf(trusted.id);
+      return remark == null ? found : found.copyWith(name: remark);
     }).toList()
       ..sort((a, b) {
         if (a.online != b.online) return a.online ? -1 : 1;
@@ -379,6 +484,7 @@ class AppState extends ChangeNotifier {
       await _loadFontScale();
       final identity = await identityService.load();
       await deviceStore.load();
+      deviceStore.addListener(notifyListeners);
       transferManager = TransferManager(
         identity: identity,
         gateway: gateway,
@@ -441,6 +547,7 @@ class AppState extends ChangeNotifier {
           tooltip: '原传',
           iconPath: _trayIconPath(),
         );
+        await _loadHotkeys();
         if (_startSilent) {
           // 开机静默启动：只留托盘图标，不显示窗口。
           await WindowPresenter.hideToTray();
@@ -510,6 +617,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadFontScale() async {
     final preferences = await SharedPreferences.getInstance();
+    fontFamilyNotifier.value = preferences.getString(_fontFamilyKey);
+    selfAvatar = preferences.getString(_avatarKey);
+    SecureChannel.localAvatar = selfAvatar;
     final saved = preferences.getDouble(_fontScaleKey) ?? 1.0;
     fontScaleNotifier.value = saved.clamp(0.85, 1.4).toDouble();
     _askBeforeReceive = preferences.getBool(_askReceiveKey) ?? false;
@@ -636,14 +746,6 @@ class AppState extends ChangeNotifier {
       case 'screenshot':
         unawaited(captureAndSendScreenshot());
         break;
-      case 'hotkey-fallback':
-        screenshotHotkeyLabel = 'Ctrl+Alt+A';
-        notifyListeners();
-        break;
-      case 'hotkey-failed':
-        screenshotHotkeyUnavailable = true;
-        notifyListeners();
-        break;
     }
   }
 
@@ -668,7 +770,8 @@ class AppState extends ChangeNotifier {
   /// exit(0) 由操作系统回收全部监听端口与 UDP 套接字；此前任何一步
   /// 卡住（插件无响应、窗口销毁挂起）都不允许挡住退出。
   Future<void> exitApp() async {
-    // 保底：无论退出链路卡在哪一步，3 秒后强制结束进程。
+    // 保底：无论退出链路卡在哪一步，3 秒后强制结束进程；原生端再兜一层。
+    TrayService.instance.armExitFallback();
     Timer(const Duration(seconds: 3), () => exit(0));
     try {
       if (isDesktop) {
@@ -758,6 +861,12 @@ class AppState extends ChangeNotifier {
   }
 
   Future<bool> _authorize(HelloMessage hello) async {
+    final ok = await _authorizeInner(hello);
+    if (ok) _savePeerAvatar(hello.deviceId, hello.avatar);
+    return ok;
+  }
+
+  Future<bool> _authorizeInner(HelloMessage hello) async {
     final trusted = deviceStore.byId(hello.deviceId);
     if (trusted != null) {
       if (trusted.publicKey != base64Encode(hello.publicKey)) return false;
@@ -1226,6 +1335,7 @@ class AppState extends ChangeNotifier {
           (isDesktop ? 'mobile' : 'windows'),
     );
     await deviceStore.addOrUpdate(trusted);
+    _savePeerAvatar(channel.peerId, channel.peerAvatar);
     if (host.isNotEmpty) {
       _discovered[channel.peerId] = DiscoveredDevice(
         device: trusted,
@@ -1297,6 +1407,7 @@ class AppState extends ChangeNotifier {
     if (gateway.isAndroid) unawaited(gateway.stopBackgroundService());
     if (initialized) unawaited(transferManager.close());
     fontScaleNotifier.dispose();
+    fontFamilyNotifier.dispose();
     super.dispose();
   }
 }

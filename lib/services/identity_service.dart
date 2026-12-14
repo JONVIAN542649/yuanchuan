@@ -72,6 +72,9 @@ class IdentityService {
   final FlutterSecureStorage _secureStorage;
   late DeviceIdentity identity;
 
+  /// 机型 / 电脑名，昵称留空时使用。
+  String defaultName = '';
+
   /// 默认设备名：Android 用系统“关于手机”里的名字（如 vivo X100s Pro），
   /// 不再是 Platform.localHostname 给的 localhost。
   static Future<String> _defaultName() async {
@@ -88,11 +91,12 @@ class IdentityService {
 
   Future<DeviceIdentity> load() async {
     final preferences = await SharedPreferences.getInstance();
+    defaultName = await _defaultName();
     var storedName = preferences.getString(_deviceNameName);
     if (storedName == null ||
         storedName.trim().isEmpty ||
         storedName == 'localhost') {
-      storedName = await _defaultName();
+      storedName = defaultName;
       await preferences.setString(_deviceNameName, storedName);
     }
     final privateBase64 = await _secureStorage.read(key: _privateKeyName);
@@ -132,7 +136,8 @@ class IdentityService {
   }
 
   Future<void> rename(String name) async {
-    final trimmed = name.trim();
+    // 昵称留空 = 用机型。
+    final trimmed = name.trim().isEmpty ? defaultName : name.trim();
     if (trimmed.isEmpty) return;
     final preferences = await SharedPreferences.getInstance();
     await preferences.setString(_deviceNameName, trimmed);

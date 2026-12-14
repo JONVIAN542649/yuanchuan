@@ -7,7 +7,51 @@ import '../models/transfer_models.dart';
 
 class DeviceStore extends ChangeNotifier {
   static const _storageKey = 'local_file_drop.trusted_devices';
+  static const _remarkKey = 'local_file_drop.device_remarks';
+  static const _avatarKey = 'local_file_drop.device_avatars';
   final Map<String, TrustedDevice> _devices = {};
+  final Map<String, String> _remarks = {};
+  final Map<String, String> _avatars = {};
+  final Map<String, Uint8List> _avatarBytes = {};
+
+  /// 我给对方起的备注；没有返回 null。
+  String? remarkOf(String id) => _remarks[id];
+
+  /// 对方真实名称（昵称或机型），不含备注。
+  String? originalNameOf(String id) => _devices[id]?.name;
+
+  Uint8List? avatarOf(String id) {
+    final cached = _avatarBytes[id];
+    if (cached != null) return cached;
+    final raw = _avatars[id];
+    if (raw == null) return null;
+    try {
+      return _avatarBytes[id] = base64Decode(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setRemark(String id, String? remark) async {
+    final value = remark?.trim() ?? '';
+    if (value.isEmpty) {
+      _remarks.remove(id);
+    } else {
+      _remarks[id] = value;
+    }
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_remarkKey, jsonEncode(_remarks));
+    notifyListeners();
+  }
+
+  Future<void> setAvatar(String id, String avatar) async {
+    if (_avatars[id] == avatar) return;
+    _avatars[id] = avatar;
+    _avatarBytes.remove(id);
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_avatarKey, jsonEncode(_avatars));
+    notifyListeners();
+  }
 
   List<TrustedDevice> get devices => List.unmodifiable(_devices.values);
 
@@ -15,6 +59,18 @@ class DeviceStore extends ChangeNotifier {
 
   Future<void> load() async {
     final preferences = await SharedPreferences.getInstance();
+    for (final entry in [
+      (_remarkKey, _remarks),
+      (_avatarKey, _avatars),
+    ]) {
+      try {
+        final value = preferences.getString(entry.$1);
+        if (value != null) {
+          entry.$2.addAll((jsonDecode(value) as Map<String, dynamic>)
+              .map((key, v) => MapEntry(key, v as String)));
+        }
+      } catch (_) {}
+    }
     final raw = preferences.getString(_storageKey);
     if (raw == null) return;
     try {
@@ -49,6 +105,9 @@ class DeviceStore extends ChangeNotifier {
 
   Future<void> remove(String id) async {
     _devices.remove(id);
+    _remarks.remove(id);
+    _avatars.remove(id);
+    _avatarBytes.remove(id);
     await _save();
     notifyListeners();
   }

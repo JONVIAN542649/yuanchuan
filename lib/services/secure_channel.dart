@@ -136,9 +136,11 @@ class HelloMessage {
     required this.publicKey,
     required this.nonce,
     this.pairingToken,
+    this.avatar,
   });
 
   final String deviceId;
+  final String? avatar;
   final String name;
   final List<int> publicKey;
   final List<int> nonce;
@@ -150,6 +152,7 @@ class HelloMessage {
         publicKey: base64Decode(json['publicKey'] as String),
         nonce: base64Decode(json['nonce'] as String),
         pairingToken: json['pairingToken'] as String?,
+        avatar: json['avatar'] as String?,
       );
 }
 
@@ -172,6 +175,17 @@ class SecureChannel {
   final String peerName;
   final Uint8List peerPublicKey;
   final _aes = AesGcm.with256bits();
+
+  /// 对方头像（PNG base64），旧版本对端没有这个字段。
+  String? peerAvatar;
+
+  /// 本机头像，握手时附带；体积超限就不发，免得超过握手帧上限。
+  static String? localAvatar;
+  static String? get _avatarForHandshake {
+    final avatar = localAvatar;
+    if (avatar == null || avatar.length > 40000) return null;
+    return avatar;
+  }
 
   /// 串行化所有写出，避免发送流水线与 pause/cancel 并发写导致密文帧交错损坏。
   Future<void> _writeChain = Future<void>.value();
@@ -264,6 +278,7 @@ class SecureChannel {
       'publicKey': identity.publicKeyBase64,
       'nonce': base64Encode(clientNonce),
       if (pairingToken != null) 'pairingToken': pairingToken,
+      if (_avatarForHandshake != null) 'avatar': _avatarForHandshake,
     });
     final response = await readPlainJson(reader).timeout(
       handshakeTimeout,
@@ -307,7 +322,7 @@ class SecureChannel {
       peerId,
       response['name'] as String? ?? peerId,
       Uint8List.fromList(peerPublicKey),
-    );
+    )..peerAvatar = response['avatar'] as String?;
   }
 
   static Future<SecureChannel> accept(
@@ -340,6 +355,7 @@ class SecureChannel {
       'name': identity.name,
       'publicKey': identity.publicKeyBase64,
       'nonce': base64Encode(serverNonce),
+      if (_avatarForHandshake != null) 'avatar': _avatarForHandshake,
     });
     final key = await _deriveKey(
       identity: identity,
@@ -357,7 +373,7 @@ class SecureChannel {
       hello.deviceId,
       hello.name,
       Uint8List.fromList(hello.publicKey),
-    );
+    )..peerAvatar = hello.avatar;
   }
 
   static Future<SecretKey> _deriveKey({

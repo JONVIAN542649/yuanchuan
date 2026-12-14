@@ -13,6 +13,18 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
+  // Single instance: a second launch (shortcut double-click) asks the running
+  // one to show itself and re-add its tray icon, then quits.
+  HANDLE instance_mutex =
+      ::CreateMutexW(nullptr, FALSE, L"Local\\YuanChuan_SingleInstance_47653");
+  if (instance_mutex != nullptr && ::GetLastError() == ERROR_ALREADY_EXISTS) {
+    const UINT activate = ::RegisterWindowMessageW(L"YuanChuan.Activate.47653");
+    ::AllowSetForegroundWindow(ASFW_ANY);
+    ::PostMessageW(HWND_BROADCAST, activate, 0, 0);
+    ::CloseHandle(instance_mutex);
+    return EXIT_SUCCESS;
+  }
+
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
