@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import '../services/app_state.dart';
 import '../services/update_service.dart';
 import '../theme/app_theme.dart';
-import 'chat_page.dart';
 import 'devices_page.dart';
 import 'settings_page.dart';
 import 'update_page.dart';
@@ -31,7 +30,6 @@ class _Dest {
 
 const _dests = [
   _Dest(Icons.devices_other_outlined, Icons.devices_other_rounded, '设备'),
-  _Dest(Icons.chat_bubble_outline_rounded, Icons.chat_bubble_rounded, '聊天'),
   _Dest(Icons.tune_outlined, Icons.tune_rounded, '设置'),
 ];
 
@@ -88,7 +86,6 @@ class _HomePageState extends State<HomePage> {
     final app = widget.appState;
     return switch (_index) {
       0 => DevicesPage(appState: app),
-      1 => ChatPage(appState: app),
       _ => SettingsPage(appState: app),
     };
   }
@@ -246,7 +243,7 @@ class _PillNav extends StatelessWidget {
                               child: _NavItem(
                                 dest: _dests[i],
                                 selected: i == index,
-                                badge: i == 1 && unread,
+                                badge: i == 0 && unread,
                               ),
                             ),
                           ),
@@ -439,7 +436,7 @@ class _Sidebar extends StatelessWidget {
               child: _SideItem(
                 dest: _dests[i],
                 selected: i == index,
-                badge: i == 1 && unread,
+                badge: i == 0 && unread,
                 onTap: () => onSelect(i),
               ),
             ),

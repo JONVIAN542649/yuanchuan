@@ -977,7 +977,7 @@ class _HotkeyRecorderState extends State<_HotkeyRecorder> {
     final mods = _mods();
     final vk = windowsVirtualKey(event.logicalKey);
     if (vk == null) {
-      setState(() => _preview = hotkeyLabel(mods, 0) == '未设置'
+      setState(() => _preview = mods == 0
           ? '请按下新的快捷键…'
           : '${hotkeyLabel(mods, 0x41).replaceAll('+A', '')} + …');
       return KeyEventResult.handled;

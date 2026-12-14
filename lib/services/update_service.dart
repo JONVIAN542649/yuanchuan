@@ -10,7 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 当前版本。发版时与交付包版本号保持一致。
-const appVersion = '0.4.8';
+const appVersion = '0.4.9';
 
 /// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
 bool updateFailedOnLaunch = false;
@@ -345,7 +345,7 @@ try {
   if ($code -ge 8) { throw "copy failed, robocopy exit $code" }
   $newSo = Join-Path $src 'data\app.so'
   $oldSo = Join-Path $Target 'data\app.so'
-  if ((Test-Path $newSo) -and ((Get-FileHash $newSo).Hash -ne (Get-FileHash $oldSo).Hash)) {
+  if ((Test-Path $newSo) -and (-not (Test-Path $oldSo) -or (Get-FileHash $newSo).Hash -ne (Get-FileHash $oldSo).Hash)) {
     throw 'app.so was not replaced'
   }
   $ok = $true
