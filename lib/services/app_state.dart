@@ -10,14 +10,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import 'auto_sync.dart';
 import 'chat_store.dart';
 import 'device_store.dart';
 import 'discovery_service.dart';
+import 'firewall_check.dart';
 import 'identity_service.dart';
 import 'platform_gateway.dart';
 import 'relay_service.dart';
+import 'screenshot_service.dart';
 import 'secure_channel.dart';
 import 'transfer_manager.dart';
 import 'tray_service.dart';
@@ -119,6 +122,143 @@ class AppState extends ChangeNotifier {
   bool initialized = false;
   String? startupError;
 
+  static const _kAutoCopy = 'local_file_drop.auto_copy_received';
+
+  /// 收到内容自动复制到剪贴板（个人工具，默认开）。
+  bool autoCopyReceived = true;
+  final Set<String> _autoHandled = {};
+  final List<String> _pendingCopyFiles = [];
+  Timer? _copyTimer;
+
+  /// Alt+A 被其他软件（QQ/微信截图等）占用时为 true。
+  bool screenshotHotkeyUnavailable = false;
+  bool _capturing = false;
+
+  Future<void> setAutoCopyReceived(bool value) async {
+    autoCopyReceived = value;
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool(_kAutoCopy, value);
+    notifyListeners();
+  }
+
+  /// 接收完成的处理：Android 图片入相册；按设置把文字/文件放进剪贴板。
+  void _onTransfersForAutoCopy() {
+    for (final record in transferManager.records) {
+      if (record.direction != TransferDirection.receiving ||
+          record.status != TransferStatus.completed) {
+        continue;
+      }
+      // 只处理本次运行期间完成的，历史记录不重复复制。
+      if (!record.updatedAt.isAfter(_sessionStartedAt)) continue;
+      if (!_autoHandled.add(record.id)) continue;
+      unawaited(_handleReceived(record));
+    }
+  }
+
+  Future<void> _handleReceived(TransferRecord record) async {
+    try {
+      final path = record.savePath;
+      final isImage = path != null && chatKindIsImage(path);
+      if (gateway.isAndroid && isImage) {
+        await gateway.scanMedia(path);
+      }
+      if (gateway.isAndroid) {
+        // 微信式横幅：应用不在前台时弹出（前台时聊天框里已经能看到）。
+        final foreground = WidgetsBinding.instance.lifecycleState ==
+            AppLifecycleState.resumed;
+        if (!foreground) {
+          final text = record.textContent ?? '';
+          await gateway.showMessageNotification(
+            title: record.deviceName,
+            body: record.isTextRecord
+                ? (text.length > 200 ? '${text.substring(0, 200)}…' : text)
+                : (isImage ? '[图片] ${record.name}' : '[文件] ${record.name}'),
+            imagePath: isImage ? path : null,
+          );
+        }
+      }
+      if (!autoCopyReceived) return;
+      if (record.isTextRecord) {
+        final text = record.textContent;
+        if (text == null || text.isEmpty) return;
+        if (gateway.isAndroid) autoSync.markClipboardKnown(text);
+        await Clipboard.setData(ClipboardData(text: text));
+        return;
+      }
+      if (Platform.isWindows && path != null) {
+        // 一批文件陆续完成：攒 800ms 合成一次剪贴板，Ctrl+V 一次粘贴全部。
+        _pendingCopyFiles.add(path);
+        _copyTimer?.cancel();
+        _copyTimer = Timer(const Duration(milliseconds: 800), () {
+          final files = List<String>.of(_pendingCopyFiles);
+          _pendingCopyFiles.clear();
+          unawaited(WindowPresenter.copyFilesToClipboard(files)
+              .catchError((Object _) {}));
+        });
+      }
+    } catch (error) {
+      debugPrint('自动复制失败：$error');
+    }
+  }
+
+  /// 截图并发给设备：默认发给第一台在线设备（都不在线时排队给第一台已配对设备）。
+  Future<void> captureAndSendScreenshot([DiscoveredDevice? target]) async {
+    if (_capturing || !Platform.isWindows) return;
+    _capturing = true;
+    try {
+      final path = await ScreenshotService.capture();
+      if (path == null) return;
+      final online = onlineDevices;
+      final device = target ??
+          (online.isNotEmpty
+              ? online.first
+              : (devices.isNotEmpty ? devices.first : null));
+      if (device == null) return;
+      final items = await gateway.itemsFromPaths([path]);
+      if (items.isEmpty) return;
+      await chatStore.sendFiles(device, items);
+      TrayService.instance.showBalloon('截图已发送到 ${device.device.name}');
+    } catch (error) {
+      debugPrint('截图失败：$error');
+    } finally {
+      _capturing = false;
+    }
+  }
+
+  /// Windows 入站防火墙自检结果；null 表示未检测/无需提示。
+  FirewallStatus? firewallStatus;
+  bool firewallFixing = false;
+  bool firewallDismissed = false;
+
+  bool get showFirewallWarning =>
+      !firewallDismissed && (firewallStatus?.needsAttention ?? false);
+
+  Future<void> checkFirewall() async {
+    if (!Platform.isWindows) return;
+    firewallStatus = await FirewallCheck.probe();
+    notifyListeners();
+  }
+
+  /// 一键修复：弹 UAC 添加放行规则，之后重新检测。
+  Future<bool> fixFirewall() async {
+    if (firewallFixing) return false;
+    firewallFixing = true;
+    notifyListeners();
+    try {
+      await FirewallCheck.fix();
+      await checkFirewall();
+      return !(firewallStatus?.needsAttention ?? true);
+    } finally {
+      firewallFixing = false;
+      notifyListeners();
+    }
+  }
+
+  void dismissFirewallWarning() {
+    firewallDismissed = true;
+    notifyListeners();
+  }
+
   /// 启动时检查到新版本时回调，由 UI 弹更新提示。
   void Function(ReleaseInfo release)? onUpdateAvailable;
 
@@ -190,6 +330,9 @@ class AppState extends ChangeNotifier {
       // 聊天层挂在传输引擎上：启动后的新接收记录自动入会话。
       chatStore = ChatStore(transferManager: transferManager);
       await chatStore.load();
+      autoCopyReceived =
+          (await SharedPreferences.getInstance()).getBool(_kAutoCopy) ?? true;
+      transferManager.addListener(_onTransfersForAutoCopy);
       // 手机自动同步（剪贴板/下载目录）：仅 Android 生效。
       autoSync = AutoSyncService(
         chatStore: chatStore,
@@ -237,6 +380,8 @@ class AppState extends ChangeNotifier {
         }
       }
       initialized = true;
+      // Windows 入站防火墙自检：只读检测，结果在设备页以横幅提示，不弹窗。
+      if (Platform.isWindows) unawaited(checkFirewall());
       // 后台静默检查更新（6 小时节流，失败无感）。
       unawaited(_autoCheckUpdate());
     } catch (error) {
@@ -420,6 +565,13 @@ class AppState extends ChangeNotifier {
       case 'exit':
         unawaited(exitApp());
         break;
+      case 'screenshot':
+        unawaited(captureAndSendScreenshot());
+        break;
+      case 'hotkey-failed':
+        screenshotHotkeyUnavailable = true;
+        notifyListeners();
+        break;
     }
   }
 
@@ -557,6 +709,11 @@ class AppState extends ChangeNotifier {
     // 6 位设备码：必须人工确认，把「这个公钥」绑进配对结果；
     // 确认后该码作废，陌生人无法在同一窗口再抢先完成配对。
     final isDeviceCode = RegExp(r'^\d{6}$').hasMatch(token);
+    if (!isDeviceCode) {
+      // 二维码令牌同样单次有效：hello 明文发送，同网旁观者或中继可截获令牌，
+      // 用过即作废（在任何 await 之前），避免 5 分钟窗口内被重放静默配对。
+      _pairingTokens.remove(token);
+    }
     if (isDeviceCode) {
       final confirmed = await _confirmDeviceCodePairing(hello);
       if (!confirmed) return false;
@@ -1053,6 +1210,8 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _onlineTimer?.cancel();
+    _copyTimer?.cancel();
+    if (initialized) transferManager.removeListener(_onTransfersForAutoCopy);
     if (isDesktop) {
       WindowPresenter.onCloseRequested = null;
       TrayService.instance.stop();

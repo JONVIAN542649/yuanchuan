@@ -12,6 +12,11 @@ const _maxHandshakeBytes = 64 * 1024;
 // 加密帧上限：需容纳 1 MiB 分块 + 头部 + AES-GCM 随机数与认证标签。
 const _maxFrameBytes = 3 * 1024 * 1024;
 
+/// 握手被对端明确拒绝或身份校验失败（区别于网络不可达/超时）：重试无意义，应立即报错。
+class HandshakeRejectedException extends SocketException {
+  const HandshakeRejectedException(super.message);
+}
+
 /// 连续读缓冲：避免旧实现每次 `List.addAll` + `removeRange` 的 O(n) 拷贝。
 ///
 /// 策略：把 socket 块追加进可增长的 [Uint8List]，用读指针消费；
@@ -26,10 +31,20 @@ class SocketReader {
 
   int get _length => _end - _start;
 
-  Future<Uint8List> readBytes(int length) async {
+  /// [timeout] 为空闲超时：超过该时长没有任何新字节即按断线处理
+  ///（半开连接、手机锁屏断网、中继静默掉线时 TCP 本身不会报错）。
+  Future<Uint8List> readBytes(int length, {Duration? timeout}) async {
     if (length < 0) throw ArgumentError.value(length, 'length');
     while (_length < length) {
-      if (!await _iterator.moveNext()) {
+      final next = _iterator.moveNext();
+      final hasMore = timeout == null
+          ? await next
+          : await next.timeout(
+              timeout,
+              onTimeout: () => throw SocketException(
+                  '读取超时：对端 ${timeout.inSeconds} 秒无数据，按断线处理'),
+            );
+      if (!hasMore) {
         throw const SocketException('连接已关闭');
       }
       _append(_iterator.current);
@@ -197,13 +212,15 @@ class SecureChannel {
   Future<void> flushSocket() => _serializedWrite(() => socket.flush());
 
   /// 读取一个原始密文帧（不含 4 字节长度前缀），供解密流水线预读。
-  Future<Uint8List> readRawFrame() async {
-    final length =
-        (await _reader.readBytes(4)).buffer.asByteData().getUint32(0);
+  Future<Uint8List> readRawFrame({Duration? timeout}) async {
+    final length = (await _reader.readBytes(4, timeout: timeout))
+        .buffer
+        .asByteData()
+        .getUint32(0);
     if (length < 28 || length > _maxFrameBytes) {
       throw const SocketException('非法加密数据帧');
     }
-    return await _reader.readBytes(length);
+    return await _reader.readBytes(length, timeout: timeout);
   }
 
   /// 解密原始帧（大帧走 isolate 池）。
@@ -250,19 +267,20 @@ class SecureChannel {
       ),
     );
     if (response['type'] == 'error') {
-      throw SocketException(response['message'] as String? ?? '对方拒绝连接');
+      throw HandshakeRejectedException(
+          response['message'] as String? ?? '对方拒绝连接');
     }
     if (response['type'] != 'helloAck') {
-      throw const SocketException('握手响应无效');
+      throw const HandshakeRejectedException('握手响应无效');
     }
     final peerId = response['deviceId'] as String;
     final peerPublicKey = base64Decode(response['publicKey'] as String);
     if (expectedDeviceId != null && expectedDeviceId != peerId) {
-      throw const SocketException('设备身份与配对记录不符');
+      throw const HandshakeRejectedException('设备身份与配对记录不符');
     }
     if (expectedPublicKey != null &&
         !const ListEquality<int>().equals(expectedPublicKey, peerPublicKey)) {
-      throw const SocketException('设备密钥已变化，已阻止连接');
+      throw const HandshakeRejectedException('设备密钥已变化，已阻止连接');
     }
     final serverNonce = base64Decode(response['nonce'] as String);
     final key = await _deriveKey(
@@ -395,8 +413,8 @@ class SecureChannel {
     });
   }
 
-  Future<SecureMessage> read() async {
-    return decryptRaw(await readRawFrame());
+  Future<SecureMessage> read({Duration? timeout}) async {
+    return decryptRaw(await readRawFrame(timeout: timeout));
   }
 
   bool _closed = false;

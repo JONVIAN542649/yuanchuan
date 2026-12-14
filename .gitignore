@@ -13,3 +13,9 @@ windows/flutter/generated_*
 *.log
 .DS_Store
 Thumbs.db
+
+# 签名文件绝不提交
+android/key.properties
+*.jks
+*.keystore
+KEYSTORE_*.txt

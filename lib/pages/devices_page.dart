@@ -131,6 +131,8 @@ class DevicesPage extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.all(20),
                 children: [
+                  if (appState.showFirewallWarning)
+                    _FirewallBanner(appState: appState),
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(18),
@@ -700,6 +702,76 @@ class _ReverseCodeEntryState extends State<_ReverseCodeEntry> {
           label: Text(pairing ? '正在配对…' : '凭设备码配对'),
         ),
       ],
+    );
+  }
+}
+
+
+/// 防火墙未放行入站端口时的提示横幅（手机 → 电脑单向不通的常见原因）。
+class _FirewallBanner extends StatelessWidget {
+  const _FirewallBanner({required this.appState});
+
+  final AppState appState;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = appState.firewallStatus!;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Card(
+        color: const Color(0xFFFFF4E5),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 8, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.shield_outlined, color: Color(0xFFB26A00)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      status.message,
+                      style: const TextStyle(fontSize: 13, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: appState.dismissFirewallWarning,
+                    child: const Text('忽略'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: appState.firewallFixing
+                        ? null
+                        : () async {
+                            final ok = await appState.fixFirewall();
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                              content: Text(ok
+                                  ? '已放行，手机现在可以向本机发送文件'
+                                  : '未完成放行（可能在系统授权窗口点了“否”），可稍后重试'),
+                            ));
+                          },
+                    icon: appState.firewallFixing
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.build_outlined, size: 16),
+                    label: const Text('一键放行（需管理员授权）'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

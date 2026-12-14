@@ -33,6 +33,13 @@ const decryptDepth = 3;
 const _retryBackoffSeconds = [2, 3, 5, 8, 15];
 const maxConnectAttempts = 8;
 
+/// 传输中单次读取的空闲超时：等分块确认/等下一帧超过该时长按断线处理，
+/// 进入既有的退避重连与断点续传流程，不再永远卡在“传输中”。
+const defaultReadTimeout = Duration(seconds: 45);
+
+/// 两个文件之间连接空闲（如发送端在算下一个大文件的哈希）的超时。
+const _idleConnectionTimeout = Duration(minutes: 10);
+
 enum _SendOutcome {
   /// 接收端校验通过，连接流上干净，可直接接力下一个文件。
   completed,
@@ -70,6 +77,7 @@ class TransferManager extends ChangeNotifier {
     this.relayDial,
     this.onSenderChannelOpened,
     this.authorizeOffer,
+    this.readTimeout = defaultReadTimeout,
     TransferHistoryStore? historyStore,
   }) : historyStore = historyStore ?? TransferHistoryStore();
 
@@ -92,6 +100,9 @@ class TransferManager extends ChangeNotifier {
 
   /// 可注入的历史存储（测试可指向临时目录）。
   final TransferHistoryStore historyStore;
+
+  /// 传输中读取空闲超时（测试可调小）。
+  final Duration readTimeout;
 
   final List<TransferRecord> _records = [];
   final Map<String, _TransferControl> _controls = {};
@@ -219,14 +230,18 @@ class TransferManager extends ChangeNotifier {
     control.cancelRequested = true;
     final record = _records.firstWhere((item) => item.id == id);
     _upsert(record.revised(status: TransferStatus.cancelled));
-    final channel = control.channel;
-    if (channel == null) return;
-    // 串行写入 cancel；不 await 整条链路（避免 flush 卡死），紧接着拆连接
-    // 解除发送循环可能卡在等 ack 上的阻塞。接收端把拆连视为取消。
-    unawaited(channel.sendJson('cancel').catchError((_) {}));
-    try {
-      channel.socket.destroy();
-    } catch (_) {}
+    // cancel 指令由收发循环串行发出（对端据此删除半截文件）。这里不再立刻拆连接：
+    // 接收端现在把“拆连”视为断线并保留断点，抢先拆连会让取消变成“可续传”。
+    // 仅当循环 5 秒内仍未收尾（半开连接等极端情况）才强制拆连兜底。
+    unawaited(Future<void>.delayed(const Duration(seconds: 5), () {
+      if (!identical(_controls[id], control)) return;
+      final channel = control.channel;
+      if (channel == null) return;
+      try {
+        channel.socket.destroy();
+      } catch (_) {}
+      unawaited(_closeChannel(channel));
+    }));
   }
 
   Future<void> clearFinishedHistory() async {
@@ -318,6 +333,10 @@ class TransferManager extends ChangeNotifier {
             } catch (error) {
               if (error is! SocketException && error is! TimeoutException) {
                 rethrow;
+              }
+              if (error is HandshakeRejectedException) {
+                // 对端明确拒绝/密钥不符：重试不会好转，立即失败并给出原因。
+                throw StateError('无法建立加密连接：${error.message}');
               }
               connectAttempts++;
               if (connectAttempts >= maxConnectAttempts) {
@@ -460,19 +479,37 @@ class TransferManager extends ChangeNotifier {
     _TransferControl control,
     SecureChannel channel,
   ) async {
-    if (control.cancelRequested) {
-      await channel.flushSocket();
+    if (!control.cancelRequested && !control.pauseRequested) return;
+    final cancel = control.cancelRequested;
+    if (!control.stopSignalled) {
+      control.stopSignalled = true;
       try {
-        await channel.sendJson('cancel');
+        await channel.flushSocket();
+        await channel.sendJson(cancel ? 'cancel' : 'pause');
+        await _drainUntilStopAck(channel);
       } catch (_) {}
-      throw const SocketException('用户取消');
     }
-    if (control.pauseRequested) {
-      await channel.flushSocket();
-      try {
-        await channel.sendJson('pause');
-      } catch (_) {}
-      throw const SocketException('用户暂停');
+    throw SocketException(cancel ? '用户取消' : '用户暂停');
+  }
+
+  /// 发出暂停/取消后先不拆连接：读掉流水线里迟到的 chunkAck，直到对端回执
+  ///（cancel / paused）或 3 秒超时。过早关闭会让接收端回写 ack 时触发 RST，
+  /// Windows 会丢弃尚未读取的 cancel 帧，接收端就会误判为断线。
+  Future<void> _drainUntilStopAck(SecureChannel channel) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 3));
+    while (true) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) return;
+      final message = await channel.read(timeout: remaining);
+      switch (message.type) {
+        case 'cancel':
+        case 'pause':
+        case 'paused':
+        case 'error':
+        case 'verified':
+        case 'verifyFailed':
+          return;
+      }
     }
   }
 
@@ -481,6 +518,9 @@ class TransferManager extends ChangeNotifier {
     final endpoint = endpointFor(deviceId);
     final trusted = endpoint?.device ?? deviceStore.byId(deviceId);
     final memory = _pathMemory.putIfAbsent(deviceId, ConnectionPathMemory.new);
+    // 能连上但握手被拒（密钥变化/未配对等）与“设备不在线”要区分：
+    // 前者需要报错，后者才进入“等待设备上线”。
+    HandshakeRejectedException? rejection;
     final canDirect =
         endpoint != null && endpoint.host.isNotEmpty && endpoint.port > 0;
     final canRelay = relayDial != null && trusted != null;
@@ -508,7 +548,8 @@ class TransferManager extends ChangeNotifier {
           expectedPublicKey: base64Decode(directEndpoint.device.publicKey),
           handshakeTimeout: const Duration(seconds: 8),
         );
-      } catch (_) {
+      } catch (error) {
+        if (error is HandshakeRejectedException) rejection = error;
         try {
           await socket?.close();
         } catch (_) {}
@@ -531,7 +572,8 @@ class TransferManager extends ChangeNotifier {
           expectedPublicKey: base64Decode(peer.publicKey),
           handshakeTimeout: const Duration(seconds: 8),
         );
-      } catch (_) {
+      } catch (error) {
+        if (error is HandshakeRejectedException) rejection = error;
         try {
           await relaySocket?.close();
         } catch (_) {}
@@ -539,22 +581,24 @@ class TransferManager extends ChangeNotifier {
       }
     }
 
+    SecureChannel? opened;
     if (canDirect && canRelay) {
       final raced = await memory.race<SecureChannel>(
         direct: dialDirect,
         relay: dialRelay,
         onLose: (loser) => unawaited(_closeChannel(loser)),
       );
-      return raced?.value;
+      opened = raced?.value;
+    } else if (canDirect) {
+      opened = await dialDirect();
+      if (opened != null) memory.remember(TransferPathKind.direct);
+    } else {
+      opened = await dialRelay();
+      if (opened != null) memory.remember(TransferPathKind.relay);
     }
-    if (canDirect) {
-      final channel = await dialDirect();
-      if (channel != null) memory.remember(TransferPathKind.direct);
-      return channel;
-    }
-    final channel = await dialRelay();
-    if (channel != null) memory.remember(TransferPathKind.relay);
-    return channel;
+    final rejected = rejection;
+    if (opened == null && rejected != null) throw rejected;
+    return opened;
   }
 
   /// 在已建立的加密连接上发送单个文件。
@@ -664,7 +708,7 @@ class TransferManager extends ChangeNotifier {
             await _signalStopIfNeeded(control, channel);
           }
           await channel.flushSocket();
-          final acknowledgement = await channel.read();
+          final acknowledgement = await channel.read(timeout: readTimeout);
           if (acknowledgement.type == 'pause' ||
               acknowledgement.type == 'paused') {
             return _SendOutcome.remotePaused;
@@ -699,7 +743,7 @@ class TransferManager extends ChangeNotifier {
       }
       await _signalStopIfNeeded(control, channel);
       await channel.sendJson('end', {'id': item.id});
-      final result = await channel.read();
+      final result = await channel.read(timeout: readTimeout);
       if (result.type == 'verified') {
         _upsert(_records.firstWhere((entry) => entry.id == id).revised(
               status: TransferStatus.completed,
@@ -729,14 +773,17 @@ class TransferManager extends ChangeNotifier {
       throw StateError(result.header['message'] as String? ?? '传输未完成');
     } on SocketException {
       // 流水线可能已多发出若干块：暂停/取消指令必须尽量送达，否则接收端会卡在等 end。
-      if (control.cancelRequested) {
-        try {
-          await channel.sendJson('cancel');
-        } catch (_) {}
-      } else if (control.pauseRequested) {
-        try {
-          await channel.sendJson('pause');
-        } catch (_) {}
+      // 已由 _signalStopIfNeeded 发过（并等过回执）时不再重复发送。
+      if (!control.stopSignalled) {
+        if (control.cancelRequested) {
+          try {
+            await channel.sendJson('cancel');
+          } catch (_) {}
+        } else if (control.pauseRequested) {
+          try {
+            await channel.sendJson('pause');
+          } catch (_) {}
+        }
       }
       rethrow;
     } finally {
@@ -758,7 +805,7 @@ class TransferManager extends ChangeNotifier {
         authorize: authorize,
       );
       while (true) {
-        final message = await channel.read();
+        final message = await channel.read(timeout: _idleConnectionTimeout);
         switch (message.type) {
           case 'offer':
             await _receiveFile(channel, message.header);
@@ -788,8 +835,24 @@ class TransferManager extends ChangeNotifier {
       return;
     }
     if (_activeReceiving.contains(id)) {
-      await channel.sendJson('error', {'message': '相同文件正在接收，请稍候'});
-      return;
+      // 发送端断线重连时，旧连接可能仍是半开状态、占着这个文件：同一对端的
+      // 新 offer 直接接管——关闭旧连接，等它保留断点并释放后再从断点续传。
+      final previous = _controls[id]?.channel;
+      if (previous != null && previous.peerId == channel.peerId) {
+        try {
+          previous.socket.destroy();
+        } catch (_) {}
+        unawaited(_closeChannel(previous));
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (_activeReceiving.contains(id) &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+      if (_activeReceiving.contains(id)) {
+        await channel.sendJson('error', {'message': '相同文件正在接收，请稍候'});
+        return;
+      }
     }
     _activeReceiving.add(id);
     final control = _TransferControl()..channel = channel;
@@ -892,14 +955,19 @@ class TransferManager extends ChangeNotifier {
       // 协商流水线深度：新发送端会带 pipeline 字段，回传表示本端支持；
       // 旧发送端不带该字段时回 1，行为与逐块确认完全一致。
       final requestedWindow = (offer['pipeline'] as num?)?.toInt() ?? 1;
+      final negotiatedWindow = requestedWindow < 1
+          ? 1
+          : (requestedWindow > sendWindowDepth
+              ? sendWindowDepth
+              : requestedWindow);
       await channel.sendJson('accept', {
         'offset': offset,
-        'pipeline': requestedWindow < 1
-            ? 1
-            : (requestedWindow > sendWindowDepth
-                ? sendWindowDepth
-                : requestedWindow),
+        'pipeline': negotiatedWindow,
       });
+      // 预读深度不得超过协商窗口：逐块确认的旧发送端发一块就等 ack，
+      // 若这里仍预读 3 帧，两端会互等直到超时。
+      final prefetchDepth =
+          negotiatedWindow < decryptDepth ? negotiatedWindow : decryptDepth;
       // 边写边算 SHA-256，避免收完后再整文件读盘一遍。
       // 续传时先读已有分块再打开写句柄，避免同文件双开冲突。
       final hashSink = AccumulatorSink<Digest>();
@@ -919,6 +987,8 @@ class TransferManager extends ChangeNotifier {
       var writtenSinceFlush = 0;
       // 解密流水线：预读最多 decryptDepth 帧并行解密，按序写盘+回执。
       final inflight = <Future<SecureMessage>>[];
+      // 预读到控制帧（pause/cancel/end）后停止预读：其后发送端不会再发数据。
+      var controlQueued = false;
 
       while (true) {
         if (control.pauseRequested) {
@@ -942,17 +1012,21 @@ class TransferManager extends ChangeNotifier {
         }
         // 预读填满解密流水线：只在确定还有分块未到时预读，
         // 避免把 end 之后的 EOF 读穿（end 之后不会再有帧）。
-        while (inflight.length < decryptDepth &&
+        while (!controlQueued &&
+            inflight.length < prefetchDepth &&
             offset + inflight.length * transferChunkSize < size) {
-          final raw = await channel.readRawFrame();
+          final raw = await channel.readRawFrame(timeout: readTimeout);
           inflight.add(channel.decryptRaw(raw));
+          // 非末块的分块帧必然大于 1 MiB；不大于它的只能是末块或控制帧，
+          // 两种情况都不该再预读，否则会一直阻塞到超时。
+          if (raw.length <= transferChunkSize) controlQueued = true;
         }
         final Future<SecureMessage> pending;
         if (inflight.isNotEmpty) {
           pending = inflight.removeAt(0);
         } else {
           // 只剩 end/控制帧：单帧直读。
-          final raw = await channel.readRawFrame();
+          final raw = await channel.readRawFrame(timeout: readTimeout);
           pending = channel.decryptRaw(raw);
         }
         final message = await pending;
@@ -1067,17 +1141,17 @@ class TransferManager extends ChangeNotifier {
       await channel.sendJson('verified', {'savePath': destination.path});
       onBackgroundMessage?.call('等待传输');
     } on SocketException catch (error) {
-      // 发送端取消会拆掉连接；对端断连时接收侧统一记为取消并清理半截文件，
-      // 避免卡在 transferring。发送端重连续传会重新 offer。
+      // 断线（含读超时）不是取消：保留 .part 与元数据，发送端重连后从断点续传。
+      // 真正的取消一定会先收到 cancel 帧，走上面的显式分支并清理半截文件。
       if (status == TransferStatus.transferring ||
           status == TransferStatus.waiting) {
-        status = TransferStatus.cancelled;
+        status = TransferStatus.failed;
         final index = _records.indexWhere((entry) => entry.id == id);
         if (index >= 0) {
           _upsert(_records[index].revised(
-            status: TransferStatus.cancelled,
+            status: TransferStatus.failed,
             bytesTransferred: receivedOffset > 0 ? receivedOffset : null,
-            error: '$error',
+            error: '连接中断（${error.message}），已保留断点，发送端重连后自动续传',
           ));
         }
         return;
@@ -1236,6 +1310,9 @@ class TransferManager extends ChangeNotifier {
 class _TransferControl {
   bool pauseRequested = false;
   bool cancelRequested = false;
+
+  /// 暂停/取消指令已发出并等过回执，避免异常路径重复发送。
+  bool stopSignalled = false;
   SecureChannel? channel;
 }
 

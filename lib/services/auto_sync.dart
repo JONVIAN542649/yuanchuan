@@ -58,7 +58,8 @@ class AutoSyncService with WidgetsBindingObserver {
 
   bool clipboardEnabled = true;
   bool imagesEnabled = true;
-  bool filesEnabled = false;
+  // 个人工具：下载的文件默认也同步（安装包、临时文件除外，见 [isExcludedDownload]）。
+  bool filesEnabled = true;
 
   /// 用户指定的默认同步目标设备 id；null 表示尚未选择。
   String? preferredTargetId;
@@ -79,7 +80,7 @@ class AutoSyncService with WidgetsBindingObserver {
     _preferences = preferences;
     clipboardEnabled = preferences.getBool(_kClipboard) ?? true;
     imagesEnabled = preferences.getBool(_kImages) ?? true;
-    filesEnabled = preferences.getBool(_kFiles) ?? false;
+    filesEnabled = preferences.getBool(_kFiles) ?? true;
     preferredTargetId = preferences.getString(_kTargetDevice);
     _lastSentClipboardHash = preferences.getString(_kLastClipboardHash);
     // 迁移：旧版明文剪贴板只保留哈希后立刻删除明文。
@@ -165,9 +166,32 @@ class AutoSyncService with WidgetsBindingObserver {
     }
   }
 
-  /// 原生 FileObserver 推来的下载目录新文件。
+  /// 不自动同步的下载：安装包、浏览器/下载器的临时文件、隐藏文件，
+  /// 以及原传自己的接收目录（防止电脑发来的又传回去）。
+  static bool isExcludedDownload(String path) {
+    final normalized = path.replaceAll('\\', '/');
+    final segments = normalized.split('/');
+    if (segments.any((segment) => segment.toLowerCase() == 'yuanchuan')) {
+      return true;
+    }
+    final name = segments.last.toLowerCase();
+    if (name.isEmpty || name.startsWith('.')) return true;
+    const excluded = {
+      // 安装包
+      '.apk', '.apks', '.xapk', '.apkm', '.aab', '.obb',
+      // 下载中的临时文件
+      '.tmp', '.temp', '.part', '.partial', '.crdownload', '.download',
+      '.downloading', '.dltemp', '.td', '.!ut', '.bc!', '.opdownload',
+    };
+    final dot = name.lastIndexOf('.');
+    if (dot < 0) return false;
+    return excluded.contains(name.substring(dot));
+  }
+
+  /// 原生 FileObserver 推来的下载目录（含子目录）新文件。
   Future<void> handleNativeDownload(String path, int size) async {
     if (!_loaded) return;
+    if (isExcludedDownload(path)) return;
     final file = File(path);
     int stableSize;
     try {
@@ -196,6 +220,14 @@ class AutoSyncService with WidgetsBindingObserver {
     } catch (_) {
       // 某些系统剪贴板读取失败，静默跳过本轮。
     }
+  }
+
+  /// 本机因“收到文字自动复制”写进剪贴板的内容：记为已知，
+  /// 防止剪贴板轮询再把它当成新复制的文字同步回对端（回声）。
+  void markClipboardKnown(String text) {
+    final hash = contentHash(text);
+    _lastSentClipboardHash = hash;
+    unawaited(_preferences?.setString(_kLastClipboardHash, hash));
   }
 
   /// 剪贴板同步入口（轮询与测试共用）；同一内容只发一次。

@@ -41,6 +41,77 @@ class TransferService : Service() {
 
         private const val channelId = "file_transfer"
         private const val notificationId = 761
+        private const val messageChannelId = "incoming_message"
+        private var messageNotificationId = 1000
+
+        /// 微信式横幅通知：收到文字/图片/文件时弹出（需在系统里允许“横幅/悬浮通知”）。
+        fun showMessageNotification(
+            context: Context,
+            title: String,
+            body: String,
+            imagePath: String?,
+        ) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= 26) {
+                val channel = NotificationChannel(
+                    messageChannelId,
+                    "收到的消息",
+                    NotificationManager.IMPORTANCE_HIGH,
+                )
+                channel.description = "收到电脑发来的文字、图片和文件时弹出横幅提醒"
+                channel.enableVibration(true)
+                manager.createNotificationChannel(channel)
+            }
+            val open = PendingIntent.getActivity(
+                context,
+                1,
+                Intent(context, MainActivity::class.java).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                ),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val builder = NotificationCompat.Builder(context, messageChannelId)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setAutoCancel(true)
+                .setContentIntent(open)
+            val picture = imagePath?.let { decodePreview(it) }
+            if (picture != null) {
+                builder.setLargeIcon(picture)
+                builder.setStyle(
+                    NotificationCompat.BigPictureStyle().bigPicture(picture),
+                )
+            } else {
+                builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            }
+            try {
+                manager.notify(messageNotificationId++, builder.build())
+            } catch (_: SecurityException) {
+                // 未授予通知权限：静默跳过。
+            }
+        }
+
+        /// 按 ~512px 采样解码，避免大图撑爆通知内存。
+        private fun decodePreview(path: String): android.graphics.Bitmap? = try {
+            val bounds = android.graphics.BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            android.graphics.BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) {
+                sample *= 2
+            }
+            android.graphics.BitmapFactory.decodeFile(
+                path,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+            )
+        } catch (_: Throwable) {
+            null
+        }
 
         fun preferences(context: Context) =
             context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
@@ -49,7 +120,7 @@ class TransferService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
-    private var downloadObserver: FileObserver? = null
+    private val downloadObservers = mutableMapOf<String, FileObserver>()
     private var windowManager: WindowManager? = null
     private var floatingView: View? = null
     private var statusDot: TextView? = null
@@ -157,31 +228,59 @@ class TransferService : Service() {
         }
     }
 
-    /// 监听系统下载目录：新图片/新文件（写完或移入）推给 Dart 自动同步。
-    /// 具体开关与去重在 Dart 侧（AutoSyncService）处理。
+    /// 监听系统下载目录及其子目录（微信、QQ、浏览器等各自建的文件夹）：
+    /// 新文件写完或移入后推给 Dart 自动同步；过滤（安装包、临时文件）与去重在 Dart 侧。
+    /// 跳过原传自己的接收目录 YuanChuan 和隐藏目录，避免把电脑发来的文件又传回去。
     private fun startDownloadObserver() {
-        if (downloadObserver != null) return
-        val dir = File(
-            android.os.Environment.getExternalStoragePublicDirectory(
-                android.os.Environment.DIRECTORY_DOWNLOADS,
-            ).absolutePath,
+        if (downloadObservers.isNotEmpty()) return
+        val root = android.os.Environment.getExternalStoragePublicDirectory(
+            android.os.Environment.DIRECTORY_DOWNLOADS,
         )
-        if (!dir.exists()) return
-        val mask = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO
-        downloadObserver = object : FileObserver(dir, mask) {
+        if (!root.exists()) return
+        watchTree(root, 0)
+    }
+
+    private fun shouldSkipDir(dir: File): Boolean =
+        dir.name.startsWith(".") || dir.name.equals("YuanChuan", ignoreCase = true)
+
+    private fun watchTree(dir: File, depth: Int) {
+        if (depth > 4 || downloadObservers.size >= 200) return
+        if (depth > 0 && shouldSkipDir(dir)) return
+        watchDir(dir, depth)
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) watchTree(child, depth + 1)
+        }
+    }
+
+    private fun watchDir(dir: File, depth: Int) {
+        val key = dir.absolutePath
+        if (downloadObservers.containsKey(key)) return
+        val mask = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.CREATE
+        val observer = object : FileObserver(dir, mask) {
             override fun onEvent(event: Int, path: String?) {
                 if (path == null) return
                 val full = File(dir, path)
+                if (full.isDirectory) {
+                    // 新建的子文件夹（如首次用某 App 下载）也纳入监听。
+                    if ((event and (FileObserver.CREATE or FileObserver.MOVED_TO)) != 0) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            watchTree(full, depth + 1)
+                        }
+                    }
+                    return
+                }
+                if ((event and (FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO)) == 0) return
                 if (!full.isFile || full.length() == 0L) return
                 MainActivity.notifyDownloaded(full.absolutePath, full.length())
             }
         }
-        downloadObserver!!.startWatching()
+        observer.startWatching()
+        downloadObservers[key] = observer
     }
 
     private fun stopDownloadObserver() {
-        downloadObserver?.stopWatching()
-        downloadObserver = null
+        downloadObservers.values.forEach { it.stopWatching() }
+        downloadObservers.clear()
     }
 
     private fun canDrawOverlay(): Boolean =

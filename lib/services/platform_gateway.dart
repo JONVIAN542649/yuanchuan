@@ -286,6 +286,30 @@ class PlatformGateway {
     });
   }
 
+  /// Android：微信式横幅通知（旧 APK 无此方法时静默忽略）。
+  Future<void> showMessageNotification({
+    required String title,
+    required String body,
+    String? imagePath,
+  }) async {
+    if (!isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('showMessageNotification', {
+        'title': title,
+        'body': body,
+        if (imagePath != null) 'imagePath': imagePath,
+      });
+    } catch (_) {}
+  }
+
+  /// Android：让系统媒体库收录新图片，使其出现在相册里（旧 APK 无此方法时静默忽略）。
+  Future<void> scanMedia(String path) async {
+    if (!isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('scanMedia', {'path': path});
+    } catch (_) {}
+  }
+
   Future<void> updateBackgroundService(String text) async {
     if (!isAndroid) return;
     await _channel

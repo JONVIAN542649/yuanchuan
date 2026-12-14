@@ -390,6 +390,35 @@ class _SettingsPageState extends State<SettingsPage>
                 ],
               ),
             ),
+            const SizedBox(height: 16),
+            _Section(
+              title: '剪贴板与截图',
+              child: Column(
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: state.autoCopyReceived,
+                    onChanged: (value) async {
+                      await state.setAutoCopyReceived(value);
+                      if (mounted) setState(() {});
+                    },
+                    title: const Text('收到内容自动复制到剪贴板'),
+                    subtitle: Text(state.gateway.isAndroid
+                        ? '收到文字直接复制，可立即粘贴；图片、文件自动保存，图片同时加入相册'
+                        : '收到文字、图片、文件立即复制，可直接 Ctrl+V 粘贴（一批文件合并为一次粘贴）'),
+                  ),
+                  if (!state.gateway.isAndroid)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.screenshot_monitor_outlined),
+                      title: const Text('截图快捷键 Alt + A'),
+                      subtitle: Text(state.screenshotHotkeyUnavailable
+                          ? 'Alt + A 已被其他软件（如 QQ、微信截图）占用，请先在那边改掉，再重启原传；也可点聊天框里的截图按钮'
+                          : '框选截图后自动发送到在线手机，截图同时留在剪贴板'),
+                    ),
+                ],
+              ),
+            ),
             if (state.gateway.isAndroid) ...[
               const SizedBox(height: 16),
               _Section(
@@ -483,7 +512,7 @@ class _SettingsPageState extends State<SettingsPage>
                         if (context.mounted) setState(() {});
                       },
                       title: const Text('下载的其他文件'),
-                      subtitle: const Text('默认关闭，防止流量意外；同一文件只传一次'),
+                      subtitle: const Text('连接期间，下载目录及其子文件夹（微信、QQ、浏览器等）新下载的文件自动发到电脑；安装包和下载中的临时文件除外'),
                     ),
                     const SizedBox(height: 8),
                     Align(

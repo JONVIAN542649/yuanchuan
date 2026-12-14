@@ -101,6 +101,13 @@ const int _idBar = 2;
 const int _idExit = 3;
 const int _trayIconId = 1;
 
+// 全局快捷键 Alt+A（截图）。用数值常量，避免依赖 win32 包版本是否导出。
+const int _hotkeyScreenshot = 1;
+const int _wmHotkey = 0x0312;
+const int _modAlt = 0x0001;
+const int _modNoRepeat = 0x4000;
+const int _vkA = 0x41;
+
 int _hwnd = 0;
 SendPort? _eventPort;
 Pointer<NOTIFYICONDATA>? _nid;
@@ -177,6 +184,11 @@ void _trayEntry(List<dynamic> args) {
     _nid!.ref.hIcon = hIcon;
     _nid!.ref.szTip = tip;
     Shell_NotifyIcon(NIM_ADD, _nid!);
+    // Alt+A 截图。被 QQ/微信等占用时注册失败，通知主 isolate 给出提示。
+    final hotkeyOk = RegisterHotKey(
+            _hwnd, _hotkeyScreenshot, _modAlt | _modNoRepeat, _vkA) !=
+        0;
+    if (!hotkeyOk) _eventPort?.send('hotkey-failed');
 
     final msg = calloc<MSG>();
     var running = true;
@@ -204,7 +216,10 @@ void _trayEntry(List<dynamic> args) {
           if (loadedIcon != 0) DestroyIcon(loadedIcon);
           calloc.free(_nid!);
           _nid = null;
-          if (_hwnd != 0) DestroyWindow(_hwnd);
+          if (_hwnd != 0) {
+            UnregisterHotKey(_hwnd, _hotkeyScreenshot);
+            DestroyWindow(_hwnd);
+          }
           _hwnd = 0;
           ack?.send('stopped');
           break;
@@ -245,6 +260,10 @@ void _trayEntry(List<dynamic> args) {
 }
 
 int _wndProc(int hwnd, int msg, int wParam, int lParam) {
+  if (msg == _wmHotkey && wParam == _hotkeyScreenshot) {
+    _eventPort?.send('screenshot');
+    return 0;
+  }
   if (msg == _trayMsg) {
     final event = lParam & 0xffffffff;
     if (event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK) {

@@ -4,11 +4,13 @@ import 'dart:io';
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import '../services/app_state.dart';
 import '../services/speed_monitor.dart';
+import '../services/window_presenter.dart';
 import 'open_util.dart';
 
 /// 聊天页：所有文字 / 图片 / 文件传输的统一入口。
@@ -97,6 +99,42 @@ class _ChatPageState extends State<ChatPage> {
         images ? await gateway.pickImages() : await gateway.pickFiles();
     if (items.isEmpty) return;
     await widget.appState.chatStore.sendFiles(device, items);
+    _scrollToBottom();
+  }
+
+  bool _canCopy(ChatMessage message) {
+    if (message.kind == ChatKind.text) {
+      return (message.textContent ?? '').isNotEmpty;
+    }
+    // 文件放进剪贴板（CF_HDROP）目前只支持 Windows。
+    return Platform.isWindows &&
+        message.filePath != null &&
+        File(message.filePath!).existsSync();
+  }
+
+  Future<void> _copyMessage(ChatMessage message) async {
+    try {
+      if (message.kind == ChatKind.text) {
+        await Clipboard.setData(ClipboardData(text: message.textContent!));
+      } else {
+        await WindowPresenter.copyFilesToClipboard([message.filePath!]);
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('已复制'), duration: Duration(seconds: 1)));
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
+  Future<void> _screenshot() async {
+    final id = _selectedDeviceId;
+    final device = id == null ? null : _deviceById(id);
+    await widget.appState.captureAndSendScreenshot(device);
     _scrollToBottom();
   }
 
@@ -250,6 +288,12 @@ class _ChatPageState extends State<ChatPage> {
               onPressed: enabled ? () => _pickAndSend(images: true) : null,
               icon: const Icon(Icons.image_outlined, color: Color(0xFF54666B)),
             ),
+            if (Platform.isWindows)
+              IconButton(
+                tooltip: '截图发送（Alt + A）',
+                onPressed: enabled ? () => unawaited(_screenshot()) : null,
+                icon: const Icon(Icons.content_cut, color: Color(0xFF54666B)),
+              ),
             const SizedBox(width: 4),
             Expanded(
               child: TextField(
@@ -366,10 +410,34 @@ class _ChatPageState extends State<ChatPage> {
                 ),
             ],
             const SizedBox(height: 3),
-            Text(_timeLabel(message.timestamp),
-                style: TextStyle(
-                    fontSize: 10,
-                    color: sending ? Colors.white60 : const Color(0xFF9AA7AB))),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(_timeLabel(message.timestamp),
+                    style: TextStyle(
+                        fontSize: 10,
+                        color:
+                            sending ? Colors.white60 : const Color(0xFF9AA7AB))),
+                if (_canCopy(message)) ...[
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: '复制',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(4),
+                      onTap: () => unawaited(_copyMessage(message)),
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: Icon(Icons.copy_rounded,
+                            size: 14,
+                            color: sending
+                                ? Colors.white70
+                                : const Color(0xFF7A8A90)),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ],
         ),
       ),

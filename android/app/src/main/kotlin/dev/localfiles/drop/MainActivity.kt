@@ -115,6 +115,24 @@ class MainActivity : FlutterActivity() {
                 }
                 "installApk" -> installApk(call, result)
                 "openPath" -> openPath(call, result)
+                "showMessageNotification" -> {
+                    TransferService.showMessageNotification(
+                        this,
+                        call.argument<String>("title") ?: "原传",
+                        call.argument<String>("body") ?: "",
+                        call.argument<String>("imagePath"),
+                    )
+                    result.success(null)
+                }
+                "scanMedia" -> {
+                    val path = call.argument<String>("path")
+                    if (path != null) {
+                        android.media.MediaScannerConnection.scanFile(
+                            this, arrayOf(path), null, null,
+                        )
+                    }
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }
