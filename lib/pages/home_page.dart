@@ -72,29 +72,22 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// 页面切换：新页从轻微模糊 + 缩小中清晰浮现，旧页快速淡出。
+  /// 页面切换：淡入 + 轻微上浮。旧页立刻移除，不叠在一起（之前的全页模糊
+  /// 在手机上会出现两页重影、切换卡顿）。
   Widget _switcher() {
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 460),
-      reverseDuration: const Duration(milliseconds: 180),
+      duration: const Duration(milliseconds: 260),
+      reverseDuration: Duration.zero,
       switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeIn,
-      transitionBuilder: (child, animation) => AnimatedBuilder(
-        animation: animation,
-        child: child,
-        builder: (context, child) {
-          final t = animation.value.clamp(0.0, 1.0);
-          final blur = (1 - t) * 8;
-          Widget result = Transform.translate(
-              offset: Offset(0, (1 - t) * 14),
-              child: Transform.scale(scale: 0.985 + 0.015 * t, child: child));
-          if (blur > 0.2) {
-            result = ImageFiltered(
-              imageFilter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-              child: result,
-            );
-          }
-          return Opacity(opacity: t, child: result);
-        },
+      layoutBuilder: (current, previous) =>
+          current ?? const SizedBox.shrink(),
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: SlideTransition(
+          position: Tween(begin: const Offset(0, 0.02), end: Offset.zero)
+              .animate(animation),
+          child: child,
+        ),
       ),
       child: KeyedSubtree(key: ValueKey(_index), child: _page()),
     );

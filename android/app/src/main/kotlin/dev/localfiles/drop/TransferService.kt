@@ -307,20 +307,50 @@ class TransferService : Service() {
 
         val size = dp(56)
         val frame = FrameLayout(this)
-        val bubble = TextView(this).apply {
-            text = "∞"
-            setTextColor(Color.WHITE)
-            textSize = 25f
-            gravity = Gravity.CENTER
+        // 无限符号用 Path 绘制并按几何中心居中（字符 "∞" 受字体基线影响会偏下）。
+        val dark = (resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val bubble = object : View(this) {
+            private val stroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeCap = android.graphics.Paint.Cap.ROUND
+                strokeJoin = android.graphics.Paint.Join.ROUND
+                color = if (dark) Color.parseColor("#0F1419") else Color.WHITE
+            }
+            private val path = android.graphics.Path()
+
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                super.onDraw(canvas)
+                val cx = width / 2f
+                val cy = height / 2f
+                val a = width * 0.25f
+                stroke.strokeWidth = width * 0.075f
+                path.reset()
+                // 伯努利双纽线：x = a·cos t / (1+sin²t)，y = a·sin t·cos t / (1+sin²t)
+                val steps = 96
+                for (i in 0..steps) {
+                    val t = (Math.PI * 2 * i / steps)
+                    val s1 = Math.sin(t)
+                    val d = 1 + s1 * s1
+                    val x = (cx + a * Math.cos(t) / d).toFloat()
+                    val y = (cy + a * s1 * Math.cos(t) / d * 1.15).toFloat()
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close()
+                canvas.drawPath(path, stroke)
+            }
+        }.apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#087F8C"))
-                setStroke(dp(2), Color.WHITE)
+                setColor(if (dark) Color.parseColor("#F2FFFFFF") else Color.parseColor("#E60F1419"))
+                setStroke(dp(1), if (dark) Color.parseColor("#33000000") else Color.parseColor("#33FFFFFF"))
             }
+            elevation = dp(6).toFloat()
         }
         frame.addView(bubble, FrameLayout.LayoutParams(size, size))
 
-        val dotSize = dp(15)
+        val dotSize = dp(13)
         val dot = TextView(this).apply {
             text = ""
             visibility = View.GONE

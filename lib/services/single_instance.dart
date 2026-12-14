@@ -33,20 +33,38 @@ class SingleInstance {
     return handle.address != 0 && !alreadyExists;
   }
 
-  /// 第二次双击 exe 时：找到已运行实例的主窗口并显示到前台（含托盘隐藏状态）。
+  /// 第二次双击 exe 时：通知已运行的实例自己把窗口显示出来（并补回托盘图标）。
+  ///
+  /// 不直接 ShowWindow 对方的 Flutter 窗口：那样绕过了窗口状态管理，
+  /// 窗口可能白屏或尺寸错乱。改为给对方托盘窗口发注册消息，由对方自己处理。
   static void activateExisting() {
     if (!Platform.isWindows) return;
-    final className = 'FLUTTER_RUNNER_WIN32_WINDOW'.toNativeUtf16();
+    final trayClass = 'YuanChuanTray'.toNativeUtf16();
+    final message = 'YuanChuan.Activate.47653'.toNativeUtf16();
     try {
-      final hwnd = win32.FindWindow(className, ffi.nullptr);
-      if (hwnd == 0) return;
-      win32.ShowWindow(hwnd, win32.SW_SHOW);
-      win32.ShowWindow(hwnd, win32.SW_RESTORE);
-      win32.SetForegroundWindow(hwnd);
+      final msg = win32.RegisterWindowMessage(message);
+      final tray = win32.FindWindow(trayClass, ffi.nullptr);
+      if (tray != 0 && msg != 0) {
+        win32.AllowSetForegroundWindow(0xFFFFFFFF); // ASFW_ANY：允许对方抢前台
+        win32.PostMessage(tray, msg, 0, 0);
+        return;
+      }
+      // 旧版本没有托盘窗口可找：退回直接显示主窗口。
+      final flutterClass = 'FLUTTER_RUNNER_WIN32_WINDOW'.toNativeUtf16();
+      try {
+        final hwnd = win32.FindWindow(flutterClass, ffi.nullptr);
+        if (hwnd != 0) {
+          win32.ShowWindow(hwnd, win32.SW_SHOW);
+          win32.SetForegroundWindow(hwnd);
+        }
+      } finally {
+        calloc.free(flutterClass);
+      }
     } catch (_) {
       // 找不到窗口时什么也不做。
     } finally {
-      calloc.free(className);
+      calloc.free(trayClass);
+      calloc.free(message);
     }
   }
 }

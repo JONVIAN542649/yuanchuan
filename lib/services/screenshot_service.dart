@@ -10,8 +10,67 @@ import 'package:win32/win32.dart' as win32;
 
 /// Windows 截图：GDI 抓取主屏原始像素（不依赖系统截图工具），
 /// 由应用内全屏遮罩完成框选，再裁剪存成 PNG。
+/// EnumWindows 回调必须是顶层函数，结果放在全局里。
+final List<ui.Rect> _enumRects = [];
+int _enumSelfPid = 0;
+
+int _collectWindow(int hwnd, int lParam) {
+  try {
+    if (win32.IsWindowVisible(hwnd) == 0 || win32.IsIconic(hwnd) != 0) {
+      return 1;
+    }
+    final pid = calloc<ffi.Uint32>();
+    final cloaked = calloc<ffi.Uint32>();
+    final rect = calloc<win32.RECT>();
+    try {
+      win32.GetWindowThreadProcessId(hwnd, pid);
+      if (pid.value == _enumSelfPid) return 1;
+      // 被 DWM 隐藏的窗口（其他虚拟桌面、挂起的 UWP）不算。
+      // 14 = DWMWA_CLOAKED，9 = DWMWA_EXTENDED_FRAME_BOUNDS（不含阴影的真实边框）。
+      if (win32.DwmGetWindowAttribute(hwnd, 14, cloaked.cast(), 4) == 0 &&
+          cloaked.value != 0) {
+        return 1;
+      }
+      if (win32.DwmGetWindowAttribute(
+              hwnd, 9, rect.cast(), ffi.sizeOf<win32.RECT>()) !=
+          0) {
+        win32.GetWindowRect(hwnd, rect);
+      }
+      final r = ui.Rect.fromLTRB(rect.ref.left.toDouble(),
+          rect.ref.top.toDouble(), rect.ref.right.toDouble(),
+          rect.ref.bottom.toDouble());
+      if (r.width >= 24 && r.height >= 24) _enumRects.add(r);
+    } finally {
+      calloc.free(pid);
+      calloc.free(cloaked);
+      calloc.free(rect);
+    }
+  } catch (_) {}
+  return 1;
+}
+
 class ScreenshotService {
   ScreenshotService._();
+
+  /// 截图那一刻所有可见窗口的边框（物理像素，按 Z 序从上到下）。
+  /// 只在截图开始时枚举一次，框选时只做内存里的矩形命中，不会拖慢电脑。
+  static List<ui.Rect> visibleWindowRects() {
+    if (!Platform.isWindows) return const [];
+    _enumRects.clear();
+    _enumSelfPid = win32.GetCurrentProcessId();
+    final callback =
+        ffi.Pointer.fromFunction<win32.WNDENUMPROC>(_collectWindow, 1);
+    win32.EnumWindows(callback, 0);
+    final screen = ui.Rect.fromLTWH(
+        0,
+        0,
+        win32.GetSystemMetrics(win32.SM_CXSCREEN).toDouble(),
+        win32.GetSystemMetrics(win32.SM_CYSCREEN).toDouble());
+    return [
+      for (final r in _enumRects)
+        if (r.overlaps(screen)) r.intersect(screen),
+    ];
+  }
 
   /// 抓取主显示器（物理像素）。返回的图片由调用方负责 dispose。
   static Future<ui.Image?> captureScreen() async {

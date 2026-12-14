@@ -114,6 +114,11 @@ const int _vkA = 0x41;
 
 int _hwnd = 0;
 SendPort? _eventPort;
+int _taskbarCreatedMsg = 0;
+int _activateMsg = 0;
+
+/// 第二次启动 exe 时广播的“唤醒已运行实例”消息名（与 single_instance.dart 一致）。
+const activateMessageName = 'YuanChuan.Activate.47653';
 Pointer<NOTIFYICONDATA>? _nid;
 
 void _trayEntry(List<dynamic> args) {
@@ -149,7 +154,9 @@ void _trayEntry(List<dynamic> args) {
       0,
       0,
       0,
-      HWND_MESSAGE,
+      // 不能用 HWND_MESSAGE：仅消息窗口收不到 TaskbarCreated 广播，
+      // 资源管理器重启/卡死恢复后托盘图标就永久消失（"托盘找不到"的根因）。
+      0,
       0,
       hInstance,
       nullptr,
@@ -187,7 +194,13 @@ void _trayEntry(List<dynamic> args) {
     _nid!.ref.uCallbackMessage = _trayMsg;
     _nid!.ref.hIcon = hIcon;
     _nid!.ref.szTip = tip;
-    Shell_NotifyIcon(NIM_ADD, _nid!);
+    _addIcon();
+    final tbName = 'TaskbarCreated'.toNativeUtf16();
+    final actName = activateMessageName.toNativeUtf16();
+    _taskbarCreatedMsg = RegisterWindowMessage(tbName);
+    _activateMsg = RegisterWindowMessage(actName);
+    calloc.free(tbName);
+    calloc.free(actName);
     // Alt+A 截图。被 QQ/微信等占用时注册失败，通知主 isolate 给出提示。
     final hotkeyOk = RegisterHotKey(
             _hwnd, _hotkeyScreenshot, _modAlt | _modNoRepeat, _vkA) !=
@@ -256,6 +269,14 @@ void _trayEntry(List<dynamic> args) {
           break;
       }
     });
+    // 看门狗：每 8 秒确认一次图标还在，被系统丢掉就重新添加。
+    final watchdog = Timer.periodic(const Duration(seconds: 8), (timer) {
+      if (!running || _nid == null) {
+        timer.cancel();
+        return;
+      }
+      if (Shell_NotifyIcon(NIM_MODIFY, _nid!) == 0) _addIcon();
+    });
     final pump = Timer.periodic(const Duration(milliseconds: 30), (timer) {
       if (!running) {
         timer.cancel();
@@ -290,7 +311,23 @@ void _trayEntry(List<dynamic> args) {
   }
 }
 
+void _addIcon() {
+  final nid = _nid;
+  if (nid == null) return;
+  Shell_NotifyIcon(NIM_DELETE, nid);
+  Shell_NotifyIcon(NIM_ADD, nid);
+}
+
 int _wndProc(int hwnd, int msg, int wParam, int lParam) {
+  if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg) {
+    _addIcon();
+    return 0;
+  }
+  if (_activateMsg != 0 && msg == _activateMsg) {
+    _addIcon();
+    _eventPort?.send('open');
+    return 0;
+  }
   if (msg == _wmHotkey && wParam == _hotkeyScreenshot) {
     _eventPort?.send('screenshot');
     return 0;

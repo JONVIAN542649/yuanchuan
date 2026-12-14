@@ -23,9 +23,19 @@ int _enumWindowsCallback(int hwnd, int lParam) {
   final owner = calloc<ffi.Uint32>();
   try {
     win32.GetWindowThreadProcessId(hwnd, owner);
-    if (owner.value == _enumTargetPid && win32.IsWindowVisible(hwnd) != 0) {
-      _enumFoundHwnd = hwnd;
-      return 0;
+    // 按类名找 Flutter 主窗口：托盘隐藏窗口也属于本进程，
+    // 不按类名区分会认错窗口；也不要求可见，主窗藏在托盘时同样要能找到。
+    if (owner.value == _enumTargetPid) {
+      final name = calloc<ffi.Uint16>(64).cast<Utf16>();
+      try {
+        win32.GetClassName(hwnd, name, 64);
+        if (name.toDartString() == 'FLUTTER_RUNNER_WIN32_WINDOW') {
+          _enumFoundHwnd = hwnd;
+          return 0;
+        }
+      } finally {
+        calloc.free(name);
+      }
     }
   } finally {
     calloc.free(owner);
@@ -383,7 +393,32 @@ class WindowPresenter with WindowListener {
   /// 从托盘恢复：显示并置前。
   static Future<void> showAndFocus() async {
     await windowManager.show();
+    final hwnd = _findFlutterWindow();
+    if (hwnd != 0) {
+      // 最小化或跑到屏幕外时也能找回来。
+      if (win32.IsIconic(hwnd) != 0) win32.ShowWindow(hwnd, win32.SW_RESTORE);
+      _ensureOnScreen(hwnd);
+      win32.SetForegroundWindow(hwnd);
+    }
     await windowManager.focus();
+  }
+
+  /// 窗口完全不在任何显示器上（拔了副屏、坐标记错）时移回主屏中央。
+  static void _ensureOnScreen(int hwnd) {
+    final rect = calloc<win32.RECT>();
+    try {
+      if (win32.GetWindowRect(hwnd, rect) == 0) return;
+      final monitor = win32.MonitorFromRect(rect, 0); // MONITOR_DEFAULTTONULL
+      if (monitor != 0) return;
+      final w = rect.ref.right - rect.ref.left;
+      final h = rect.ref.bottom - rect.ref.top;
+      final sw = win32.GetSystemMetrics(win32.SM_CXSCREEN);
+      final sh = win32.GetSystemMetrics(win32.SM_CYSCREEN);
+      win32.SetWindowPos(hwnd, 0, (sw - w) ~/ 2, (sh - h) ~/ 2, 0, 0,
+          win32.SWP_NOSIZE | win32.SWP_NOZORDER);
+    } finally {
+      calloc.free(rect);
+    }
   }
 
   /// 真正退出：解除拦截后强制关闭窗口。

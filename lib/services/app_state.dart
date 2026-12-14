@@ -205,6 +205,9 @@ class AppState extends ChangeNotifier {
 
   /// 微信式截图：冻结的全屏画面（物理像素）；非空时界面显示框选遮罩。
   ui.Image? screenshotImage;
+
+  /// 截图时记录的窗口边框（物理像素），用于微信式自动吸附。
+  List<ui.Rect> screenshotWindows = const [];
   DiscoveredDevice? _shotTarget;
 
   /// Alt+A / 截图按钮：藏起窗口 → 抓屏 → 全屏遮罩框选。
@@ -215,6 +218,7 @@ class AppState extends ChangeNotifier {
     try {
       await WindowPresenter.hideForCapture();
       await Future<void>.delayed(const Duration(milliseconds: 180));
+      screenshotWindows = ScreenshotService.visibleWindowRects();
       final image = await ScreenshotService.captureScreen();
       if (image == null) {
         _capturing = false;
@@ -238,8 +242,14 @@ class AppState extends ChangeNotifier {
   Future<void> finishScreenshot(ui.Rect? region, {bool send = true}) async {
     final image = screenshotImage;
     screenshotImage = null;
+    screenshotWindows = const [];
     notifyListeners();
-    await WindowPresenter.exitOverlay();
+    try {
+      await WindowPresenter.exitOverlay()
+          .timeout(const Duration(seconds: 2), onTimeout: () {});
+    } catch (_) {
+      // 窗口恢复失败也不能让截图功能永久卡死。
+    }
     _capturing = false;
     if (image == null) return;
     if (region == null || region.width < 3 || region.height < 3) {
