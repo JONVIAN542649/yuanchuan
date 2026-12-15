@@ -284,6 +284,25 @@ ThemeData buildAppTheme(
       textColor: ink,
     ),
     dividerTheme: DividerThemeData(color: line, space: 1, thickness: 1),
+    // 滚动条：离窗口边缘留 6px（不和拉伸窗口的边框抢鼠标），粗一点好抓。
+    scrollbarTheme: ScrollbarThemeData(
+      thickness: WidgetStateProperty.resolveWith((states) =>
+          states.contains(WidgetState.hovered) ||
+                  states.contains(WidgetState.dragged)
+              ? 9
+              : 6),
+      radius: const Radius.circular(8),
+      crossAxisMargin: 6,
+      mainAxisMargin: 6,
+      interactive: true,
+      thumbColor: WidgetStateProperty.resolveWith((states) =>
+          subtle.withValues(
+              alpha: states.contains(WidgetState.dragged)
+                  ? 0.7
+                  : states.contains(WidgetState.hovered)
+                      ? 0.55
+                      : 0.35)),
+    ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       backgroundColor: dark ? const Color(0xFF26292F) : AppColors.ink,
@@ -343,11 +362,11 @@ class BrandMark extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: context.accentFill,
+        color: context.isDark ? Colors.white : const Color(0xFF0F1419),
         borderRadius: BorderRadius.circular(size * 0.3),
       ),
       child: Icon(Icons.all_inclusive_rounded,
-          color: context.onAccent, size: size * 0.58),
+          color: context.isDark ? const Color(0xFF0F1419) : Colors.white, size: size * 0.58),
     );
   }
 }

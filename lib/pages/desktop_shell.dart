@@ -7,6 +7,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
@@ -16,8 +17,11 @@ import '../services/speed_monitor.dart';
 import '../services/update_service.dart';
 import '../services/tray_service.dart';
 import '../services/window_presenter.dart';
+// ignore: deprecated_member_use
+import 'package:window_manager/legacy.dart';
 import '../theme/app_theme.dart';
 import 'devices_page.dart' show showPairingDialog, firewallBanner;
+import 'image_viewer.dart';
 import 'media_util.dart';
 import 'settings_page.dart';
 import 'update_page.dart';
@@ -54,12 +58,47 @@ class _DesktopShellState extends State<DesktopShell> {
   String? _selectedId;
   bool _autoPicked = false;
 
+  /// 会话列表宽度：可拖动调节；拖到阈值以下收成一列头像。
+  static const _listMin = 220.0;
+  static const _listMax = 420.0;
+  static const _listCollapsed = 0.0;
+  static const _collapseAt = 160.0;
+  double _listWidth = 300;
+  double _dragWidth = 300;
+  bool _resizing = false;
+  bool get _collapsed => _listWidth <= _listCollapsed;
+
+  Future<void> _loadListWidth() async {
+    final preferences = await SharedPreferences.getInstance();
+    final saved = preferences.getDouble('local_file_drop.desktop.list_width');
+    if (saved != null && mounted) setState(() => _listWidth = _dragWidth = saved);
+  }
+
+  void _onResize(double dx) {
+    _dragWidth = (_dragWidth + dx).clamp(0.0, _listMax);
+    // 拖动时实时跟手；小于阈值就“吸”成头像列，大于就至少是最小宽度。
+    final next = _dragWidth < _collapseAt
+        ? _listCollapsed
+        : _dragWidth.clamp(_listMin, _listMax);
+    if (next != _listWidth) setState(() => _listWidth = next);
+  }
+
+  Future<void> _endResize() async {
+    setState(() {
+      _resizing = false;
+      _dragWidth = _listWidth;
+    });
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setDouble('local_file_drop.desktop.list_width', _listWidth);
+  }
+
   AppState get app => widget.appState;
   bool _updateShown = false;
 
   @override
   void initState() {
     super.initState();
+    unawaited(_loadListWidth());
     final from = updatedFromVersion;
     if (from != null) {
       updatedFromVersion = null;
@@ -133,7 +172,17 @@ class _DesktopShellState extends State<DesktopShell> {
     return Scaffold(
       backgroundColor: context.canvas,
       body: LayoutBuilder(builder: (context, constraints) {
-        final narrow = constraints.maxWidth < 780;
+        // 列表能收成头像列了，窄窗口也用左右两栏；只有很窄时才单栏切换。
+        final narrow = constraints.maxWidth < 520;
+        if (!narrow && constraints.maxWidth < 780 && !_collapsed &&
+            !_resizing && _listWidth > _listCollapsed) {
+          // 窗口不够宽：自动收成头像列，不挤聊天区。
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_collapsed) {
+              setState(() => _listWidth = _dragWidth = _listCollapsed);
+            }
+          });
+        }
         _autoPick(narrow);
         final selected = _find(_selectedId);
         final Widget content;
@@ -167,17 +216,71 @@ class _DesktopShellState extends State<DesktopShell> {
             key: const ValueKey('split'),
             child: Row(
               children: [
-                SizedBox(
-                  width: 300,
-                  child: _ConversationList(
-                    appState: app,
-                    selectedId: selected?.device.id,
-                    onOpen: _open,
+                AnimatedContainer(
+                  // 拖动时不加动画（跟手）；松手吸附 / 收起时才有过渡。
+                  duration: _resizing
+                      ? Duration.zero
+                      : const Duration(milliseconds: 260),
+                  curve: _ease,
+                  width: _listWidth,
+                  // 收起时列表宽度缩到 0，内容保持原宽被裁掉（不会挤成一团）；
+                  // 头像同时出现在最左边的栏里。
+                  child: ClipRect(
+                    child: OverflowBox(
+                      alignment: Alignment.centerLeft,
+                      minWidth: 220,
+                      maxWidth: _listWidth < 220 ? 220 : _listWidth,
+                      child: _ConversationList(
+                        appState: app,
+                        selectedId: selected?.device.id,
+                        onOpen: _open,
+                      ),
+                    ),
                   ),
                 ),
-                VerticalDivider(width: 1, thickness: 1, color: context.line),
+                // 拖动条：按住左右拖可调列表宽度，双击在“展开 / 收起”之间切换。
+                MouseRegion(
+                  cursor: SystemMouseCursors.resizeColumn,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onHorizontalDragStart: (_) => setState(() {
+                      _resizing = true;
+                      _dragWidth = _listWidth;
+                    }),
+                    onHorizontalDragUpdate: (d) => _onResize(d.delta.dx),
+                    onHorizontalDragEnd: (_) => unawaited(_endResize()),
+                    onDoubleTap: () {
+                      setState(() => _listWidth = _dragWidth =
+                          _collapsed ? 300 : _listCollapsed);
+                      unawaited(_endResize());
+                    },
+                    child: SizedBox(
+                      width: 8,
+                      child: Center(
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          width: _resizing ? 3 : 0,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            color: context.accent.withValues(alpha: 0.6),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
                 Expanded(
-                  child: AnimatedSwitcher(
+                  child: Container(
+                    margin: const EdgeInsets.fromLTRB(0, 0, 8, 8),
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      color: context.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                          color: context.line.withValues(alpha: 0.6)),
+                    ),
+                    child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 300),
                     switchInCurve: _ease,
                     switchOutCurve: Curves.easeInCubic,
@@ -200,20 +303,44 @@ class _DesktopShellState extends State<DesktopShell> {
                             device: selected,
                           ),
                   ),
+                  ),
                 ),
               ],
             ),
           );
         }
-        return Row(
+        return Column(
+          children: [
+            _CaptionBar(appState: app),
+            Expanded(
+              child: Row(
           children: [
             _Rail(
               appState: app,
               pane: _pane,
               unread: app.chatStore.devicesWithUnread.isNotEmpty,
               onSelect: (pane) => setState(() => _pane = pane),
+              collapsedChats: !narrow && _pane == _Pane.chats && _collapsed
+                  ? Column(
+                      children: [
+                        for (final device in app.devices)
+                          _CompactConversation(
+                            appState: app,
+                            device: device,
+                            selected: device.device.id == selected?.device.id,
+                            onTap: () => _open(device.device.id),
+                          ),
+                        const SizedBox(height: 4),
+                        _IconAction(
+                          icon: Icons.add_rounded,
+                          tooltip: '配对新设备',
+                          onTap: () =>
+                              unawaited(showPairingDialog(context, app)),
+                        ),
+                      ],
+                    )
+                  : null,
             ),
-            VerticalDivider(width: 1, thickness: 1, color: context.line),
             Expanded(
               child: AnimatedSwitcher(
                 duration: const Duration(milliseconds: 340),
@@ -231,8 +358,168 @@ class _DesktopShellState extends State<DesktopShell> {
               ),
             ),
           ],
+              ),
+            ),
+          ],
         );
       }),
+    );
+  }
+}
+
+/// 自绘标题栏：和界面同一个底色，没有分隔线，像 Claude 一样融为一体。
+/// 空白处拖动窗口、双击最大化；右边是最小化 / 最大化 / 关闭（关闭 = 收进托盘）。
+class _CaptionBar extends StatefulWidget {
+  const _CaptionBar({required this.appState});
+
+  final AppState appState;
+
+  @override
+  State<_CaptionBar> createState() => _CaptionBarState();
+}
+
+class _CaptionBarState extends State<_CaptionBar> with WindowListener {
+  bool _maximized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    windowManager.addListener(this);
+    unawaited(windowManager.isMaximized().then((value) {
+      if (mounted) setState(() => _maximized = value);
+    }));
+  }
+
+  @override
+  void dispose() {
+    windowManager.removeListener(this);
+    super.dispose();
+  }
+
+  @override
+  void onWindowMaximize() => setState(() => _maximized = true);
+
+  @override
+  void onWindowUnmaximize() => setState(() => _maximized = false);
+
+  Future<void> _toggleMax() async =>
+      _maximized ? windowManager.unmaximize() : windowManager.maximize();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 34,
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (_) => unawaited(WindowPresenter.startDragging()),
+              onDoubleTap: () => unawaited(_toggleMax()),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 16),
+                child: Row(
+                  children: [
+                    const BrandMark(size: 16),
+                    const SizedBox(width: 8),
+                    Text('原传',
+                        style: TextStyle(
+                            fontFamily: context.titleFont,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: context.subtle)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Builder(
+            builder: (buttonContext) => _CaptionButton(
+              icon: Icons.picture_in_picture_alt_outlined,
+              iconSize: 15,
+              tooltip: '切换窗口形态',
+              onTap: () {
+                final box = buttonContext.findRenderObject();
+                if (box is! RenderBox) return;
+                unawaited(showWindowMenuAt(
+                  buttonContext,
+                  widget.appState,
+                  box.localToGlobal(Offset(0, box.size.height)),
+                ));
+              },
+            ),
+          ),
+          _CaptionButton(
+            icon: Icons.remove_rounded,
+            tooltip: '最小化',
+            onTap: () => unawaited(windowManager.minimize()),
+          ),
+          _CaptionButton(
+            icon: _maximized
+                ? Icons.filter_none_rounded
+                : Icons.crop_square_rounded,
+            iconSize: _maximized ? 13 : 15,
+            tooltip: _maximized ? '还原' : '最大化',
+            onTap: () => unawaited(_toggleMax()),
+          ),
+          _CaptionButton(
+            icon: Icons.close_rounded,
+            tooltip: '关闭（收进托盘）',
+            danger: true,
+            onTap: () => unawaited(windowManager.close()),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CaptionButton extends StatefulWidget {
+  const _CaptionButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.danger = false,
+    this.iconSize = 16,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final bool danger;
+  final double iconSize;
+
+  @override
+  State<_CaptionButton> createState() => _CaptionButtonState();
+}
+
+class _CaptionButtonState extends State<_CaptionButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final hoverColor = widget.danger
+        ? const Color(0xFFE81123)
+        : context.ink.withValues(alpha: context.isDark ? 0.08 : 0.06);
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 600),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: 46,
+            height: 34,
+            color: _hover ? hoverColor : Colors.transparent,
+            child: Icon(widget.icon,
+                size: widget.iconSize,
+                color: _hover && widget.danger ? Colors.white : context.subtle),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -245,6 +532,7 @@ class _Rail extends StatelessWidget {
     required this.pane,
     required this.unread,
     required this.onSelect,
+    this.collapsedChats,
   });
 
   final AppState appState;
@@ -252,47 +540,19 @@ class _Rail extends StatelessWidget {
   final bool unread;
   final ValueChanged<_Pane> onSelect;
 
+  /// 会话列表收起后，头像和“＋”并进这一栏。
+  final Widget? collapsedChats;
+
   @override
   Widget build(BuildContext context) {
     return Container(
       width: 64,
       // Claude 的侧栏比内容区稍深一点，靠底色区分层次，不用重边框。
-      color: Color.alphaBlend(
-          context.ink.withValues(alpha: context.isDark ? 0.03 : 0.025),
-          context.canvas),
+      color: context.canvas,
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
         children: [
-          // 原来右上角的两个按钮，放到左上角（替代原传图标）。
-          _RailButton(
-            icon: Icons.push_pin_outlined,
-            activeIcon: Icons.push_pin_rounded,
-            tooltip: appState.desktopPinned ? '取消置顶' : '窗口置顶',
-            active: appState.desktopPinned,
-            onTap: () => unawaited(appState.toggleDesktopPinned()),
-          ),
-          Builder(
-            builder: (buttonContext) => _RailButton(
-              icon: Icons.picture_in_picture_alt_outlined,
-              tooltip: '切换窗口形态',
-              onTap: () {
-                final box = buttonContext.findRenderObject();
-                if (box is! RenderBox) return;
-                unawaited(showWindowMenuAt(
-                  buttonContext,
-                  appState,
-                  box.localToGlobal(Offset(box.size.width - 8, 4)),
-                ));
-              },
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            child: SizedBox(
-              width: 28,
-              child: Divider(height: 1, thickness: 1, color: context.line),
-            ),
-          ),
+          const SizedBox(height: 4),
           _RailButton(
             icon: Icons.chat_bubble_outline_rounded,
             activeIcon: Icons.chat_bubble_rounded,
@@ -309,7 +569,53 @@ class _Rail extends StatelessWidget {
             selected: pane == _Pane.favorites,
             onTap: () => onSelect(_Pane.favorites),
           ),
-          const Spacer(),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 340),
+              switchInCurve: _ease,
+              switchOutCurve: Curves.easeInCubic,
+              // 从右边滑进来：看起来是列表里的头像“收”到了左栏。
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween(
+                          begin: const Offset(0.9, 0), end: Offset.zero)
+                      .animate(animation),
+                  child: ScaleTransition(
+                    scale: Tween(begin: 0.85, end: 1.0).animate(animation),
+                    child: child,
+                  ),
+                ),
+              ),
+              layoutBuilder: (current, previous) => Stack(
+                alignment: Alignment.topCenter,
+                children: [...previous, if (current != null) current],
+              ),
+              child: collapsedChats == null
+                  ? const SizedBox(key: ValueKey('rail-empty'), width: 64)
+                  : KeyedSubtree(
+                      key: const ValueKey('rail-chats'),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          children: [
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 8),
+                              child: SizedBox(
+                                width: 28,
+                                child: Divider(
+                                    height: 1,
+                                    thickness: 1,
+                                    color: context.line),
+                              ),
+                            ),
+                            collapsedChats!,
+                          ],
+                        ),
+                      ),
+                    ),
+            ),
+          ),
           _RailButton(
             icon: Icons.tune_outlined,
             activeIcon: Icons.tune_rounded,
@@ -492,15 +798,41 @@ class _ConversationList extends StatelessWidget {
     required this.appState,
     required this.selectedId,
     required this.onOpen,
+    this.compact = false,
   });
 
   final AppState appState;
   final String? selectedId;
   final ValueChanged<String> onOpen;
 
+  /// 收起：只剩一列头像（带在线点、未读点），悬停显示名字。
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
     final devices = appState.devices;
+    if (compact) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(0, 14, 0, 16),
+        children: [
+          Center(
+            child: _IconAction(
+              icon: Icons.add_rounded,
+              tooltip: '配对新设备',
+              onTap: () => unawaited(showPairingDialog(context, appState)),
+            ),
+          ),
+          const SizedBox(height: 10),
+          for (final device in devices)
+            _CompactConversation(
+              appState: appState,
+              device: device,
+              selected: device.device.id == selectedId,
+              onTap: () => onOpen(device.device.id),
+            ),
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -541,6 +873,73 @@ class _ConversationList extends StatelessWidget {
                 ),
         ),
       ],
+    );
+  }
+}
+
+class _CompactConversation extends StatelessWidget {
+  const _CompactConversation({
+    required this.appState,
+    required this.device,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final AppState appState;
+  final DiscoveredDevice device;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final unread =
+        appState.chatStore.devicesWithUnread.contains(device.device.id);
+    return Tooltip(
+      message: device.device.name,
+      waitDuration: const Duration(milliseconds: 300),
+      preferBelow: false,
+      child: Pressable(
+        scale: 0.9,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 5),
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: selected ? context.chip : Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  _AvatarWithPresence(
+                    appState: appState,
+                    device: device,
+                    size: 44,
+                    ringColor: selected ? context.chip : context.canvas,
+                  ),
+                  if (unread)
+                    Positioned(
+                      top: -1,
+                      right: -1,
+                      child: Container(
+                        width: 11,
+                        height: 11,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE5484D),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: context.canvas, width: 2),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1843,6 +2242,11 @@ class _MessageViewState extends State<_MessageView>
   }
 
   Future<void> _open() async {
+    // 图片：应用里直接看（可缩放、可画笔标注）；其他文件交给系统默认程序。
+    if (m.kind == ChatKind.image) {
+      await showImageViewer(context, widget.appState, m);
+      return;
+    }
     final ok = await openMessageFile(context, m);
     if (ok) widget.appState.chatStore.markFileOpened(m.id);
   }
@@ -2132,8 +2536,10 @@ class _MessageViewState extends State<_MessageView>
   }
 
   Widget _attachment() {
-    final clickable = m.finalized && canOpenMessage(m);
-    final draggable = m.finalized && localPathOf(m) != null;
+    // 自己发出的文件本来就在本机：还没送达（对方离线）也能打开、拖出。
+    final ready = m.finalized || m.direction == ChatDirection.send;
+    final clickable = ready && canOpenMessage(m);
+    final draggable = ready && localPathOf(m) != null;
     final image = messageImage(m, onError: _fileCard);
     final child = image ?? _fileCard();
     return _HoverLift(

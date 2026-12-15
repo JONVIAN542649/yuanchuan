@@ -39,3 +39,9 @@ flutter:
         - asset: assets/fonts/NotoSerifSC-Regular.otf
         - asset: assets/fonts/NotoSerifSC-SemiBold.otf
           weight: 600
+    # 内置 HarmonyOS Sans（华为官方免费商用字体），不用自己安装。
+    - family: YuanHarmony
+      fonts:
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Regular.ttf
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Bold.ttf
+          weight: 700

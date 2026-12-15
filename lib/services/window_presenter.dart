@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:win32/win32.dart' as win32;
 // 0.7.0 起旧 API 收进 legacy.dart；悬浮条/小窗仍基于这套经典接口，
@@ -70,6 +71,11 @@ class WindowPresenter with WindowListener {
   static const _pinnedKey = 'local_file_drop.window.pinned';
 
   static WindowPresenter? _instance;
+
+  /// 用户手动选的深浅色（null = 跟随系统），标题栏颜色跟着变。
+  static ui.Brightness? themeOverride;
+
+  static void refreshCaption() => _applyLightCaption(_findFlutterWindow());
   static DisplayMode? _currentMode;
   static bool _pinned = false;
   static Timer? _positionSaveTimer;
@@ -86,7 +92,9 @@ class WindowPresenter with WindowListener {
     if (!supported || _instance != null) return;
     await windowManager.ensureInitialized();
     final preferences = await SharedPreferences.getInstance();
-    _pinned = preferences.getBool(_pinnedKey) ?? false;
+    // 置顶按钮已经去掉：旧版本存下来的“置顶”一律清掉。
+    _pinned = false;
+    await preferences.remove(_pinnedKey);
     _instance = WindowPresenter._();
     windowManager.addListener(_instance!);
   }
@@ -131,15 +139,17 @@ class WindowPresenter with WindowListener {
     try {
       const sizeOfDword = 4;
       // 跟随系统深浅色：标题栏与应用主题保持一致。
-      final dark = ui.PlatformDispatcher.instance.platformBrightness ==
-          ui.Brightness.dark;
+      final dark = themeOverride == null
+          ? ui.PlatformDispatcher.instance.platformBrightness ==
+              ui.Brightness.dark
+          : themeOverride == ui.Brightness.dark;
       value.value = dark ? 1 : 0; // USE_IMMERSIVE_DARK_MODE
       win32.DwmSetWindowAttribute(hwnd, 20, value, sizeOfDword);
-      value.value = dark ? 0x00141211 : 0x00FAFAFA; // 标题栏颜色（0x00BBGGRR），与界面底色一致
+      value.value = dark ? 0x00242626 : 0x00EEF4F5; // 标题栏颜色（0x00BBGGRR），与界面底色一致
       win32.DwmSetWindowAttribute(hwnd, 35, value, sizeOfDword);
       value.value = dark ? 0x00F5F3F1 : 0x002A2215; // 标题文字
       win32.DwmSetWindowAttribute(hwnd, 36, value, sizeOfDword);
-      value.value = dark ? 0x00302C2A : 0x00EBEBEB; // 窗口边框
+      value.value = dark ? 0x003A3D3D : 0x00D8E1E4; // 窗口边框
       win32.DwmSetWindowAttribute(hwnd, 34, value, sizeOfDword);
     } finally {
       calloc.free(value);
@@ -350,8 +360,11 @@ class WindowPresenter with WindowListener {
           await windowManager.setMaximumSize(const Size(10000, 10000));
           break;
         case DisplayMode.full:
-          await windowManager.setTitleBarStyle(TitleBarStyle.normal);
-          await windowManager.setAlwaysOnTop(_pinned);
+          // 隐藏系统标题栏，由界面自己画（和侧栏融为一体，不像网页窗口）。
+          await windowManager.setTitleBarStyle(TitleBarStyle.hidden,
+              windowButtonVisibility: false);
+          // 主窗口不置顶；只有小窗和悬浮条置顶。
+          await windowManager.setAlwaysOnTop(false);
           await windowManager.setSkipTaskbar(false);
           await windowManager.setResizable(true);
           await windowManager.setMinimumSize(_fullMinSize);
@@ -429,62 +442,119 @@ class WindowPresenter with WindowListener {
   }
 
   // ---- 截图全屏遮罩 ----
+  //
+  // 原则：截图前窗口什么样，截完就什么样（开着 / 最小化 / 最大化 / 藏在托盘）。
+  // 用 Windows 的 WindowPlacement 原样记录、原样放回——以前用 GetWindowRect，
+  // 最小化时它返回的是屏幕外一个很小的矩形，放回去窗口就变成一条窄条。
+  static ffi.Pointer<win32.WINDOWPLACEMENT>? _placement;
   static int _overlayPrevStyle = 0;
+  static int _overlayPrevExStyle = 0;
   static bool _overlayWasVisible = true;
-  static bool _overlayWasMinimized = false;
+  static bool _overlayWasForeground = false;
+  static bool _overlayTopmost = false;
 
-  /// 截图前先把自己藏起来，避免截进画面。
+  /// 截图前：只记下窗口状态。窗口保持原样（会和微信一样出现在截图里），
+  /// 不隐藏、不挪动。
   static Future<void> hideForCapture() async {
     if (!supported) return;
     final hwnd = _findFlutterWindow();
-    // 最小化的窗口 IsWindowVisible 也是真；要单独记下来，结束后还原成最小化，
-    // 否则截完图窗口会自己弹出来。
-    _overlayWasMinimized = hwnd != 0 && win32.IsIconic(hwnd) != 0;
-    _overlayWasVisible = hwnd != 0 &&
-        win32.IsWindowVisible(hwnd) != 0 &&
-        !_overlayWasMinimized;
-    await windowManager.hide();
+    if (hwnd == 0) return;
+    _overlayWasVisible = win32.IsWindowVisible(hwnd) != 0;
+    _overlayWasForeground = win32.GetForegroundWindow() == hwnd;
+    _overlayTopmost = _currentMode != DisplayMode.full;
+    final placement = _placement ??= calloc<win32.WINDOWPLACEMENT>();
+    placement.ref.length = ffi.sizeOf<win32.WINDOWPLACEMENT>();
+    win32.GetWindowPlacement(hwnd, placement);
+    _overlayPrevStyle = win32.GetWindowLongPtr(hwnd, win32.GWL_STYLE);
+    _overlayPrevExStyle = win32.GetWindowLongPtr(hwnd, win32.GWL_EXSTYLE);
   }
 
-  /// 把主窗口变成覆盖整个主屏的无边框置顶窗口（物理像素）。
+  /// 立刻全透明（结束截图的第一步，同步执行）。
+  static void concealOverlay() {
+    final hwnd = _findFlutterWindow();
+    if (hwnd == 0) return;
+    win32.SetLayeredWindowAttributes(hwnd, 0, 0, win32.LWA_ALPHA);
+  }
+
+  static void revealOverlay() {
+    final hwnd = _findFlutterWindow();
+    if (hwnd == 0) return;
+    win32.SetLayeredWindowAttributes(hwnd, 0, 255, win32.LWA_ALPHA);
+  }
+
+  /// 抓屏完成后：先变全透明，再铺满主屏当遮罩，画好一帧才显示。
   static Future<void> enterOverlay() async {
     if (!supported) return;
     final hwnd = _findFlutterWindow();
     if (hwnd == 0) return;
-    // 最小化状态下 SetWindowPos 改不了大小，遮罩只剩原窗口那么大
-    // （画面被缩在一个小框里、框选坐标全错）。先还原再铺满全屏。
+    win32.SetWindowLongPtr(hwnd, win32.GWL_EXSTYLE,
+        _overlayPrevExStyle | win32.WS_EX_LAYERED);
+    win32.SetLayeredWindowAttributes(hwnd, 0, 0, win32.LWA_ALPHA);
     if (win32.IsIconic(hwnd) != 0) win32.ShowWindow(hwnd, win32.SW_RESTORE);
-    _overlayPrevStyle = win32.GetWindowLongPtr(hwnd, win32.GWL_STYLE)
-        & ~win32.WS_MINIMIZE;
-    win32.SetWindowLongPtr(
-        hwnd, win32.GWL_STYLE, win32.WS_POPUP | win32.WS_VISIBLE);
+    win32.SetWindowLongPtr(hwnd, win32.GWL_STYLE,
+        win32.WS_POPUP | win32.WS_VISIBLE);
     final width = win32.GetSystemMetrics(win32.SM_CXSCREEN);
     final height = win32.GetSystemMetrics(win32.SM_CYSCREEN);
     win32.SetWindowPos(hwnd, win32.HWND_TOPMOST, 0, 0, width, height,
         win32.SWP_SHOWWINDOW | win32.SWP_FRAMECHANGED);
     win32.SetForegroundWindow(hwnd);
+    // 等 Flutter 按全屏尺寸真正画完两帧再显示：不会先看到拉伸的旧画面。
+    SchedulerBinding.instance.scheduleFrame();
+    await SchedulerBinding.instance.endOfFrame;
+    SchedulerBinding.instance.scheduleFrame();
+    await SchedulerBinding.instance.endOfFrame;
+    revealOverlay();
   }
 
-  /// 结束截图：恢复窗口样式与原来的形态；原来藏在托盘里就继续藏着。
+  /// 结束截图：在透明状态下把样式、大小、位置、最小化/最大化/隐藏
+  /// 一样一样摆回截图前的样子，最后才恢复不透明——用户看不到中间过程。
+  /// （以前用 SetWindowPlacement 一步还原，最小化的窗口会变成一个
+  ///  铺满全屏的黑窗口弹出来。）
   static Future<void> exitOverlay() async {
     if (!supported) return;
     final hwnd = _findFlutterWindow();
-    if (hwnd != 0 && _overlayPrevStyle != 0) {
-      win32.SetWindowLongPtr(hwnd, win32.GWL_STYLE, _overlayPrevStyle);
-      win32.SetWindowPos(hwnd, win32.HWND_NOTOPMOST, 0, 0, 0, 0,
-          win32.SWP_NOMOVE | win32.SWP_NOSIZE | win32.SWP_FRAMECHANGED);
+    final placement = _placement;
+    if (hwnd == 0 || placement == null || _overlayPrevStyle == 0) return;
+    win32.SetLayeredWindowAttributes(hwnd, 0, 0, win32.LWA_ALPHA);
+    final normal = placement.ref.rcNormalPosition;
+    final left = normal.left, top = normal.top;
+    final width = normal.right - normal.left;
+    final height = normal.bottom - normal.top;
+    final cmd = placement.ref.showCmd;
+    final wasMinimized = cmd == win32.SW_SHOWMINIMIZED ||
+        cmd == win32.SW_MINIMIZE ||
+        cmd == win32.SW_SHOWMINNOACTIVE;
+    final wasMaximized = cmd == win32.SW_SHOWMAXIMIZED;
+    // 1. 样式（可见性单独处理）
+    win32.SetWindowLongPtr(hwnd, win32.GWL_STYLE,
+        (_overlayPrevStyle & ~(win32.WS_VISIBLE | win32.WS_MINIMIZE | win32.WS_MAXIMIZE)) |
+            win32.WS_VISIBLE);
+    // 2. 原来的大小和位置；主窗口不置顶，只有小窗 / 悬浮条置顶。
+    win32.SetWindowPos(
+        hwnd,
+        _overlayTopmost ? win32.HWND_TOPMOST : win32.HWND_NOTOPMOST,
+        left,
+        top,
+        width,
+        height,
+        win32.SWP_NOACTIVATE | win32.SWP_FRAMECHANGED);
+    // 3. 原来的显示状态
+    if (!_overlayWasVisible) {
+      win32.ShowWindow(hwnd, win32.SW_HIDE);
+    } else if (wasMinimized) {
+      win32.ShowWindow(hwnd, win32.SW_SHOWMINNOACTIVE);
+    } else if (wasMaximized) {
+      win32.ShowWindow(hwnd, win32.SW_MAXIMIZE);
+    }
+    // 4. 不透明 + 原来的扩展样式
+    win32.SetLayeredWindowAttributes(hwnd, 0, 255, win32.LWA_ALPHA);
+    win32.SetWindowLongPtr(hwnd, win32.GWL_EXSTYLE, _overlayPrevExStyle);
+    if (!_overlayWasVisible) {
+      await windowManager.hide();
+    } else if (_overlayWasForeground && !wasMinimized) {
+      win32.SetForegroundWindow(hwnd);
     }
     _overlayPrevStyle = 0;
-    final mode = _currentMode ?? DisplayMode.full;
-    _currentMode = null; // 强制按原形态重建尺寸与标题栏
-    await applyMode(mode, restorePosition: mode == DisplayMode.full);
-    if (_overlayWasMinimized) {
-      final current = _findFlutterWindow();
-      if (current != 0) win32.ShowWindow(current, win32.SW_MINIMIZE);
-    } else if (!_overlayWasVisible) {
-      await windowManager.hide();
-    }
-    _overlayWasMinimized = false;
   }
 
   /// 隐藏到托盘（窗口仍在，服务继续运行）。

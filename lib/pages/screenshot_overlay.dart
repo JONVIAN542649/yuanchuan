@@ -80,6 +80,7 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
     }
     _focus.dispose();
     _view.dispose();
+    _cursorNotifier.dispose();
     super.dispose();
   }
 
@@ -149,9 +150,15 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
     final p = e.localPosition;
     if (_selection == null) _snap = _windowAt(p);
     final next = _cursorFor(p);
-    if (next != _cursor) setState(() => _cursor = next);
+    if (next != _cursor) {
+      _cursor = next;
+      _cursorNotifier.value = next;
+    }
     _publish(p);
   }
+
+  final _cursorNotifier =
+      ValueNotifier<MouseCursor>(SystemMouseCursors.precise);
 
   void _onDown(PointerDownEvent e) {
     if (e.buttons != kPrimaryButton || _busy) return;
@@ -180,7 +187,8 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
   void _onMove(PointerMoveEvent e) {
     if (_drag == _Drag.none) return;
     final p = e.localPosition;
-    if ((p - _dragOrigin).distance > 3) _moved = true;
+    // 以前要先拖 3 像素才开始画框，手感像“粘”住了；现在 1 像素就跟手。
+    if ((p - _dragOrigin).distance >= 1) _moved = true;
     if (!_moved) return;
     final bounds = _fullScreen();
     switch (_drag) {
@@ -292,9 +300,13 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
       },
       child: Material(
         color: Colors.black,
-        child: MouseRegion(
-          cursor: _cursor,
-          onHover: _onHover,
+        child: ValueListenableBuilder<MouseCursor>(
+          valueListenable: _cursorNotifier,
+          builder: (context, cursor, child) => MouseRegion(
+            cursor: cursor,
+            onHover: _onHover,
+            child: child,
+          ),
           child: Listener(
             behavior: HitTestBehavior.opaque,
             onPointerDown: _onDown,

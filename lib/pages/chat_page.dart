@@ -12,6 +12,7 @@ import '../services/app_state.dart';
 import '../services/speed_monitor.dart';
 import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
+import 'image_viewer.dart';
 import 'media_util.dart';
 
 /// 聊天页：所有文字 / 图片 / 文件传输的统一入口。
@@ -489,6 +490,11 @@ class _ChatPageState extends State<ChatPage> {
           if (_canCopy(message))
             _metaButton(Icons.copy_rounded, '复制',
                 () => unawaited(_copyMessage(message))),
+          if (Platform.isAndroid &&
+              message.kind != ChatKind.text &&
+              localPathOf(message) != null)
+            _metaButton(Icons.download_rounded, '保存到手机',
+                () => unawaited(_download(message))),
           _metaButton(
               note.isEmpty ? Icons.bookmark_border_rounded : Icons.bookmark_rounded,
               note.isEmpty ? '备注' : '修改备注',
@@ -593,8 +599,31 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _open(ChatMessage message) async {
+    // 图片在应用里直接看，不再跳到相册 / 选择应用。
+    if (message.kind == ChatKind.image) {
+      await showImageViewer(context, widget.appState, message);
+      return;
+    }
     final ok = await openMessageFile(context, message);
     if (ok) widget.appState.chatStore.markFileOpened(message.id);
+  }
+
+  Future<void> _download(ChatMessage message) async {
+    try {
+      final saved = await saveMessageToPhone(widget.appState, message);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(saved == null
+              ? '这个文件本来就在手机里'
+              : message.kind == ChatKind.image
+                  ? '已保存到相册'
+                  : '已保存到 下载/YuanChuan')));
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('保存失败：$error')));
+      }
+    }
   }
 
   Widget _buildContent(ChatMessage message, bool sending, Color textColor) {
@@ -614,7 +643,9 @@ class _ChatPageState extends State<ChatPage> {
             onError: () => _fileRow(message, textColor));
         final content = image ?? _fileRow(message, textColor);
         return GestureDetector(
-          onTap: message.finalized && canOpenMessage(message)
+          onTap: (message.finalized ||
+                      message.direction == ChatDirection.send) &&
+                  canOpenMessage(message)
               ? () => unawaited(_open(message))
               : null,
           child: content,

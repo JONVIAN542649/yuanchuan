@@ -18,6 +18,17 @@ import 'scanner_page.dart';
 Future<void> showPairingDialog(BuildContext context, AppState appState) =>
     DevicesPage(appState: appState)._showPairingQr(context);
 
+/// 手机新主页复用：打开和某台设备的聊天。
+void openChat(BuildContext context, AppState appState, String deviceId) {
+  Navigator.of(context).push(MaterialPageRoute<void>(
+    builder: (_) => _ChatScreen(appState: appState, deviceId: deviceId),
+  ));
+}
+
+/// 设置页复用：扫码配对（手机）。
+Future<void> openScanner(BuildContext context, AppState appState) =>
+    DevicesPage(appState: appState)._scan(context);
+
 /// 电脑端新界面复用：防火墙提示横幅。
 Widget firewallBanner(AppState appState) =>
     _FirewallBanner(appState: appState);

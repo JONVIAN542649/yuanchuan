@@ -10,7 +10,7 @@ import 'package:window_manager/legacy.dart' show DragToResizeArea;
 
 import 'pages/floating_bar.dart';
 import 'pages/desktop_shell.dart';
-import 'pages/home_page.dart';
+import 'pages/mobile_home.dart';
 import 'pages/quick_panel.dart';
 import 'pages/screenshot_overlay.dart';
 import 'services/app_state.dart';
@@ -70,7 +70,9 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<String?>(
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: appState.themeModeNotifier,
+      builder: (context, themeMode, _) => ValueListenableBuilder<String?>(
       valueListenable: appState.fontFamilyNotifier,
       builder: (context, fontFamily, _) => ValueListenableBuilder<double>(
       valueListenable: appState.fontScaleNotifier,
@@ -90,7 +92,7 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
         navigatorKey: navigatorKey,
         theme: buildAppTheme(Brightness.light, fontFamily),
         darkTheme: buildAppTheme(Brightness.dark, fontFamily),
-        themeMode: ThemeMode.system,
+        themeMode: themeMode,
         home: AnimatedBuilder(
           animation: appState,
           builder: (context, _) {
@@ -140,14 +142,21 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
               // 电脑端用全新的三栏界面；手机端保持原样。
               DisplayMode.full => appState.isDesktop
                   ? DesktopShell(appState: appState)
-                  : HomePage(appState: appState),
+                  : MobileHome(appState: appState),
             };
             if (!appState.isDesktop) return content;
             // 无边框窗口的原生命中测试在部分 Windows 环境下不包含缩放边框，
             // 用 Flutter 层透明手柄显式调用系统缩放，边缘一拖就能改变大小。
-            return DragToResizeArea(resizeEdgeSize: 8, child: content);
+            // 系统标题栏的主窗口自己就能拉边缩放；Flutter 层再盖 8px 手柄会
+            // 抢走右侧滚动条（一碰滚动条就变成缩放箭头），所以主窗口只留 4px，
+            // 无边框的小窗 / 悬浮条仍保留 8px。
+            return DragToResizeArea(
+                resizeEdgeSize:
+                    appState.displayMode == DisplayMode.full ? 4 : 8,
+                child: content);
           },
         ),
+      ),
       ),
       ),
     );

@@ -10,8 +10,9 @@ class FontChoice {
 
 List<FontChoice> get fontChoices => Platform.isWindows
     ? const [
-        FontChoice(null, '微软雅黑（默认）'),
-        FontChoice('HarmonyOS Sans SC', 'HarmonyOS Sans（需已安装）'),
+        FontChoice(null, '衬线（默认）'),
+        FontChoice('YuanHarmony', 'HarmonyOS Sans'),
+        FontChoice('Microsoft YaHei UI', '微软雅黑'),
         FontChoice('MiSans', 'MiSans（需已安装）'),
         FontChoice('DengXian', '等线'),
         FontChoice('SimHei', '黑体'),
@@ -22,6 +23,8 @@ List<FontChoice> get fontChoices => Platform.isWindows
       ]
     : const [
         FontChoice(null, '系统默认'),
+        FontChoice('YuanHarmony', 'HarmonyOS Sans'),
+        FontChoice('YuanSerif', '衬线（思源宋体）'),
         FontChoice('serif', '衬线'),
         FontChoice('sans-serif-condensed', '窄体'),
         FontChoice('monospace', '等宽'),

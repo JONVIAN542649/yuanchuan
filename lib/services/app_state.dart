@@ -152,6 +152,25 @@ class AppState extends ChangeNotifier {
   /// 界面字体；null 为默认。
   final ValueNotifier<String?> fontFamilyNotifier = ValueNotifier(null);
 
+  /// 深浅色：跟随系统 / 浅色 / 深色。
+  final ValueNotifier<ThemeMode> themeModeNotifier =
+      ValueNotifier(ThemeMode.system);
+  static const _themeModeKey = 'local_file_drop.display.theme_mode';
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    themeModeNotifier.value = mode;
+    if (isDesktop) {
+      WindowPresenter.themeOverride = switch (mode) {
+        ThemeMode.dark => ui.Brightness.dark,
+        ThemeMode.light => ui.Brightness.light,
+        ThemeMode.system => null,
+      };
+      WindowPresenter.refreshCaption();
+    }
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_themeModeKey, mode.name);
+  }
+
   /// 本机头像（PNG base64），配对/连接时发给对方。
   String? selfAvatar;
   String? _selfAvatarDecodedFrom;
@@ -423,7 +442,7 @@ class AppState extends ChangeNotifier {
     _shotTarget = target;
     try {
       await WindowPresenter.hideForCapture();
-      await Future<void>.delayed(const Duration(milliseconds: 180));
+      // 窗口不再先隐藏，所以不用等它消失：按下快捷键立刻抓屏。
       screenshotWindows = ScreenshotService.visibleWindowRects();
       final image = await ScreenshotService.captureScreen();
       if (image == null) {
@@ -447,6 +466,8 @@ class AppState extends ChangeNotifier {
   /// 框选结束。[region] 为 null 表示取消；[send] 为 false 时只复制。
   Future<void> finishScreenshot(ui.Rect? region, {bool send = true}) async {
     final image = screenshotImage;
+    // 先让遮罩瞬间透明，再切回原来的界面——不然原界面会以全屏大小闪一下。
+    WindowPresenter.concealOverlay();
     screenshotImage = null;
     screenshotWindows = const [];
     notifyListeners();
@@ -731,6 +752,15 @@ class AppState extends ChangeNotifier {
   Future<void> _loadFontScale() async {
     final preferences = await SharedPreferences.getInstance();
     fontFamilyNotifier.value = preferences.getString(_fontFamilyKey);
+    final savedMode = preferences.getString(_themeModeKey);
+    themeModeNotifier.value = ThemeMode.values.firstWhere(
+        (mode) => mode.name == savedMode,
+        orElse: () => ThemeMode.system);
+    WindowPresenter.themeOverride = switch (themeModeNotifier.value) {
+      ThemeMode.dark => ui.Brightness.dark,
+      ThemeMode.light => ui.Brightness.light,
+      ThemeMode.system => null,
+    };
     selfAvatar = preferences.getString(_avatarKey);
     SecureChannel.localAvatar = selfAvatar;
     final saved = preferences.getDouble(_fontScaleKey) ?? 1.0;
@@ -1145,7 +1175,9 @@ class AppState extends ChangeNotifier {
       _relay!.releaseHeldRooms();
       final qrToken = _pairingTokens.first;
       final deviceCode = _pairingTokens.last;
-      final relayUp = await RelayService.reachable();
+      // 以前先花最多 5 秒测试中继通不通，配对窗口要等它测完才弹出来。
+      // 现在直接占房间（它本来就是后台进行、失败无害），二维码立刻显示。
+      const relayUp = true;
       if (relayUp) {
         try {
           // 二维码令牌与设备码各占一个房间，两种配对方式都支持跨网。

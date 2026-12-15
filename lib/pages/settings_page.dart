@@ -18,6 +18,7 @@ import '../theme/fonts.dart';
 import '../services/app_state.dart';
 import '../services/autostart_service.dart';
 import '../services/update_service.dart';
+import 'devices_page.dart' show openScanner, showPairingDialog;
 import 'update_page.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -315,6 +316,31 @@ class _SettingsPageState extends State<SettingsPage>
           ],
         ),
       ),
+      // ── 配对新设备 ──
+      _Section(
+        title: '配对新设备',
+        child: Row(
+          children: [
+            if (android) ...[
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () => unawaited(openScanner(context, state)),
+                  icon: const Icon(Icons.qr_code_scanner, size: 18),
+                  label: const Text('扫码配对'),
+                ),
+              ),
+              const SizedBox(width: 10),
+            ],
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => unawaited(showPairingDialog(context, state)),
+                icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                label: const Text('显示本机配对码'),
+              ),
+            ),
+          ],
+        ),
+      ),
       // ── 外观 ──
       _Section(
         title: '外观',
@@ -323,6 +349,27 @@ class _SettingsPageState extends State<SettingsPage>
           builder: (context, scale, _) => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              ValueListenableBuilder<ThemeMode>(
+                valueListenable: state.themeModeNotifier,
+                builder: (context, mode, _) => _Row(
+                  icon: Icons.contrast_rounded,
+                  title: '主题',
+                  trailing: SegmentedButton<ThemeMode>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact),
+                    segments: const [
+                      ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
+                      ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
+                      ButtonSegment(
+                          value: ThemeMode.system, label: Text('跟随系统')),
+                    ],
+                    selected: {mode},
+                    onSelectionChanged: (value) =>
+                        unawaited(state.setThemeMode(value.first)),
+                  ),
+                ),
+              ),
               _Row(
                 icon: Icons.format_size,
                 title: '字体大小',
@@ -708,27 +755,39 @@ class _Row extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          SizedBox(
+            // 每行同样高、右侧控件统一贴右：开关、下拉、按钮上下对齐。
+            height: 48,
+            child: Row(
             children: [
               Icon(icon, size: 20, color: context.subtle),
               const SizedBox(width: 12),
-              Flexible(
-                child: Text(title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w600,
-                        color: context.ink)),
+              // 标题 + ? 占满左边剩余空间，右侧控件就会贴着卡片右边。
+              // （以前 Flexible 和 Spacer 平分剩余宽度，控件被推到中间偏右。）
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: context.ink)),
+                    ),
+                    if (help != null) HelpTip(help!),
+                  ],
+                ),
               ),
-              if (help != null) HelpTip(help!),
-              const Spacer(),
-              if (trailing != null) trailing!,
+              if (trailing != null)
+                Align(alignment: Alignment.centerRight, child: trailing!),
             ],
+          ),
           ),
           if (below != null)
             Padding(
@@ -761,7 +820,12 @@ class _SwitchRow extends StatelessWidget {
         icon: icon,
         title: title,
         help: help,
-        trailing: Switch(value: value, onChanged: onChanged),
+        // 去掉 Switch 自带的外边距，和下拉框、按钮右边缘对齐。
+        trailing: Switch(
+          value: value,
+          onChanged: onChanged,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
       );
 }
 
