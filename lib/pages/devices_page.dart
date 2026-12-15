@@ -13,6 +13,15 @@ import '../theme/app_theme.dart';
 import 'chat_page.dart';
 import 'scanner_page.dart';
 
+
+/// 电脑端新界面复用：配对弹窗。
+Future<void> showPairingDialog(BuildContext context, AppState appState) =>
+    DevicesPage(appState: appState)._showPairingQr(context);
+
+/// 电脑端新界面复用：防火墙提示横幅。
+Widget firewallBanner(AppState appState) =>
+    _FirewallBanner(appState: appState);
+
 class DevicesPage extends StatelessWidget {
   const DevicesPage({required this.appState, super.key});
 

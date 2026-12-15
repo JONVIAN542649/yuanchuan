@@ -56,8 +56,8 @@ class WindowPresenter with WindowListener {
   static const _barMaxSize = Size(560, 180);
   static const _panelSize = Size(380, 520);
   static const _panelMinSize = Size(300, 360);
-  static const _fullSize = Size(480, 720);
-  static const _fullMinSize = Size(380, 560);
+  static const _fullSize = Size(1080, 720);
+  static const _fullMinSize = Size(420, 520);
   static const _barXKey = 'local_file_drop.window.bar.x';
   static const _barYKey = 'local_file_drop.window.bar.y';
   static const _barWKey = 'local_file_drop.window.bar.w';

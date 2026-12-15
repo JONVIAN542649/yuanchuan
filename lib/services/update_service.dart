@@ -10,7 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 当前版本。发版时与交付包版本号保持一致。
-const appVersion = '0.5.1';
+const appVersion = '0.6.0';
 
 /// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
 bool updateFailedOnLaunch = false;
@@ -308,9 +308,9 @@ class UpdateService {
     await Process.start(
       'powershell.exe',
       [
+        // 不再用 -WindowStyle Hidden：隐藏窗口 + 绕过策略的 PowerShell
+        // 最容易被杀毒软件静默拦截（0.4.9 就是这样，连日志都没生成）。
         '-NoProfile',
-        '-WindowStyle',
-        'Hidden',
         '-ExecutionPolicy',
         'Bypass',
         '-File',

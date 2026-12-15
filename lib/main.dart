@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:window_manager/legacy.dart' show DragToResizeArea;
 
 import 'pages/floating_bar.dart';
+import 'pages/desktop_shell.dart';
 import 'pages/home_page.dart';
 import 'pages/quick_panel.dart';
 import 'pages/screenshot_overlay.dart';
@@ -136,7 +137,10 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
                 Scaffold(body: FloatingBar(appState: appState)),
               DisplayMode.panel =>
                 Scaffold(body: QuickPanel(appState: appState)),
-              DisplayMode.full => HomePage(appState: appState),
+              // 电脑端用全新的三栏界面；手机端保持原样。
+              DisplayMode.full => appState.isDesktop
+                  ? DesktopShell(appState: appState)
+                  : HomePage(appState: appState),
             };
             if (!appState.isDesktop) return content;
             // 无边框窗口的原生命中测试在部分 Windows 环境下不包含缩放边框，

@@ -391,25 +391,17 @@ class _SettingsPageState extends State<SettingsPage>
                         ],
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      '只调整原传界面，不受系统字体大小影响；设置会保存在本机。',
-                      style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.5,
-                          color: Color(0xFF71767B)),
-                    ),
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             _Section(
               title: '本机',
               child: Row(
                 children: [
                   Tooltip(
-                    message: '点击更换头像，右键清除',
+                    message: '更换头像（右键清除）',
                     child: GestureDetector(
                       onTap: _pickAvatar,
                       onSecondaryTap: () =>
@@ -435,8 +427,8 @@ class _SettingsPageState extends State<SettingsPage>
                       decoration: InputDecoration(
                           labelText: '昵称',
                           hintText: state.defaultDeviceName,
-                          helperText:
-                              '对方看到的名字；留空则显示机型「${state.defaultDeviceName}」'),
+                          suffixIcon: const HelpTip(
+                              '对方看到的名字。留空时显示机型')),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -453,7 +445,7 @@ class _SettingsPageState extends State<SettingsPage>
                 ],
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             _Section(
               title: '接收文件',
               child: Column(
@@ -471,13 +463,8 @@ class _SettingsPageState extends State<SettingsPage>
                           color: null),
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    '信任设备发来的文件会自动保存到这里；同名文件自动加序号，不覆盖原文件。',
-                    style: TextStyle(color: Color(0xFF71767B), fontSize: 12.5),
-                  ),
                   if (state.gateway.isAndroid) ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 12),
                     FutureBuilder<bool>(
                       future: state.gateway.hasStorageAccess(),
                       builder: (context, snapshot) {
@@ -514,7 +501,7 @@ class _SettingsPageState extends State<SettingsPage>
                 ],
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             _Section(
               title: '剪贴板与截图',
               child: Column(
@@ -526,19 +513,20 @@ class _SettingsPageState extends State<SettingsPage>
                       await state.setAutoCopyReceived(value);
                       if (mounted) setState(() {});
                     },
-                    title: const Text('收到内容自动复制到剪贴板'),
-                    subtitle: Text(state.gateway.isAndroid
-                        ? '收到文字直接复制，可立即粘贴；图片、文件自动保存，图片同时加入相册'
-                        : '收到文字、图片、文件立即复制，可直接 Ctrl+V 粘贴（一批文件合并为一次粘贴）'),
+                    title: const Text('收到内容自动复制'),
                   ),
                   if (!state.gateway.isAndroid) ...[
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.keyboard_outlined),
                       title: const Text('截图快捷键'),
-                      subtitle: Text(state.screenshotHotkeyUnavailable
-                          ? '${state.screenshotHotkeyLabel} 被其他软件占用，请点右边换一个'
-                          : '当前：${state.screenshotHotkeyLabel}'),
+                      subtitle: Text(
+                          state.screenshotHotkeyUnavailable
+                              ? '${state.screenshotHotkeyLabel} 被占用'
+                              : state.screenshotHotkeyLabel,
+                          style: state.screenshotHotkeyUnavailable
+                              ? const TextStyle(color: Colors.orange)
+                              : null),
                       trailing: OutlinedButton(
                         onPressed: _recordHotkey,
                         child: const Text('修改'),
@@ -547,8 +535,10 @@ class _SettingsPageState extends State<SettingsPage>
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.mouse_outlined),
-                      title: const Text('鼠标侧键截图'),
-                      subtitle: const Text('选中的侧键按下即截图，原来的前进/后退功能会被屏蔽'),
+                      title: const Row(children: [
+                        Text('鼠标侧键截图'),
+                        HelpTip('选中的侧键会变成截图键，它原来的前进/后退功能会失效'),
+                      ]),
                       trailing: DropdownButton<int>(
                         value: state.mouseHotkey,
                         underline: const SizedBox.shrink(),
@@ -569,7 +559,7 @@ class _SettingsPageState extends State<SettingsPage>
               ),
             ),
             if (state.gateway.isAndroid) ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               _Section(
                 title: '手机后台',
                 child: Column(
@@ -612,7 +602,7 @@ class _SettingsPageState extends State<SettingsPage>
                 ),
               ),
             ],
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             _Section(
               title: '接收确认',
               child: Column(
@@ -621,14 +611,16 @@ class _SettingsPageState extends State<SettingsPage>
                     contentPadding: EdgeInsets.zero,
                     value: state.askBeforeReceive,
                     onChanged: (value) => state.setAskBeforeReceive(value),
-                    title: const Text('接收前询问'),
-                    subtitle: const Text('开启后每个新会话弹窗确认，60 秒不回应自动拒绝；关闭时自动接收'),
+                    title: const Row(children: [
+                      Text('接收前询问'),
+                      HelpTip('每次有新文件发来都弹窗确认，60 秒不处理自动拒绝。关闭则自动接收'),
+                    ]),
                   ),
                 ],
               ),
             ),
             if (state.gateway.isAndroid) ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               _Section(
                 title: '自动同步到电脑（聊天消息送达）',
                 child: Column(
@@ -641,7 +633,7 @@ class _SettingsPageState extends State<SettingsPage>
                         if (context.mounted) setState(() {});
                       },
                       title: const Text('剪贴板文字'),
-                      subtitle: const Text('应用在前台时复制的文字自动发到电脑聊天框'),
+
                     ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
@@ -651,7 +643,7 @@ class _SettingsPageState extends State<SettingsPage>
                         if (context.mounted) setState(() {});
                       },
                       title: const Text('下载的图片'),
-                      subtitle: const Text('系统下载目录里的新图片自动发到电脑'),
+
                     ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
@@ -711,7 +703,7 @@ class _SettingsPageState extends State<SettingsPage>
                 ),
               ),
             ],
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             _Section(
               title: '信任设备管理',
               child: state.deviceStore.devices.isEmpty
@@ -723,8 +715,7 @@ class _SettingsPageState extends State<SettingsPage>
                                 leading:
                                     const Icon(Icons.verified_user_outlined),
                                 title: Text(device.name),
-                                subtitle: Text(
-                                    '设备密钥已绑定 · ${device.id.substring(0, 8)}'),
+
                                 trailing: IconButton(
                                   icon: const Icon(Icons.delete_outline),
                                   tooltip: '删除配对',
@@ -737,7 +728,7 @@ class _SettingsPageState extends State<SettingsPage>
                           .toList(),
                     ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             if (!state.gateway.isAndroid) ...[
               _Section(
                 title: '悬浮窗',
@@ -771,19 +762,13 @@ class _SettingsPageState extends State<SettingsPage>
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      '悬浮条常驻桌面右下角，可拖动；点它展开小窗。小窗可拖拽边缘调整大小，尺寸会自动记住。把文件拖到条上或小窗里即可发送。',
-                      style:
-                          TextStyle(color: Color(0xFF71767B), fontSize: 12.5),
-                    ),
+                    const SizedBox(height: 4),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       value: _autostartEnabled ?? false,
                       onChanged:
                           _autostartEnabled == null ? null : _toggleAutostart,
                       title: const Text('开机自启动'),
-                      subtitle: const Text('登录 Windows 后自动运行，随时接收文件'),
                     ),
                     if (_autostartEnabled == true) ...[
                       const SizedBox(height: 4),
@@ -794,11 +779,13 @@ class _SettingsPageState extends State<SettingsPage>
                               size: 18, color: Color(0xFF71767B)),
                           const SizedBox(width: 12),
                           const Expanded(
-                            child: Text(
-                              '启动形态',
-                              style: TextStyle(
-                                  fontSize: 13.5, fontWeight: FontWeight.w600),
-                            ),
+                            child: Row(children: [
+                              Text('启动形态',
+                                  style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600)),
+                              HelpTip('静默驻托盘：不弹窗口，点托盘图标唤出。悬浮条：常驻桌面右下角'),
+                            ]),
                           ),
                           PopupMenuButton<StartupMode>(
                             tooltip: '选择启动形态',
@@ -832,23 +819,13 @@ class _SettingsPageState extends State<SettingsPage>
                           ),
                         ],
                       ),
-                      const Padding(
-                        padding: EdgeInsets.fromLTRB(46, 8, 0, 0),
-                        child: Text(
-                          '静默驻托盘：无窗口，点托盘图标可随时唤出；悬浮条：常驻桌面右下角。',
-                          style: TextStyle(
-                              color: Color(0xFF71767B),
-                              fontSize: 12.5,
-                              height: 1.5),
-                        ),
-                      ),
                     ],
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
             ],
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             _Section(
               title: '应用更新',
               child: Column(
@@ -863,7 +840,7 @@ class _SettingsPageState extends State<SettingsPage>
                     decoration: const InputDecoration(
                       labelText: 'GitHub 仓库',
                       hintText: 'owner/repo',
-                      helperText: '填写发布更新包的公开仓库，如 zhangsan/yuanchuan',
+                      suffixIcon: HelpTip('发布更新包的 GitHub 仓库，一般不用改'),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -884,11 +861,11 @@ class _SettingsPageState extends State<SettingsPage>
                 ],
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             const _Section(
               title: '传输与隐私',
-              child: Text(
-                  '文件仅在已配对设备间加密直连，不经过第三方服务器。图片、视频和其他文件均不压缩、不转码，完成后进行 SHA-256 一致性校验。\n\nAndroid 使用前台服务维持后台传输。部分系统的省电策略仍可能结束应用，重新打开后可从未完成记录继续。'),
+              help: '文件只在已配对设备间加密直连，不经过第三方服务器；原样传输不压缩，完成后做 SHA-256 校验。',
+              child: SizedBox.shrink(),
             ),
           ],
         ),
@@ -898,42 +875,62 @@ class _SettingsPageState extends State<SettingsPage>
 }
 
 class _Section extends StatelessWidget {
-  const _Section({required this.title, required this.child});
+  const _Section({required this.title, required this.child, this.help});
 
   final String title;
   final Widget child;
+  final String? help;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
+    final empty = child is SizedBox && (child as SizedBox).height == 0;
+    return Entrance(
+      child: Container(
+        padding: EdgeInsets.fromLTRB(20, 16, 20, empty ? 12 : 18),
+        decoration: BoxDecoration(
+          color: context.surface,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: context.line),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Container(
-                  width: 4,
-                  height: 16,
-                  decoration: BoxDecoration(
-                    gradient: AppColors.brandGradient,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(width: 10),
                 Text(title,
-                    style: const TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.2,
-                        color: null)),
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: context.subtle)),
+                if (help != null) HelpTip(help!),
               ],
             ),
-            const SizedBox(height: 16),
-            child,
+            if (!empty) ...[const SizedBox(height: 10), child],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// 圈里一个问号：容易疑惑的设置把解释收起来，悬停或点击才显示。
+class HelpTip extends StatelessWidget {
+  const HelpTip(this.message, {super.key});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: message,
+      triggerMode: TooltipTriggerMode.tap,
+      waitDuration: const Duration(milliseconds: 200),
+      showDuration: const Duration(seconds: 6),
+      preferBelow: true,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Icon(Icons.help_outline_rounded,
+            size: 16, color: context.subtle.withValues(alpha: 0.8)),
       ),
     );
   }
