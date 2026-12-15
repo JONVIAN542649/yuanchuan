@@ -26,6 +26,7 @@ import 'media_util.dart';
 import 'settings_page.dart';
 import 'update_page.dart';
 import 'window_mode_menu.dart';
+import '../theme/smooth_scroll.dart';
 
 // 电脑端主界面（0.6 重做）。
 //
@@ -1255,7 +1256,7 @@ class _DesktopChatState extends State<DesktopChat> {
     }
   }
   final _listFocus = FocusNode();
-  final _scroll = ScrollController();
+  final _scroll = SmoothScrollController();
   bool _dragging = false;
   bool _showJump = false;
   bool _focused = false;

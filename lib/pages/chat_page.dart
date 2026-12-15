@@ -14,6 +14,7 @@ import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
 import 'image_viewer.dart';
 import 'media_util.dart';
+import '../theme/smooth_scroll.dart';
 
 /// 聊天页：所有文字 / 图片 / 文件传输的统一入口。
 /// 接收默认自动入库（配合设置里的"接收前询问"可改为手动确认）。
@@ -43,7 +44,7 @@ class _ChatPageState extends State<ChatPage> {
     }
     return KeyEventResult.ignored;
   });
-  final _scrollController = ScrollController();
+  final _scrollController = SmoothScrollController();
   bool _sending = false;
 
   @override

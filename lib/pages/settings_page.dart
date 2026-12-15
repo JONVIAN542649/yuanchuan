@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import '../services/hotkey.dart';
 import '../theme/app_theme.dart';
 import '../theme/fonts.dart';
+import '../theme/smooth_scroll.dart';
 
 import '../services/app_state.dart';
 import '../services/autostart_service.dart';
@@ -40,6 +41,7 @@ class _SettingsPageState extends State<SettingsPage>
   bool _floatingEnabled = false;
   bool _bootAutostart = false;
   bool _hideRecents = false;
+  final _scroll = SmoothScrollController();
   bool _awaitingOverlayPermission = false;
 
   @override
@@ -213,6 +215,7 @@ class _SettingsPageState extends State<SettingsPage>
     WidgetsBinding.instance.removeObserver(this);
     nameController.dispose();
     repoController.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -741,6 +744,7 @@ class _SettingsPageState extends State<SettingsPage>
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 780),
         child: ListView.separated(
+          controller: _scroll,
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
           itemCount: sections.length,
           separatorBuilder: (_, __) => const SizedBox(height: 12),
