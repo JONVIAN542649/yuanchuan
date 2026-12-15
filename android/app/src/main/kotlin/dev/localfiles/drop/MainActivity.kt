@@ -50,6 +50,24 @@ class MainActivity : FlutterActivity() {
         }
 
     private val channelName = "local_file_drop/system"
+    private val keyHideRecents = "hide_from_recents"
+
+    /// 像 Clash Meta 一样从“最近任务”里隐藏：后台服务照常运行，
+    /// 只是多任务界面里看不到原传的卡片。
+    private fun applyHideFromRecents() {
+        val hide = TransferService.preferences(this).getBoolean(keyHideRecents, false)
+        try {
+            val manager = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+            for (task in manager.appTasks) task.setExcludeFromRecents(hide)
+        } catch (_: Throwable) {
+            // 个别系统不支持时忽略。
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyHideFromRecents()
+    }
     private val pickFilesRequest = 9201
     private val pickFolderRequest = 9202
     private val pickImagesRequest = 9205
@@ -111,6 +129,16 @@ class MainActivity : FlutterActivity() {
                 "isBootAutostartEnabled" -> result.success(
                     TransferService.preferences(this).getBoolean(TransferService.keyBootAutostart, false)
                 )
+                "isHideFromRecents" -> result.success(
+                    TransferService.preferences(this).getBoolean(keyHideRecents, false)
+                )
+                "setHideFromRecents" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    TransferService.preferences(this).edit()
+                        .putBoolean(keyHideRecents, enabled).apply()
+                    applyHideFromRecents()
+                    result.success(null)
+                }
                 "setBootAutostart" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
                     TransferService.preferences(this).edit()

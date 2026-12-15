@@ -130,10 +130,6 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
                 ),
               );
             }
-            // 截图框选期间整个窗口就是遮罩。
-            if (appState.screenshotImage != null) {
-              return ScreenshotOverlay(appState: appState);
-            }
             final content = switch (appState.displayMode) {
               DisplayMode.bar =>
                 Scaffold(body: FloatingBar(appState: appState)),
@@ -145,15 +141,32 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
                   : MobileHome(appState: appState),
             };
             if (!appState.isDesktop) return content;
+            // 截图时：遮罩盖在原界面上面，原界面不拆掉。以前是直接把整个界面
+            // 换成遮罩，截完再重新建一遍——所以每次截图后都像“重新加载”了一次
+            // （进场动画重播、列表滚动位置丢失）。
+            final shooting = appState.screenshotImage != null;
             // 无边框窗口的原生命中测试在部分 Windows 环境下不包含缩放边框，
             // 用 Flutter 层透明手柄显式调用系统缩放，边缘一拖就能改变大小。
             // 系统标题栏的主窗口自己就能拉边缩放；Flutter 层再盖 8px 手柄会
             // 抢走右侧滚动条（一碰滚动条就变成缩放箭头），所以主窗口只留 4px，
             // 无边框的小窗 / 悬浮条仍保留 8px。
-            return DragToResizeArea(
-                resizeEdgeSize:
-                    appState.displayMode == DisplayMode.full ? 4 : 8,
-                child: content);
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                // 框选期间隐藏但保留原界面的状态；TickerMode 暂停它的动画省资源。
+                Offstage(
+                  offstage: shooting,
+                  child: TickerMode(
+                    enabled: !shooting,
+                    child: DragToResizeArea(
+                        resizeEdgeSize:
+                            appState.displayMode == DisplayMode.full ? 4 : 8,
+                        child: content),
+                  ),
+                ),
+                if (shooting) ScreenshotOverlay(appState: appState),
+              ],
+            );
           },
         ),
       ),

@@ -234,43 +234,41 @@ class _QuickSend extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget button(IconData icon, String label, VoidCallback onTap) => Expanded(
-          child: Pressable(
-            scale: 0.94,
-            onTap: onTap,
-            child: Container(
-              height: 92,
-              margin: const EdgeInsets.symmetric(horizontal: 5),
-              decoration: BoxDecoration(
-                color: context.surface,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: context.line),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(icon, size: 26, color: context.ink),
-                  const SizedBox(height: 8),
-                  Text(label,
-                      style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: context.ink)),
-                ],
-              ),
+    // 两个圆角小方块按钮：图标 + 文字横排，不再占一大块。
+    Widget button(IconData icon, String label, VoidCallback onTap) => Pressable(
+          scale: 0.94,
+          onTap: onTap,
+          child: Container(
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            margin: const EdgeInsets.only(right: 10),
+            decoration: BoxDecoration(
+              color: context.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: context.line),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 18, color: context.ink),
+                const SizedBox(width: 7),
+                Text(label,
+                    style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: context.ink)),
+              ],
             ),
           ),
         );
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 19),
+      padding: const EdgeInsets.symmetric(horizontal: 24),
       child: Row(
         children: [
           button(Icons.photo_outlined, '照片',
               () => unawaited(_send(context, true))),
           button(Icons.insert_drive_file_outlined, '文件',
               () => unawaited(_send(context, false))),
-          button(Icons.chat_bubble_outline_rounded, '发消息',
-              () => openChat(context, appState, target.device.id)),
         ],
       ),
     );

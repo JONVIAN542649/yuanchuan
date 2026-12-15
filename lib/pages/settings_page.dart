@@ -39,6 +39,7 @@ class _SettingsPageState extends State<SettingsPage>
   bool _checkingUpdate = false;
   bool _floatingEnabled = false;
   bool _bootAutostart = false;
+  bool _hideRecents = false;
   bool _awaitingOverlayPermission = false;
 
   @override
@@ -58,6 +59,7 @@ class _SettingsPageState extends State<SettingsPage>
     final results = await Future.wait([
       widget.appState.gateway.isFloatingWindowEnabled(),
       widget.appState.gateway.isBootAutostartEnabled(),
+      widget.appState.gateway.isHideFromRecents(),
     ]);
     var floating = results[0];
     if (_awaitingOverlayPermission &&
@@ -70,6 +72,7 @@ class _SettingsPageState extends State<SettingsPage>
       setState(() {
         _floatingEnabled = floating;
         _bootAutostart = results[1];
+        _hideRecents = results[2];
       });
     }
   }
@@ -332,10 +335,12 @@ class _SettingsPageState extends State<SettingsPage>
               const SizedBox(width: 10),
             ],
             Expanded(
-              child: OutlinedButton.icon(
+              // 和“扫码配对”同一种按钮，颜色一致。
+              child: FilledButton.icon(
                 onPressed: () => unawaited(showPairingDialog(context, state)),
                 icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                label: const Text('显示本机配对码'),
+                label: const Text('本机配对码',
+                    maxLines: 1, overflow: TextOverflow.ellipsis),
               ),
             ),
           ],
@@ -623,6 +628,16 @@ class _SettingsPageState extends State<SettingsPage>
                 title: '开机后台启动',
                 value: _bootAutostart,
                 onChanged: _toggleBootAutostart,
+              ),
+              _SwitchRow(
+                icon: Icons.visibility_off_outlined,
+                title: '在最近任务中隐藏',
+                help: '开启后多任务界面里看不到原传，后台照常接收文件。从桌面图标、通知或悬浮球都能打开',
+                value: _hideRecents,
+                onChanged: (value) async {
+                  await widget.appState.gateway.setHideFromRecents(value);
+                  if (mounted) setState(() => _hideRecents = value);
+                },
               ),
             ],
           ),

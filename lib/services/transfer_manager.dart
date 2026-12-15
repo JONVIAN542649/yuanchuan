@@ -146,7 +146,20 @@ class TransferManager extends ChangeNotifier {
   Future<void> start({int port = transferPort}) async {
     if (_server != null) return;
     await _loadHistory();
-    _server = await ServerSocket.bind(InternetAddress.anyIPv4, port);
+    // 刚关掉又马上打开时，旧进程（或系统）可能还占着这个端口几秒，
+    // 以前直接报“应用启动失败”。现在：重试几次，实在不行先用随机端口启动
+    // （配对 / 发现服务会广播实际端口，照样能连）。
+    ServerSocket? server;
+    for (var attempt = 0; attempt < 6 && server == null; attempt++) {
+      try {
+        server = await ServerSocket.bind(InternetAddress.anyIPv4, port,
+            shared: Platform.isAndroid);
+      } on SocketException {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+    }
+    server ??= await ServerSocket.bind(InternetAddress.anyIPv4, 0);
+    _server = server;
     _server!.listen(
       (socket) => unawaited(_handleConnection(socket)),
       onError: (Object error) => debugPrint('接收服务错误：$error'),

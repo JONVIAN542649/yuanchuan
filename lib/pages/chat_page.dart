@@ -36,7 +36,8 @@ class _ChatPageState extends State<ChatPage> {
     if (e is KeyDownEvent &&
         (e.logicalKey == LogicalKeyboardKey.enter ||
             e.logicalKey == LogicalKeyboardKey.numpadEnter) &&
-        !HardwareKeyboard.instance.isShiftPressed) {
+        !HardwareKeyboard.instance.isShiftPressed &&
+        !Platform.isAndroid) {
       if (_inputController.text.trim().isNotEmpty) _sendText();
       return KeyEventResult.handled;
     }
@@ -50,8 +51,7 @@ class _ChatPageState extends State<ChatPage> {
     super.initState();
     widget.appState.chatStore.addListener(_onStoreChanged);
     _selectDefaultDevice();
-    // 打开聊天就停在最新消息。
-    _scrollToBottom();
+    // 列表是倒序的：一打开就停在最新消息，不用再一帧帧往下跳（以前会卡一下）。
   }
 
   @override
@@ -105,18 +105,13 @@ class _ChatPageState extends State<ChatPage> {
 
   /// ListView.builder 的总高度是边排版边估算的，跳一次往往停在半路；
   /// 连续几帧跳到底，直到真正到底为止。
-  void _scrollToBottom([int attempts = 6]) {
+  void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
-      final position = _scrollController.position;
-      position.jumpTo(position.maxScrollExtent);
-      if (attempts > 1) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || !_scrollController.hasClients) return;
-          final p = _scrollController.position;
-          if (p.pixels < p.maxScrollExtent - 1) _scrollToBottom(attempts - 1);
-        });
-      }
+      if (_scrollController.offset < 1) return;
+      unawaited(_scrollController.animateTo(0,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic));
     });
   }
 
@@ -225,19 +220,24 @@ class _ChatPageState extends State<ChatPage> {
                   ? _buildEmptyState(device)
                   : ListView.builder(
                       controller: _scrollController,
+                      reverse: true,
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                       itemCount: messages.length,
-                      itemBuilder: (context, index) => Entrance(
-                        // 只给刚到的消息播放进场动画，翻历史记录时不闪。
-                        animate: DateTime.now()
-                                .difference(messages[index].timestamp)
-                                .inSeconds <
-                            4,
-                        child: _buildBubble(
-                          messages[index],
-                          deviceName: device?.device.name ?? '设备',
-                        ),
-                      ),
+                      // 只建屏幕上看得见的几条，打开会话不再卡。
+                      itemBuilder: (context, i) {
+                        final index = messages.length - 1 - i;
+                        return Entrance(
+                          key: ValueKey(messages[index].id),
+                          animate: DateTime.now()
+                                  .difference(messages[index].timestamp)
+                                  .inSeconds <
+                              4,
+                          child: _buildBubble(
+                            messages[index],
+                            deviceName: device?.device.name ?? '设备',
+                          ),
+                        );
+                      },
                     ),
             ),
             const Divider(height: 1, color: Color(0x29808080)),
@@ -375,8 +375,14 @@ class _ChatPageState extends State<ChatPage> {
                   minLines: 1,
                   maxLines: 5,
                   focusNode: _enterNode,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _sendText(),
+                  // 手机：回车只换行，发送只靠右边的按钮。
+                  textInputAction: Platform.isAndroid
+                      ? TextInputAction.newline
+                      : TextInputAction.send,
+                  keyboardType: Platform.isAndroid
+                      ? TextInputType.multiline
+                      : TextInputType.text,
+                  onSubmitted: Platform.isAndroid ? null : (_) => _sendText(),
                   onChanged: (_) => setState(() {}),
                   style: TextStyle(fontSize: 14.5, color: context.ink),
                   decoration: InputDecoration(

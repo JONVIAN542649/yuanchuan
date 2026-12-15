@@ -274,6 +274,21 @@ class PlatformGateway {
     });
   }
 
+  Future<bool> isHideFromRecents() async {
+    if (!isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('isHideFromRecents') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setHideFromRecents(bool enabled) async {
+    if (!isAndroid) return;
+    await _channel
+        .invokeMethod<void>('setHideFromRecents', {'enabled': enabled});
+  }
+
   Future<bool> isBootAutostartEnabled() async {
     if (!isAndroid) return false;
     return await _channel.invokeMethod<bool>('isBootAutostartEnabled') ?? false;
