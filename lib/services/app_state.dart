@@ -511,7 +511,8 @@ class AppState extends ChangeNotifier {
   /// 托盘图标：有未处理的新文件时换成带红点的版本。
   void _syncTrayIcon() {
     if (!Platform.isWindows || !initialized) return;
-    final unread = pendingReceivedRecords.isNotEmpty;
+    // 托盘图标一律不带红点（用户要求）：有没有消息都用同一个图标。
+    const unread = false;
     if (unread == _trayUnread) return;
     _trayUnread = unread;
     final path = _trayIconPath(unread: unread);
@@ -863,7 +864,7 @@ class AppState extends ChangeNotifier {
   String? _trayIconPath({bool unread = false}) {
     if (!Platform.isWindows) return null;
     final exeDir = File(Platform.resolvedExecutable).parent.path;
-    final name = unread ? 'tray_icon_unread.ico' : 'tray_icon.ico';
+    const name = 'tray_icon.ico';
     final candidates = <String>[
       '$exeDir${Platform.pathSeparator}$name',
       '${Directory.current.path}${Platform.pathSeparator}assets${Platform.pathSeparator}$name',

@@ -65,7 +65,34 @@ jobs:
             echo "::warning::未配置 KEYSTORE_BASE64，本次 APK 使用临时签名，无法覆盖安装"
           fi
       - run: flutter pub get
-      # 下载依赖偶尔会被 Maven 仓库限流（429），失败就等一会儿自动重试，最多 3 次。
+      # Maven 中央仓库会限流 GitHub 的构建机器（429 Too Many Requests）。
+      # 用 Gradle 初始化脚本把所有指向中央仓库的地址换成 Google 的官方镜像，
+      # 对 Flutter 自带的 Gradle 插件构建也生效。
+      - name: Maven 改走镜像
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
+          def MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def useMirror = { RepositoryHandler repos ->
+            repos.withType(MavenArtifactRepository).configureEach { repo ->
+              def u = repo.url.toString()
+              if (u.contains('repo.maven.apache.org') || u.contains('repo1.maven.org')) {
+                repo.url = MIRROR
+              }
+            }
+          }
+          beforeSettings { settings ->
+            useMirror(settings.pluginManagement.repositories)
+            useMirror(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects { project ->
+            useMirror(project.buildscript.repositories)
+            useMirror(project.repositories)
+          }
+          EOF
+          echo "已切换到 Maven 镜像"
+      # 还失败就等一会儿自动重试，最多 3 次。
       - name: flutter build apk --release
         shell: bash
         run: |
