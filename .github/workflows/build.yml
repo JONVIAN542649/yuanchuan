@@ -12,6 +12,20 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      # 第一步就查版本号：这个版本已经发布过，直接变红停下，
+      # 不再白跑十几分钟、最后悄悄跳过发布。
+      - name: 检查版本号有没有改
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//' | tr -d '\r')
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            echo "::error::版本号还是 $VER，这个版本已经发布过了。请先改 pubspec.yaml 里的 version 再推送。"
+            exit 1
+          fi
+          echo "将发布 v$VER"
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
