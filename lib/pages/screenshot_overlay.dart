@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -15,7 +16,9 @@ import '../theme/app_theme.dart';
 /// - 进入后鼠标移到哪个窗口就自动框住哪个窗口（窗口边框在截图那一刻一次性
 ///   记录好，移动鼠标只做内存里的矩形命中，不做实时探测，不会拖慢电脑）。
 /// - 单击：确定当前吸附的窗口；按住拖动：自由框选。
-/// - 选好后：拖框内移动、拖 8 个手柄调整大小；双击框内或 Enter 发送。
+/// - 选好后：拖框内移动、拖 8 个手柄调整大小。
+/// - 完成：再按一次截图键（键盘快捷键或鼠标侧键，进来用的哪个都行）= 复制；
+///   Enter = 直接发给手机；双击框内 = 发送。
 /// - 右键：有选区时清除重选，没有选区时退出；Esc 直接退出。
 /// - 跟随鼠标的放大镜显示坐标与颜色。
 class ScreenshotOverlay extends StatefulWidget {
@@ -56,10 +59,25 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
           Rect.fromLTRB(r.left / dpr, r.top / dpr, r.right / dpr, r.bottom / dpr),
       ];
     });
+    widget.appState.onScreenshotKeyAgain = _onKeyAgain;
+  }
+
+  /// 再按一次截图键：有选区就复制并退出；还没框选就复制鼠标下吸附的窗口。
+  void _onKeyAgain() {
+    if (_busy) return;
+    _selection ??= _snap;
+    if (_selection == null) {
+      _cancel();
+      return;
+    }
+    unawaited(_finish(send: false));
   }
 
   @override
   void dispose() {
+    if (widget.appState.onScreenshotKeyAgain == _onKeyAgain) {
+      widget.appState.onScreenshotKeyAgain = null;
+    }
     _focus.dispose();
     _view.dispose();
     super.dispose();
@@ -266,12 +284,8 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
         }
         if (key == LogicalKeyboardKey.enter ||
             key == LogicalKeyboardKey.numpadEnter) {
+          _selection ??= _snap;
           _finish(send: true);
-          return KeyEventResult.handled;
-        }
-        if (key == LogicalKeyboardKey.keyC &&
-            HardwareKeyboard.instance.isControlPressed) {
-          _finish(send: false);
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
@@ -321,6 +335,9 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
                           ? math.max(8, sel.bottom - 48)
                           : sel.bottom + 8,
                       child: _Toolbar(
+                        hotkey: widget.appState.mouseHotkey != 0
+                            ? '截图键'
+                            : widget.appState.screenshotHotkeyLabel,
                         onCancel: _cancel,
                         onCopy: () => _finish(send: false),
                         onSend: () => _finish(send: true),
@@ -471,7 +488,7 @@ class _OverlayPainter extends CustomPainter {
     canvas.drawRect(info, Paint()..color = const Color(0xE6000000));
     final tp = TextPainter(
       text: TextSpan(
-        text: '(${px.toInt()}, ${py.toInt()})\n键入 Esc 退出 · 右键重选',
+        text: '(${px.toInt()}, ${py.toInt()})\n截图键 复制 · Enter 发送 · Esc 退出',
         style: const TextStyle(color: Colors.white, fontSize: 11, height: 1.45),
       ),
       textDirection: TextDirection.ltr,
@@ -486,11 +503,13 @@ class _OverlayPainter extends CustomPainter {
 
 class _Toolbar extends StatelessWidget {
   const _Toolbar({
+    required this.hotkey,
     required this.onCancel,
     required this.onCopy,
     required this.onSend,
   });
 
+  final String hotkey;
   final VoidCallback onCancel;
   final VoidCallback onCopy;
   final VoidCallback onSend;
@@ -512,10 +531,12 @@ class _Toolbar extends StatelessWidget {
               icon: Icons.close_rounded, label: '退出截图（Esc）', onTap: onCancel),
           _ToolButton(
               icon: Icons.content_copy_rounded,
-              label: '复制（Ctrl+C）',
+              label: '复制（再按一次 $hotkey）',
               onTap: onCopy),
           const SizedBox(width: 4),
-          Pressable(
+          Tooltip(
+            message: '发给手机（Enter）',
+            child: Pressable(
             scale: 0.95,
             onTap: onSend,
             child: Container(
@@ -532,6 +553,7 @@ class _Toolbar extends StatelessWidget {
                       fontWeight: FontWeight.w600,
                       fontSize: 13)),
             ),
+          ),
           ),
           const SizedBox(width: 2),
         ],

@@ -9,7 +9,25 @@ import '../services/app_state.dart';
 /// 三种窗口形态的快捷入口：主窗、小窗、悬浮条，以及隐藏到托盘。
 enum WindowMenuAction { full, panel, bar, hide }
 
-List<PopupMenuEntry<WindowMenuAction>> windowModeMenuItems() => const [
+/// [current] 为当前形态：菜单里不再列出它（已经在这个形态了，点了也没意义）。
+List<PopupMenuEntry<WindowMenuAction>> windowModeMenuItems(
+        [DisplayMode? current]) =>
+    [
+      for (final entry in _allWindowItems)
+        if (!(current != null &&
+            entry is PopupMenuItem<WindowMenuAction> &&
+            _modeOf(entry.value) == current))
+          entry,
+    ];
+
+DisplayMode? _modeOf(WindowMenuAction? action) => switch (action) {
+      WindowMenuAction.full => DisplayMode.full,
+      WindowMenuAction.panel => DisplayMode.panel,
+      WindowMenuAction.bar => DisplayMode.bar,
+      _ => null,
+    };
+
+const List<PopupMenuEntry<WindowMenuAction>> _allWindowItems = [
       PopupMenuItem(
         value: WindowMenuAction.full,
         child: ListTile(
@@ -81,7 +99,7 @@ Future<void> showWindowMenuAt(
       Rect.fromPoints(globalPosition, globalPosition),
       Offset.zero & overlay.size,
     ),
-    items: windowModeMenuItems(),
+    items: windowModeMenuItems(appState.displayMode),
   );
   if (action != null) await _runWindowAction(appState, action);
 }

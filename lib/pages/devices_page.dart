@@ -607,7 +607,8 @@ class _DeviceCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         onTap: () {
           Navigator.of(context).push(MaterialPageRoute<void>(
-            builder: (_) => _ChatScreen(appState: appState),
+            builder: (_) =>
+                _ChatScreen(appState: appState, deviceId: device.device.id),
           ));
         },
         child: Padding(
@@ -737,7 +738,8 @@ class _DeviceCard extends StatelessWidget {
                   TextButton.icon(
                     onPressed: () {
                       Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => _ChatScreen(appState: appState),
+                        builder: (_) => _ChatScreen(
+                            appState: appState, deviceId: device.device.id),
                       ));
                     },
                     icon: const Icon(Icons.chat_bubble_outline, size: 16),
@@ -910,15 +912,53 @@ class _FirewallBanner extends StatelessWidget {
 /// 从设备卡片单独打开聊天时需要自己的 Scaffold：
 /// 否则没有 Material 背景，整页发黑、文字带黄色双下划线。
 class _ChatScreen extends StatelessWidget {
-  const _ChatScreen({required this.appState});
+  const _ChatScreen({required this.appState, required this.deviceId});
 
   final AppState appState;
+  final String deviceId;
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('聊天')),
-      body: ChatPage(appState: appState),
+    return AnimatedBuilder(
+      animation: appState,
+      builder: (context, _) {
+        DiscoveredDevice? device;
+        for (final item in appState.devices) {
+          if (item.device.id == deviceId) device = item;
+        }
+        // 微信式：顶部只有对方名字，居中；不再有“聊天”标题和设备切换条。
+        return Scaffold(
+          appBar: AppBar(
+            toolbarHeight: 48,
+            centerTitle: true,
+            title: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(device?.device.name ?? '聊天',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 16.5, fontWeight: FontWeight.w700)),
+                ),
+                if (device != null) ...[
+                  const SizedBox(width: 7),
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: device.online
+                          ? AppColors.success
+                          : const Color(0xFF8B98A5),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          body: ChatPage(appState: appState, deviceId: deviceId),
+        );
+      },
     );
   }
 }

@@ -32,6 +32,119 @@ class ChatStore extends ChangeNotifier {
   /// 有新消息（或进度变化）的设备，用于导航角标。
   final Set<String> devicesWithUnread = {};
 
+  /// 某台设备里收到、还没打开过的文件数。
+  int unopenedCount(String deviceId) =>
+      (_byDevice[deviceId] ?? const <ChatMessage>[])
+          .where((message) => message.unopened)
+          .length;
+
+  /// 所有有备注的消息（收藏夹），新的在前。
+  List<ChatMessage> get notedMessages {
+    final all = [
+      for (final messages in _byDevice.values)
+        for (final message in messages)
+          if ((message.note ?? '').isNotEmpty) message,
+    ]..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    return all;
+  }
+
+  ChatMessage? messageById(String id) => _byId(id);
+
+  // ───── 收藏夹文件夹 ─────
+  static const _foldersKey = 'local_file_drop.fav.folders';
+  static const _folderMapKey = 'local_file_drop.fav.map';
+  final List<String> _folders = [];
+  final Map<String, String> _folderOf = {};
+
+  List<String> get favoriteFolders => List.unmodifiable(_folders);
+
+  /// 收藏所在文件夹；null = 未分类。
+  String? folderOf(String messageId) => _folderOf[messageId];
+
+  Future<void> _loadFavorites(SharedPreferences preferences) async {
+    _folders
+      ..clear()
+      ..addAll(preferences.getStringList(_foldersKey) ?? const []);
+    _folderOf.clear();
+    final raw = preferences.getString(_folderMapKey);
+    if (raw != null) {
+      try {
+        (jsonDecode(raw) as Map<String, dynamic>).forEach((key, value) {
+          if (value is String && _folders.contains(value)) _folderOf[key] = value;
+        });
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _saveFavorites() async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setStringList(_foldersKey, _folders);
+    await preferences.setString(_folderMapKey, jsonEncode(_folderOf));
+  }
+
+  /// 新建文件夹；重名返回 false。
+  bool createFolder(String name) {
+    final value = name.trim();
+    if (value.isEmpty || _folders.contains(value)) return false;
+    _folders.add(value);
+    unawaited(_saveFavorites());
+    notifyListeners();
+    return true;
+  }
+
+  bool renameFolder(String from, String to) {
+    final value = to.trim();
+    final index = _folders.indexOf(from);
+    if (index < 0 || value.isEmpty || _folders.contains(value)) return false;
+    _folders[index] = value;
+    _folderOf.updateAll((key, folder) => folder == from ? value : folder);
+    unawaited(_saveFavorites());
+    notifyListeners();
+    return true;
+  }
+
+  /// 删除文件夹：里面的收藏回到“未分类”，不会被删掉。
+  void deleteFolder(String name) {
+    if (!_folders.remove(name)) return;
+    _folderOf.removeWhere((key, folder) => folder == name);
+    unawaited(_saveFavorites());
+    notifyListeners();
+  }
+
+  void moveToFolder(String messageId, String? folder) {
+    if (folder == null || !_folders.contains(folder)) {
+      _folderOf.remove(messageId);
+    } else {
+      _folderOf[messageId] = folder;
+    }
+    unawaited(_saveFavorites());
+    notifyListeners();
+  }
+
+  /// 写/改/删备注。空字符串 = 删除备注（同时移出收藏夹）。
+  void setNote(String messageId, String? note) {
+    final message = _byId(messageId);
+    if (message == null) return;
+    final value = note?.trim() ?? '';
+    _replace(value.isEmpty
+        ? message.copyWith(clearNote: true)
+        : message.copyWith(note: value));
+    if (value.isEmpty && _folderOf.remove(messageId) != null) {
+      unawaited(_saveFavorites());
+    }
+    _scheduleSave();
+    notifyListeners();
+  }
+
+  /// 打开过文件/图片后清掉“未查看”标记。
+  void markFileOpened(String messageId) {
+    final message = _byId(messageId);
+    if (message == null || message.opened) return;
+    _replace(message.copyWith(opened: true));
+    _scheduleSave();
+    notifyListeners();
+  }
+
   List<ChatMessage> messagesOf(String deviceId) =>
       List.unmodifiable(_byDevice[deviceId] ?? const []);
 
@@ -58,6 +171,7 @@ class ChatStore extends ChangeNotifier {
         // 单个会话损坏不影响其他会话。
       }
     }
+    await _loadFavorites(preferences);
     // 引擎里已存在的历史传输记录只作基线，不再生成消息。
     for (final record in transferManager.records) {
       _seenTransferIds.add(record.id);
@@ -115,7 +229,9 @@ class ChatStore extends ChangeNotifier {
         kind: chatKindIsImage(item.name) ? ChatKind.image : ChatKind.file,
         timestamp: DateTime.now(),
         fileName: item.name,
-        filePath: item.path,
+        // 手机选的文件没有本地路径，只有 content:// 地址：也记下来，
+        // 自己这边才能显示图片、点开文件。
+        filePath: item.path ?? item.uri,
         size: item.size,
         status: ChatStatus.transferring,
         source: source,
@@ -197,9 +313,15 @@ class ChatStore extends ChangeNotifier {
       if (message == null) continue;
       final updated = _statusFor(record);
       if (updated == null) continue;
+      // 发送方：消息里本来就是本机源文件路径；对端回传的 savePath 是
+      // 对方设备上的路径（手机的 /storage/...），写进来电脑就找不到文件，
+      // 图片显示成文件卡片、点开提示“不存在”。所以只有接收方才采用 savePath。
+      final receiving = record.direction == TransferDirection.receiving;
       final next = message.copyWith(
         textContent: record.textContent ?? message.textContent,
-        filePath: record.savePath ?? message.filePath,
+        filePath: receiving
+            ? (record.savePath ?? message.filePath)
+            : (message.filePath ?? record.item?.path ?? record.item?.uri),
         status: updated,
         error: record.error,
         clearError: record.error == null,
@@ -274,9 +396,17 @@ class ChatStore extends ChangeNotifier {
     _dirtyDevices.clear();
     for (final deviceId in devices) {
       final messages = _byDevice[deviceId] ?? const <ChatMessage>[];
-      final trimmed = messages.length > chatMaxMessagesPerDevice
-          ? messages.sublist(messages.length - chatMaxMessagesPerDevice)
-          : messages;
+      // 超出条数上限时只裁掉旧的普通消息，收藏（有备注）的永远保留。
+      final List<ChatMessage> trimmed;
+      if (messages.length > chatMaxMessagesPerDevice) {
+        final cut = messages.length - chatMaxMessagesPerDevice;
+        trimmed = [
+          for (var i = 0; i < messages.length; i++)
+            if (i >= cut || (messages[i].note ?? '').isNotEmpty) messages[i],
+        ];
+      } else {
+        trimmed = messages;
+      }
       final encoded = [
         for (final message in trimmed) _persistable(message).toJson(),
       ];
@@ -291,12 +421,9 @@ class ChatStore extends ChangeNotifier {
     if (text != null && text.length > chatPersistTextLimit) {
       text = '${text.substring(0, chatPersistTextLimit)}\n…（超长已截断）';
     }
-    final status = message.active ? ChatStatus.failed : message.status;
-    return message.copyWith(
-      textContent: text,
-      status: status,
-      error: message.error ?? (message.active ? '应用已重启，请重新发送' : null),
-    );
+    // 发送中的消息照原样保存：传输记录本身会持久化并在启动后自动续传，
+    // 不再一重启就判失败。
+    return message.copyWith(textContent: text);
   }
 
   @override

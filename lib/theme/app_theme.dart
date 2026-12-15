@@ -26,19 +26,33 @@ class AppColors {
   );
 }
 
+final bool _isDesktop =
+    Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
 /// 随系统深浅色变化的颜色。
 extension AppPalette on BuildContext {
   bool get isDark => Theme.of(this).brightness == Brightness.dark;
-  Color get ink => isDark ? const Color(0xFFE7E9EA) : AppColors.ink;
-  Color get subtle => isDark ? const Color(0xFF8E979D) : AppColors.subtle;
-  Color get canvas => isDark ? const Color(0xFF000000) : AppColors.canvas;
-  Color get surface => isDark ? const Color(0xFF16181C) : Colors.white;
-  Color get line => isDark ? const Color(0xFF2F3336) : AppColors.line;
+  // 深色：不用纯黑 #000。纯黑在电脑 IPS / VA 屏上显得发灰发脏、和卡片
+  // 对比生硬；手机 OLED 上纯黑才好看。电脑用接近黑的炭灰，层次更清楚。
+  Color get ink => isDark ? const Color(0xFFF2F3F5) : AppColors.ink;
+  Color get subtle => isDark ? const Color(0xFF9AA1A8) : AppColors.subtle;
+  Color get canvas => isDark
+      ? (_isDesktop ? const Color(0xFF111214) : const Color(0xFF000000))
+      : AppColors.canvas;
+  Color get surface => isDark
+      ? (_isDesktop ? const Color(0xFF1B1C1F) : const Color(0xFF16181C))
+      : Colors.white;
+  Color get line => isDark
+      ? (_isDesktop ? const Color(0xFF2A2C30) : const Color(0xFF2F3336))
+      : AppColors.line;
 
   /// 浅灰胶囊（Grok 的次要按钮 / 选中底）。
-  Color get chip => isDark ? const Color(0xFF202327) : const Color(0xFFF1F1F1);
-  Color get chipHover =>
-      isDark ? const Color(0xFF2A2D31) : const Color(0xFFE7E7E7);
+  Color get chip => isDark
+      ? (_isDesktop ? const Color(0xFF26282C) : const Color(0xFF202327))
+      : const Color(0xFFF1F1F1);
+  Color get chipHover => isDark
+      ? (_isDesktop ? const Color(0xFF303237) : const Color(0xFF2A2D31))
+      : const Color(0xFFE7E7E7);
 
   /// 主按钮：浅色黑底白字，深色白底黑字。
   Color get accentFill => isDark ? Colors.white : AppColors.ink;
@@ -49,8 +63,13 @@ extension AppPalette on BuildContext {
       isDark ? const Color(0xFF2F3336) : const Color(0xFF0F1419);
 }
 
+/// 回退字体链。Windows 上以前没把“微软雅黑 UI”放进回退，
+/// 用户选了 Segoe UI 等西文字体、或某些字符缺字时会掉到宋体/等宽字体，
+/// 字看起来又细又糙（截图里 ciallo 就是这样）。
 const _fallbackFonts = [
+  'Microsoft YaHei UI',
   'Microsoft YaHei',
+  'PingFang SC',
   'Noto Sans CJK SC',
   'Noto Sans SC',
   'sans-serif',
@@ -59,11 +78,17 @@ const _fallbackFonts = [
 ThemeData buildAppTheme(
     [Brightness brightness = Brightness.light, String? fontFamily]) {
   final dark = brightness == Brightness.dark;
-  final ink = dark ? const Color(0xFFE7E9EA) : AppColors.ink;
-  final subtle = dark ? const Color(0xFF8E979D) : AppColors.subtle;
-  final canvas = dark ? const Color(0xFF000000) : AppColors.canvas;
-  final surface = dark ? const Color(0xFF16181C) : Colors.white;
-  final line = dark ? const Color(0xFF2F3336) : AppColors.line;
+  final ink = dark ? const Color(0xFFF2F3F5) : AppColors.ink;
+  final subtle = dark ? const Color(0xFF9AA1A8) : AppColors.subtle;
+  final canvas = dark
+      ? (_isDesktop ? const Color(0xFF111214) : const Color(0xFF000000))
+      : AppColors.canvas;
+  final surface = dark
+      ? (_isDesktop ? const Color(0xFF1B1C1F) : const Color(0xFF16181C))
+      : Colors.white;
+  final line = dark
+      ? (_isDesktop ? const Color(0xFF2A2C30) : const Color(0xFF2F3336))
+      : AppColors.line;
   final font =
       fontFamily ?? (Platform.isWindows ? 'Microsoft YaHei UI' : null);
   final scheme = ColorScheme.fromSeed(
@@ -80,6 +105,7 @@ ThemeData buildAppTheme(
     brightness: brightness,
     colorScheme: scheme,
     fontFamily: font,
+    fontFamilyFallback: _fallbackFonts,
     scaffoldBackgroundColor: canvas,
     canvasColor: canvas,
     visualDensity: VisualDensity.standard,

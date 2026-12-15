@@ -12,14 +12,17 @@ import '../services/app_state.dart';
 import '../services/speed_monitor.dart';
 import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
-import 'open_util.dart';
+import 'media_util.dart';
 
 /// 聊天页：所有文字 / 图片 / 文件传输的统一入口。
 /// 接收默认自动入库（配合设置里的"接收前询问"可改为手动确认）。
 class ChatPage extends StatefulWidget {
-  const ChatPage({required this.appState, super.key});
+  const ChatPage({required this.appState, this.deviceId, super.key});
 
   final AppState appState;
+
+  /// 从设备卡片进入时指定会话；顶部不再显示设备切换条。
+  final String? deviceId;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -89,6 +92,7 @@ class _ChatPageState extends State<ChatPage> {
 
   void _selectDefaultDevice() {
     final devices = widget.appState.devices;
+    _selectedDeviceId ??= widget.deviceId;
     if (_selectedDeviceId == null && devices.isNotEmpty) {
       // 优先选在线设备，其次第一台。
       final online = devices.where((device) => device.online);
@@ -152,9 +156,7 @@ class _ChatPageState extends State<ChatPage> {
       return (message.textContent ?? '').isNotEmpty;
     }
     // 文件放进剪贴板（CF_HDROP）目前只支持 Windows。
-    return Platform.isWindows &&
-        message.filePath != null &&
-        File(message.filePath!).existsSync();
+    return Platform.isWindows && localPathOf(message) != null;
   }
 
   Future<void> _copyMessage(ChatMessage message) async {
@@ -213,8 +215,10 @@ class _ChatPageState extends State<ChatPage> {
         constraints: const BoxConstraints(maxWidth: 900),
         child: Column(
           children: [
-            _buildDeviceBar(devices, selected),
-            const Divider(height: 1, color: Color(0x29808080)),
+            if (widget.deviceId == null) ...[
+              _buildDeviceBar(devices, selected),
+              const Divider(height: 1, color: Color(0x29808080)),
+            ],
             Expanded(
               child: messages.isEmpty
                   ? _buildEmptyState(device)
@@ -408,106 +412,198 @@ class _ChatPageState extends State<ChatPage> {
         : formatEta(speed, rec.size - rec.bytesTransferred);
     final bubbleColor = sending ? context.bubbleSend : context.surface;
     final textColor = sending ? Colors.white : context.ink;
-    final maxWidth = MediaQuery.of(context).size.width * 0.66;
-    return Align(
-      alignment: sending ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 5),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        decoration: BoxDecoration(
-          color: bubbleColor,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(20),
-            topRight: const Radius.circular(20),
-            bottomLeft: Radius.circular(sending ? 20 : 6),
-            bottomRight: Radius.circular(sending ? 6 : 20),
-          ),
-          border: sending ? null : Border.all(color: context.line),
+    final maxWidth = MediaQuery.of(context).size.width * 0.72;
+    final note = message.note ?? '';
+    final subtle = const Color(0xFF8B98A5);
+    final bubble = Container(
+      padding: message.kind == ChatKind.image && canOpenMessage(message)
+          ? const EdgeInsets.all(4)
+          : const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      decoration: BoxDecoration(
+        color: bubbleColor,
+        borderRadius: BorderRadius.only(
+          topLeft: const Radius.circular(20),
+          topRight: const Radius.circular(20),
+          bottomLeft: Radius.circular(sending ? 20 : 6),
+          bottomRight: Radius.circular(sending ? 6 : 20),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (message.source != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text('来自自动同步 · ${message.source}',
-                    style: TextStyle(
-                        fontSize: 10.5,
-                        color: sending
-                            ? Colors.white70
-                            : const Color(0xFF8B98A5))),
-              ),
-            _buildContent(message, sending, textColor),
-            if (statusLine != null) ...[
-              const SizedBox(height: 4),
-              Text(statusLine,
-                  style: TextStyle(
-                      fontSize: 11,
-                      color: sending
-                          ? Colors.white70
-                          : (message.status == ChatStatus.failed
-                              ? Colors.red.shade700
-                              : const Color(0xFF71767B)))),
-            ],
-            if (message.active && record != null) ...[
-              const SizedBox(height: 5),
-              SizedBox(
-                width: 180,
-                child: LinearProgressIndicator(
-                  value: record.progress.clamp(0, 1),
-                  minHeight: 4,
-                  borderRadius: BorderRadius.circular(3),
-                  backgroundColor:
-                      sending ? Colors.white24 : const Color(0x29808080),
-                  valueColor: const AlwaysStoppedAnimation(Color(0xFF536471)),
-                ),
-              ),
-              if (speed != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: Text(
-                    '${formatBytes(speed)}/s${eta == null ? '' : ' · 剩余 $eta'}',
-                    style: TextStyle(
-                        fontSize: 10.5,
-                        color:
-                            sending ? Colors.white70 : const Color(0xFF71767B)),
-                  ),
-                ),
-            ],
-            const SizedBox(height: 3),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(_timeLabel(message.timestamp),
-                    style: TextStyle(
-                        fontSize: 10,
-                        color:
-                            sending ? Colors.white60 : const Color(0xFF8B98A5))),
-                if (_canCopy(message)) ...[
-                  const SizedBox(width: 8),
-                  Tooltip(
-                    message: '复制',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(4),
-                      onTap: () => unawaited(_copyMessage(message)),
-                      child: Padding(
-                        padding: const EdgeInsets.all(2),
-                        child: Icon(Icons.copy_rounded,
-                            size: 14,
-                            color: sending
-                                ? Colors.white70
-                                : const Color(0xFF8B98A5)),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
+        border: sending ? null : Border.all(color: context.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildContent(message, sending, textColor),
+          if (statusLine != null) ...[
+            const SizedBox(height: 4),
+            Text(statusLine,
+                style: TextStyle(
+                    fontSize: 11.5,
+                    color: message.status == ChatStatus.failed
+                        ? Colors.red.shade400
+                        : (sending ? Colors.white70 : const Color(0xFF71767B)))),
           ],
+          if (message.active && record != null &&
+              record.status == TransferStatus.transferring) ...[
+            const SizedBox(height: 6),
+            SizedBox(
+              width: 180,
+              child: LinearProgressIndicator(
+                value: record.progress.clamp(0, 1),
+                minHeight: 4,
+                borderRadius: BorderRadius.circular(3),
+                backgroundColor:
+                    sending ? Colors.white24 : const Color(0x29808080),
+                valueColor: AlwaysStoppedAnimation(
+                    sending ? Colors.white : context.ink),
+              ),
+            ),
+            if (speed != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  '${formatBytes(speed)}/s${eta == null ? '' : ' · 剩余 $eta'}',
+                  style: TextStyle(
+                      fontSize: 10.5,
+                      color: sending ? Colors.white70 : const Color(0xFF71767B)),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+    // 气泡下面一行：时间 · 复制 · 备注（不挤在气泡里，文字也不再缩小）。
+    final meta = Padding(
+      padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (message.source != null) ...[
+            Icon(Icons.sync_rounded, size: 12, color: subtle),
+            Text(' ${message.source}  ',
+                style: TextStyle(fontSize: 11, color: subtle)),
+          ],
+          Text(_timeLabel(message.timestamp),
+              style: TextStyle(fontSize: 11, color: subtle)),
+          if (_canCopy(message))
+            _metaButton(Icons.copy_rounded, '复制',
+                () => unawaited(_copyMessage(message))),
+          _metaButton(
+              note.isEmpty ? Icons.bookmark_border_rounded : Icons.bookmark_rounded,
+              note.isEmpty ? '备注' : '修改备注',
+              () => unawaited(_editNote(message)),
+              active: note.isNotEmpty),
+        ],
+      ),
+    );
+    final unopened = message.unopened;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment:
+            sending ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (unopened)
+                Container(
+                  width: 8,
+                  height: 8,
+                  margin: const EdgeInsets.only(right: 6),
+                  decoration: const BoxDecoration(
+                      color: Color(0xFFE5484D), shape: BoxShape.circle),
+                ),
+              Flexible(child: bubble),
+            ],
+          ),
+          if (note.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 5),
+              child: Container(
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: context.chip,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.bookmark_rounded, size: 13, color: context.ink),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(note,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12.5, color: context.ink)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          meta,
+        ],
+      ),
+    );
+  }
+
+  Widget _metaButton(IconData icon, String tooltip, VoidCallback onTap,
+      {bool active = false}) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+          child: Icon(icon,
+              size: 15,
+              color: active ? context.ink : const Color(0xFF8B98A5)),
         ),
       ),
     );
+  }
+
+  Future<void> _editNote(ChatMessage message) async {
+    final controller = TextEditingController(text: message.note ?? '');
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text((message.note ?? '').isEmpty ? '添加备注' : '修改备注'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 4,
+          decoration: const InputDecoration(hintText: '写点什么，方便以后在收藏夹里找'),
+        ),
+        actions: [
+          if ((message.note ?? '').isNotEmpty)
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, ''),
+              child: const Text('删除备注'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (result == null) return;
+    widget.appState.chatStore.setNote(message.id, result);
+  }
+
+  Future<void> _open(ChatMessage message) async {
+    final ok = await openMessageFile(context, message);
+    if (ok) widget.appState.chatStore.markFileOpened(message.id);
   }
 
   Widget _buildContent(ChatMessage message, bool sending, Color textColor) {
@@ -516,41 +612,21 @@ class _ChatPageState extends State<ChatPage> {
         final text = message.textContent ?? message.fileName ?? '';
         return SelectableText(
           text,
-          style: TextStyle(fontSize: 14, height: 1.4, color: textColor),
+          style: TextStyle(fontSize: 15, height: 1.45, color: textColor),
         );
       case ChatKind.image:
-        final path = message.filePath;
-        Widget content;
-        if (path != null && File(path).existsSync()) {
-          content = ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 220, maxHeight: 180),
-              child: Image.file(
-                File(path),
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => _fileRow(message, textColor),
-              ),
-            ),
-          );
-        } else {
-          content = _fileRow(message, textColor);
-        }
-        if (message.finalized) {
-          content = GestureDetector(
-            onTap: path == null
-                ? null
-                : () => unawaited(openLocalFile(context, path)),
-            child: content,
-          );
-        }
-        return content;
       case ChatKind.file:
+        final image = messageImage(message,
+            maxWidth: 240,
+            maxHeight: 220,
+            radius: BorderRadius.circular(16),
+            onError: () => _fileRow(message, textColor));
+        final content = image ?? _fileRow(message, textColor);
         return GestureDetector(
-          onTap: message.finalized && message.filePath != null
-              ? () => unawaited(openLocalFile(context, message.filePath!))
+          onTap: message.finalized && canOpenMessage(message)
+              ? () => unawaited(_open(message))
               : null,
-          child: _fileRow(message, textColor),
+          child: content,
         );
     }
   }
@@ -584,6 +660,14 @@ class _ChatPageState extends State<ChatPage> {
                   ? Colors.white70
                   : const Color(0xFF71767B)),
         ),
+        if (message.unopened) ...[
+          const SizedBox(width: 6),
+          const Text('未查看',
+              style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFFE5484D))),
+        ],
       ],
     );
   }
@@ -592,14 +676,17 @@ class _ChatPageState extends State<ChatPage> {
       direction == ChatDirection.send;
 
   String? _statusLine(ChatMessage message, TransferRecord? record) {
-    if (record != null && record.error != null) return record.error;
-    if (message.error != null) return message.error;
+    if (message.status == ChatStatus.failed) {
+      return record?.error ?? message.error ?? '发送失败';
+    }
     return switch (message.status) {
       ChatStatus.pending => '等待发送',
-      ChatStatus.transferring => '传输中…',
-      ChatStatus.sent => '已发送',
-      ChatStatus.received => '已自动接收',
-      ChatStatus.failed => '失败，可从设备页重发',
+      ChatStatus.transferring =>
+        record?.status == TransferStatus.waiting ? '对方上线后送达' : '传输中…',
+      // 常态不显示，界面更干净。
+      ChatStatus.sent => null,
+      ChatStatus.received => null,
+      ChatStatus.failed => '发送失败',
       ChatStatus.cancelled => '已取消',
     };
   }

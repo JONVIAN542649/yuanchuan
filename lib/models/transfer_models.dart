@@ -112,6 +112,9 @@ class TransferItem {
         'path': path,
         'uri': uri,
         'isText': isText,
+        // 还没送达的文字要能熬过重启（发件箱）：不超过 64KB 的正文一起存。
+        if (data != null && data!.length <= 65536)
+          'text': base64Encode(data!),
       };
 
   factory TransferItem.fromJson(Map<String, dynamic> json) => TransferItem(
@@ -121,6 +124,9 @@ class TransferItem {
         size: json['size'] as int,
         path: json['path'] as String?,
         uri: json['uri'] as String?,
+        data: json['text'] is String
+            ? base64Decode(json['text'] as String)
+            : null,
       );
 }
 

@@ -156,6 +156,12 @@ class AutoSyncService with WidgetsBindingObserver {
   }
 
   Future<void> _onNativeCall(MethodCall call) async {
+    if (call.method == 'onCaptured' && call.arguments is Map) {
+      final args = Map<String, dynamic>.from(call.arguments as Map);
+      final path = args['path'] as String? ?? '';
+      if (path.isNotEmpty) await sendCapture(path);
+      return;
+    }
     if (call.method == 'onDownloaded' && call.arguments is Map) {
       final args = Map<String, dynamic>.from(call.arguments as Map);
       final path = args['path'] as String? ?? '';
@@ -301,6 +307,38 @@ class AutoSyncService with WidgetsBindingObserver {
     } finally {
       _flushing = false;
     }
+  }
+
+  /// 悬浮球截屏 / 录屏：直接发给电脑。目标：默认同步目标 > 唯一在线电脑 >
+  /// 最近配对的电脑（离线也发，进发件箱，电脑上线后自动送达）。
+  Future<void> sendCapture(String path) async {
+    final file = File(path);
+    if (!file.existsSync()) return;
+    var target = _targetDevice();
+    if (target == null) {
+      final all = devices();
+      final preferred = preferredTargetId;
+      for (final device in all) {
+        if (device.device.id == preferred) target = device;
+      }
+      target ??= all.isEmpty ? null : all.first;
+    }
+    if (target == null) return;
+    // 截图/录屏都按“已同步”记一下，避免下载目录监听再发一遍。
+    await _seenMarked(syncKeyFor(path, file.lengthSync()));
+    await chatStore.sendFiles(
+      target,
+      [
+        TransferItem(
+          id: randomId(),
+          name: p.basename(path),
+          relativePath: p.basename(path),
+          size: file.lengthSync(),
+          path: path,
+        ),
+      ],
+      source: path.endsWith('.mp4') ? '悬浮球录屏' : '悬浮球截屏',
+    );
   }
 
   /// 测试/诊断用：当前积压长度。

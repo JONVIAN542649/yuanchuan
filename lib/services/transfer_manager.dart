@@ -30,7 +30,7 @@ const decryptDepth = 3;
 
 /// 连接失败重试的退避序列（秒）；连续失败超过 [maxConnectAttempts] 次后
 /// 停止自动重试，设备恢复后可点“继续”。
-const _retryBackoffSeconds = [2, 3, 5, 8, 15];
+const _retryBackoffSeconds = [2, 3, 5, 8, 15, 30];
 const maxConnectAttempts = 8;
 
 /// 传输中单次读取的空闲超时：等分块确认/等下一帧超过该时长按断线处理，
@@ -327,9 +327,10 @@ class TransferManager extends ChangeNotifier {
               }
               final opened = await connectFuture;
               if (opened == null) {
+                // 对方不在线：不算失败，排队等它上线后自动送达。
                 _upsert(_records.firstWhere((entry) => entry.id == id).revised(
                       status: TransferStatus.waiting,
-                      error: '等待设备上线后自动续传',
+                      error: '等对方上线后自动送达',
                     ));
                 await Future<void>.delayed(const Duration(seconds: 3));
                 continue;
@@ -346,13 +347,11 @@ class TransferManager extends ChangeNotifier {
                 throw StateError('无法建立加密连接：${error.message}');
               }
               connectAttempts++;
-              if (connectAttempts >= maxConnectAttempts) {
-                throw StateError('连续 $connectAttempts 次连接失败，已停止自动重试；'
-                    '设备恢复后点“继续”可续传');
-              }
+              // 连不上一般就是对方离线/换网：一直排队重试，不再判失败。
+              // 退避封顶 30 秒，对方一上线就送达。
               _upsert(_records.firstWhere((entry) => entry.id == id).revised(
                     status: TransferStatus.waiting,
-                    error: '$error；将自动重试',
+                    error: '等对方上线后自动送达',
                   ));
               await Future<void>.delayed(Duration(
                   seconds: _retryBackoffSeconds[min(
@@ -1282,10 +1281,18 @@ class TransferManager extends ChangeNotifier {
       for (final value in loaded) {
         var record = value;
         if (record.active) {
-          record = record.revised(
-            status: TransferStatus.failed,
-            error: '应用已重新启动，可点击继续传输',
-          );
+          // 发出去还没送达的：放回发件箱，启动后自动接着送。
+          // 收到一半的：等对方重连续传，这里只标暂停。
+          final item = record.item;
+          final resendable = item != null &&
+              (item.data != null || item.path != null || item.uri != null);
+          record = record.direction == TransferDirection.sending && resendable
+              ? record.revised(
+                  status: TransferStatus.waiting,
+                  error: '等对方上线后自动送达')
+              : record.revised(
+                  status: TransferStatus.paused,
+                  error: '应用已重新启动，可点击继续传输');
         }
         _records.add(record);
       }
@@ -1293,6 +1300,17 @@ class TransferManager extends ChangeNotifier {
       // 损坏的历史记录不影响配对与传输服务。
     }
     _loading = false;
+    // 发件箱：重新排队。
+    final outbox = [
+      for (final record in _records)
+        if (record.direction == TransferDirection.sending &&
+            record.status == TransferStatus.waiting &&
+            record.item != null)
+          record.id,
+    ];
+    if (outbox.isNotEmpty) {
+      Timer(const Duration(seconds: 3), () => unawaited(_sendQueue(outbox)));
+    }
   }
 
   /// 把本机头像单独推给一台设备；[png] 为空表示清除。成功返回 true。

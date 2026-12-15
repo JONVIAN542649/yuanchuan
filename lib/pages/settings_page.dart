@@ -124,16 +124,8 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   Future<void> _checkUpdate() async {
-    final repo = repoController.text.trim();
-    if (repo.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请先填写 GitHub 仓库（格式 owner/repo）')),
-      );
-      return;
-    }
     setState(() => _checkingUpdate = true);
     try {
-      await UpdateService.setRepo(repo);
       final release = await UpdateService.check(force: true);
       if (!mounted) return;
       if (release == null) {
@@ -276,602 +268,501 @@ class _SettingsPageState extends State<SettingsPage>
   @override
   Widget build(BuildContext context) {
     final state = widget.appState;
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 780),
-        child: ListView(
-          padding: const EdgeInsets.all(20),
+    final android = state.gateway.isAndroid;
+    final sections = <Widget>[
+      // ── 个人 ──
+      _Section(
+        title: '个人资料',
+        child: Row(
           children: [
-            _Section(
-              title: '显示',
-              child: ValueListenableBuilder<double>(
-                valueListenable: state.fontScaleNotifier,
-                builder: (context, scale, _) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.format_size,
-                            size: 20, color: Color(0xFF536471)),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text(
-                            '界面字体大小',
-                            style: TextStyle(
-                                fontSize: 14.5, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                        Text(
-                          '${(scale * 100).round()}%',
-                          style: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF536471),
-                          ),
-                        ),
-                        if ((scale - 1.0).abs() > 0.001)
-                          TextButton(
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 8),
-                              minimumSize: const Size(0, 30),
-                            ),
-                            onPressed: () => unawaited(state.setFontScale(1.0)),
-                            child: const Text('恢复默认',
-                                style: TextStyle(fontSize: 11.5)),
-                          ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        IconButton(
-                          tooltip: '缩小字体',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: scale <= 0.85
-                              ? null
-                              : () =>
-                                  unawaited(state.setFontScale(scale - 0.05)),
-                          icon: const Icon(Icons.remove_circle_outline),
-                        ),
-                        Expanded(
-                          child: Slider(
-                            value: scale,
-                            min: 0.85,
-                            max: 1.4,
-                            divisions: 11,
-                            label: '${(scale * 100).round()}%',
-                            onChanged: (value) =>
-                                unawaited(state.setFontScale(value)),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '放大字体',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: scale >= 1.4
-                              ? null
-                              : () =>
-                                  unawaited(state.setFontScale(scale + 0.05)),
-                          icon: const Icon(Icons.add_circle_outline),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    ValueListenableBuilder<String?>(
-                      valueListenable: state.fontFamilyNotifier,
-                      builder: (context, family, _) => Row(
-                        children: [
-                          const Icon(Icons.font_download_outlined,
-                              size: 20, color: Color(0xFF536471)),
-                          const SizedBox(width: 10),
-                          const Expanded(
-                            child: Text('界面字体',
-                                style: TextStyle(
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w600)),
-                          ),
-                          DropdownButton<String?>(
-                            value: fontChoices.any((c) => c.family == family)
-                                ? family
-                                : null,
-                            underline: const SizedBox.shrink(),
-                            borderRadius: BorderRadius.circular(14),
-                            items: [
-                              for (final choice in fontChoices)
-                                DropdownMenuItem<String?>(
-                                  value: choice.family,
-                                  child: Text(choice.label,
-                                      style:
-                                          TextStyle(fontFamily: choice.family)),
-                                ),
-                            ],
-                            onChanged: (value) =>
-                                unawaited(state.setFontFamily(value)),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+            Tooltip(
+              message: '更换头像（右键或长按清除）',
+              child: GestureDetector(
+                onTap: _pickAvatar,
+                onSecondaryTap: () => unawaited(state.setSelfAvatar(null)),
+                onLongPress: () => unawaited(state.setSelfAvatar(null)),
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: DeviceAvatar(
+                    size: 52,
+                    icon: android ? Icons.smartphone : Icons.computer,
+                    bytes: state.selfAvatarBytes,
+                  ),
                 ),
               ),
             ),
-            const SizedBox(height: 12),
-            _Section(
-              title: '本机',
-              child: Row(
-                children: [
-                  Tooltip(
-                    message: '更换头像（右键清除）',
-                    child: GestureDetector(
-                      onTap: _pickAvatar,
-                      onSecondaryTap: () =>
-                          unawaited(state.setSelfAvatar(null)),
-                      onLongPress: () =>
-                          unawaited(state.setSelfAvatar(null)),
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: DeviceAvatar(
-                          size: 52,
-                          icon: state.gateway.isAndroid
-                              ? Icons.smartphone
-                              : Icons.computer,
-                          bytes: state.selfAvatarBytes,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: TextField(
-                      controller: nameController,
-                      decoration: InputDecoration(
-                          labelText: '昵称',
-                          hintText: state.defaultDeviceName,
-                          suffixIcon: const HelpTip(
-                              '对方看到的名字。留空时显示机型')),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  FilledButton(
-                    onPressed: () async {
-                      await state.renameDevice(nameController.text);
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('设备名称已保存')));
-                      }
-                    },
-                    child: const Text('保存'),
-                  ),
-                ],
+            const SizedBox(width: 14),
+            Expanded(
+              child: TextField(
+                controller: nameController,
+                decoration: InputDecoration(
+                    labelText: '昵称',
+                    hintText: state.defaultDeviceName,
+                    suffixIcon: const HelpTip('对方看到的名字。留空时显示机型')),
               ),
             ),
-            const SizedBox(height: 12),
-            _Section(
-              title: '接收文件',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  FutureBuilder(
-                    future: state.gateway.receiveDirectory(),
-                    builder: (context, snapshot) => SelectableText(
-                      snapshot.hasError
-                          ? '无法访问固定保存位置，请先授予文件访问权限'
-                          : snapshot.data?.path ?? '正在读取固定保存位置…',
-                      style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: null),
-                    ),
-                  ),
-                  if (state.gateway.isAndroid) ...[
-                    const SizedBox(height: 12),
-                    FutureBuilder<bool>(
-                      future: state.gateway.hasStorageAccess(),
-                      builder: (context, snapshot) {
-                        final granted = snapshot.data == true;
-                        return Row(
-                          children: [
-                            Icon(
-                                granted
-                                    ? Icons.check_circle
-                                    : Icons.warning_amber,
-                                color: granted ? Colors.green : Colors.orange),
-                            const SizedBox(width: 8),
-                            Expanded(
-                                child: Text(granted
-                                    ? '文件访问权限已授予'
-                                    : '需要“所有文件访问”权限才能保存任意类型原文件')),
-                            if (!granted)
-                              TextButton(
-                                onPressed: () async {
-                                  await state.gateway.requestStorageAccess();
-                                  if (context.mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(
-                                            content: Text('授权后请返回应用重新查看状态')));
-                                  }
-                                },
-                                child: const Text('去授权'),
-                              ),
-                          ],
-                        );
-                      },
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            _Section(
-              title: '剪贴板与截图',
-              child: Column(
-                children: [
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: state.autoCopyReceived,
-                    onChanged: (value) async {
-                      await state.setAutoCopyReceived(value);
-                      if (mounted) setState(() {});
-                    },
-                    title: const Text('收到内容自动复制'),
-                  ),
-                  if (!state.gateway.isAndroid) ...[
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.keyboard_outlined),
-                      title: const Text('截图快捷键'),
-                      subtitle: Text(
-                          state.screenshotHotkeyUnavailable
-                              ? '${state.screenshotHotkeyLabel} 被占用'
-                              : state.screenshotHotkeyLabel,
-                          style: state.screenshotHotkeyUnavailable
-                              ? const TextStyle(color: Colors.orange)
-                              : null),
-                      trailing: OutlinedButton(
-                        onPressed: _recordHotkey,
-                        child: const Text('修改'),
-                      ),
-                    ),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.mouse_outlined),
-                      title: const Row(children: [
-                        Text('鼠标侧键截图'),
-                        HelpTip('选中的侧键会变成截图键，它原来的前进/后退功能会失效'),
-                      ]),
-                      trailing: DropdownButton<int>(
-                        value: state.mouseHotkey,
-                        underline: const SizedBox.shrink(),
-                        borderRadius: BorderRadius.circular(14),
-                        items: const [
-                          DropdownMenuItem(value: 0, child: Text('不使用')),
-                          DropdownMenuItem(value: 1, child: Text('后退侧键')),
-                          DropdownMenuItem(value: 2, child: Text('前进侧键')),
-                        ],
-                        onChanged: (value) async {
-                          await state.setMouseHotkey(value ?? 0);
-                          if (mounted) setState(() {});
-                        },
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (state.gateway.isAndroid) ...[
-              const SizedBox(height: 12),
-              _Section(
-                title: '手机后台',
-                child: Column(
-                  children: [
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: _floatingEnabled,
-                      onChanged: _toggleFloatingWindow,
-                      title: const Text('桌面悬浮球'),
-                      subtitle:
-                          const Text('在桌面显示可拖动的悬浮球，点击回到原传；首次开启需授权“显示在其他应用上层”'),
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: _bootAutostart,
-                      onChanged: _toggleBootAutostart,
-                      title: const Text('开机后台启动'),
-                      subtitle: const Text('开机后保持接收服务；部分手机需在系统设置中额外允许“自启动”'),
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.only(bottom: 4),
-                      child: Row(
-                        children: [
-                          Icon(Icons.info_outline,
-                              size: 15, color: Color(0xFF71767B)),
-                          SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              '悬浮球由前台传输服务承载；关闭后台服务后悬浮球也会消失。',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  height: 1.45,
-                                  color: Color(0xFF71767B)),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            _Section(
-              title: '接收确认',
-              child: Column(
-                children: [
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: state.askBeforeReceive,
-                    onChanged: (value) => state.setAskBeforeReceive(value),
-                    title: const Row(children: [
-                      Text('接收前询问'),
-                      HelpTip('每次有新文件发来都弹窗确认，60 秒不处理自动拒绝。关闭则自动接收'),
-                    ]),
-                  ),
-                ],
-              ),
-            ),
-            if (state.gateway.isAndroid) ...[
-              const SizedBox(height: 12),
-              _Section(
-                title: '自动同步到电脑（聊天消息送达）',
-                child: Column(
-                  children: [
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: state.autoSync.clipboardEnabled,
-                      onChanged: (value) async {
-                        await state.setSyncClipboard(value);
-                        if (context.mounted) setState(() {});
-                      },
-                      title: const Text('剪贴板文字'),
-
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: state.autoSync.imagesEnabled,
-                      onChanged: (value) async {
-                        await state.setSyncImages(value);
-                        if (context.mounted) setState(() {});
-                      },
-                      title: const Text('下载的图片'),
-
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: state.autoSync.filesEnabled,
-                      onChanged: (value) async {
-                        await state.setSyncFiles(value);
-                        if (context.mounted) setState(() {});
-                      },
-                      title: const Text('下载的其他文件'),
-                      subtitle: const Text('连接期间，下载目录及其子文件夹（微信、QQ、浏览器等）新下载的文件自动发到电脑；安装包和下载中的临时文件除外'),
-                    ),
-                    const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        '默认同步目标',
-                        style: Theme.of(context).textTheme.titleSmall,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    DropdownButtonFormField<String>(
-                      initialValue: () {
-                        final preferred = state.autoSync.preferredTargetId;
-                        final ids = {
-                          for (final device in state.deviceStore.devices)
-                            device.id,
-                        };
-                        if (preferred != null && ids.contains(preferred)) {
-                          return preferred;
-                        }
-                        return '';
-                      }(),
-                      items: [
-                        const DropdownMenuItem(
-                          value: '',
-                          child: Text('未指定（仅一台电脑在线时自动同步）'),
-                        ),
-                        for (final device in state.deviceStore.devices)
-                          DropdownMenuItem(
-                            value: device.id,
-                            child: Text(device.name),
-                          ),
-                      ],
-                      onChanged: (value) async {
-                        await state.setSyncTargetDevice(
-                          (value == null || value.isEmpty) ? null : value,
-                        );
-                        if (context.mounted) setState(() {});
-                      },
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                        helperText: '多台电脑在线时，必须指定目标，避免发错设备',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            _Section(
-              title: '信任设备管理',
-              child: state.deviceStore.devices.isEmpty
-                  ? const Text('暂无配对设备')
-                  : Column(
-                      children: state.deviceStore.devices
-                          .map((device) => ListTile(
-                                contentPadding: EdgeInsets.zero,
-                                leading:
-                                    const Icon(Icons.verified_user_outlined),
-                                title: Text(device.name),
-
-                                trailing: IconButton(
-                                  icon: const Icon(Icons.delete_outline),
-                                  tooltip: '删除配对',
-                                  onPressed: () async {
-                                    await state.removeDevice(device.id);
-                                    if (context.mounted) setState(() {});
-                                  },
-                                ),
-                              ))
-                          .toList(),
-                    ),
-            ),
-            const SizedBox(height: 12),
-            if (!state.gateway.isAndroid) ...[
-              _Section(
-                title: '悬浮窗',
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.tonalIcon(
-                            onPressed: () =>
-                                state.setDisplayMode(DisplayMode.bar),
-                            icon: const Icon(Icons.dock_outlined, size: 18),
-                            label: const Text('切换为悬浮条',
-                                style: TextStyle(
-                                    fontSize: 13, fontWeight: FontWeight.w600)),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: FilledButton.tonalIcon(
-                            onPressed: () =>
-                                state.setDisplayMode(DisplayMode.panel),
-                            icon: const Icon(
-                                Icons.picture_in_picture_alt_outlined,
-                                size: 18),
-                            label: const Text('展开为小窗',
-                                style: TextStyle(
-                                    fontSize: 13, fontWeight: FontWeight.w600)),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: _autostartEnabled ?? false,
-                      onChanged:
-                          _autostartEnabled == null ? null : _toggleAutostart,
-                      title: const Text('开机自启动'),
-                    ),
-                    if (_autostartEnabled == true) ...[
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          const SizedBox(width: 16),
-                          const Icon(Icons.launch_outlined,
-                              size: 18, color: Color(0xFF71767B)),
-                          const SizedBox(width: 12),
-                          const Expanded(
-                            child: Row(children: [
-                              Text('启动形态',
-                                  style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w600)),
-                              HelpTip('静默驻托盘：不弹窗口，点托盘图标唤出。悬浮条：常驻桌面右下角'),
-                            ]),
-                          ),
-                          PopupMenuButton<StartupMode>(
-                            tooltip: '选择启动形态',
-                            initialValue: _startupMode,
-                            onSelected: (mode) =>
-                                unawaited(_changeStartupMode(mode)),
-                            itemBuilder: (context) => [
-                              for (final mode in StartupMode.values)
-                                PopupMenuItem(
-                                  value: mode,
-                                  child: Text(mode.label),
-                                ),
-                            ],
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 7),
-                              decoration: BoxDecoration(
-                                color: const Color(0x14808080),
-                                borderRadius: BorderRadius.circular(9),
-                                border:
-                                    Border.all(color: const Color(0x29808080)),
-                              ),
-                              child: Text(
-                                '${_startupMode.label}  ▾',
-                                style: const TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: null),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
-            const SizedBox(height: 12),
-            _Section(
-              title: '应用更新',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('当前版本 v$appVersion',
-                      style: const TextStyle(
-                          fontSize: 14, color: Color(0xFF71767B))),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: repoController,
-                    decoration: const InputDecoration(
-                      labelText: 'GitHub 仓库',
-                      hintText: 'owner/repo',
-                      suffixIcon: HelpTip('发布更新包的 GitHub 仓库，一般不用改'),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: FilledButton.tonalIcon(
-                      onPressed: _checkingUpdate ? null : _checkUpdate,
-                      icon: _checkingUpdate
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.update, size: 18),
-                      label: Text(_checkingUpdate ? '正在检查…' : '检查更新'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            const _Section(
-              title: '传输与隐私',
-              help: '文件只在已配对设备间加密直连，不经过第三方服务器；原样传输不压缩，完成后做 SHA-256 校验。',
-              child: SizedBox.shrink(),
+            const SizedBox(width: 12),
+            FilledButton(
+              onPressed: () async {
+                await state.renameDevice(nameController.text);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('已保存')));
+                }
+              },
+              child: const Text('保存'),
             ),
           ],
         ),
       ),
+      // ── 外观 ──
+      _Section(
+        title: '外观',
+        child: ValueListenableBuilder<double>(
+          valueListenable: state.fontScaleNotifier,
+          builder: (context, scale, _) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _Row(
+                icon: Icons.format_size,
+                title: '字体大小',
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if ((scale - 1.0).abs() > 0.001)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact),
+                        onPressed: () => unawaited(state.setFontScale(1.0)),
+                        child: const Text('恢复默认',
+                            style: TextStyle(fontSize: 12)),
+                      ),
+                    Text('${(scale * 100).round()}%',
+                        style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: context.subtle)),
+                  ],
+                ),
+              ),
+              Slider(
+                value: scale,
+                min: 0.85,
+                max: 1.4,
+                divisions: 11,
+                label: '${(scale * 100).round()}%',
+                onChanged: (value) => unawaited(state.setFontScale(value)),
+              ),
+              ValueListenableBuilder<String?>(
+                valueListenable: state.fontFamilyNotifier,
+                builder: (context, family, _) => _Row(
+                  icon: Icons.font_download_outlined,
+                  title: '字体',
+                  trailing: DropdownButton<String?>(
+                    value: fontChoices.any((c) => c.family == family)
+                        ? family
+                        : null,
+                    underline: const SizedBox.shrink(),
+                    borderRadius: BorderRadius.circular(14),
+                    items: [
+                      for (final choice in fontChoices)
+                        DropdownMenuItem<String?>(
+                          value: choice.family,
+                          child: Text(choice.label,
+                              style: TextStyle(fontFamily: choice.family)),
+                        ),
+                    ],
+                    onChanged: (value) =>
+                        unawaited(state.setFontFamily(value)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      // ── 接收 ──
+      _Section(
+        title: '接收',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _Row(
+              icon: Icons.folder_outlined,
+              title: '保存位置',
+              help: '收到的文件存在这里；同名文件会自动加序号，不会覆盖',
+              below: FutureBuilder(
+                future: state.gateway.receiveDirectory(),
+                builder: (context, snapshot) => SelectableText(
+                  snapshot.hasError
+                      ? '无法访问，请先授予文件访问权限'
+                      : snapshot.data?.path ?? '…',
+                  style: TextStyle(fontSize: 12.5, color: context.subtle),
+                ),
+              ),
+            ),
+            if (android)
+              FutureBuilder<bool>(
+                future: state.gateway.hasStorageAccess(),
+                builder: (context, snapshot) {
+                  if (snapshot.data != false) return const SizedBox.shrink();
+                  return _Row(
+                    icon: Icons.warning_amber_rounded,
+                    title: '需要“所有文件访问”权限',
+                    trailing: TextButton(
+                      onPressed: () async {
+                        await state.gateway.requestStorageAccess();
+                        if (mounted) setState(() {});
+                      },
+                      child: const Text('去授权'),
+                    ),
+                  );
+                },
+              ),
+            _SwitchRow(
+              icon: Icons.mark_chat_read_outlined,
+              title: '接收前询问',
+              help: '每次有新文件发来都弹窗确认，60 秒不处理自动拒绝。关闭则自动接收',
+              value: state.askBeforeReceive,
+              onChanged: (value) => state.setAskBeforeReceive(value),
+            ),
+            _SwitchRow(
+              icon: Icons.content_paste_go_rounded,
+              title: '收到内容自动复制',
+              value: state.autoCopyReceived,
+              onChanged: (value) async {
+                await state.setAutoCopyReceived(value);
+                if (mounted) setState(() {});
+              },
+            ),
+          ],
+        ),
+      ),
+      // ── 截图（电脑） ──
+      if (!android)
+        _Section(
+          title: '截图',
+          child: Column(
+            children: [
+              _Row(
+                icon: Icons.keyboard_outlined,
+                title: '截图快捷键',
+                help: '框选好后再按一次截图键 = 复制，Enter = 发给手机，Esc = 退出',
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                        state.screenshotHotkeyUnavailable
+                            ? '${state.screenshotHotkeyLabel} 被占用'
+                            : state.screenshotHotkeyLabel,
+                        style: TextStyle(
+                            fontSize: 13,
+                            color: state.screenshotHotkeyUnavailable
+                                ? Colors.orange
+                                : context.subtle)),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: _recordHotkey,
+                      child: const Text('修改'),
+                    ),
+                  ],
+                ),
+              ),
+              _Row(
+                icon: Icons.mouse_outlined,
+                title: '鼠标侧键截图',
+                help: '选中的侧键会变成截图键，它原来的前进/后退功能会失效',
+                trailing: DropdownButton<int>(
+                  value: state.mouseHotkey,
+                  underline: const SizedBox.shrink(),
+                  borderRadius: BorderRadius.circular(14),
+                  items: const [
+                    DropdownMenuItem(value: 0, child: Text('不使用')),
+                    DropdownMenuItem(value: 1, child: Text('后退侧键')),
+                    DropdownMenuItem(value: 2, child: Text('前进侧键')),
+                  ],
+                  onChanged: (value) async {
+                    await state.setMouseHotkey(value ?? 0);
+                    if (mounted) setState(() {});
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      // ── 同步到电脑（手机） ──
+      if (android)
+        _Section(
+          title: '同步到电脑',
+          child: Column(
+            children: [
+              _SwitchRow(
+                icon: Icons.content_paste_rounded,
+                title: '剪贴板文字',
+                value: state.autoSync.clipboardEnabled,
+                onChanged: (value) async {
+                  await state.setSyncClipboard(value);
+                  if (context.mounted) setState(() {});
+                },
+              ),
+              _SwitchRow(
+                icon: Icons.image_outlined,
+                title: '下载的图片',
+                value: state.autoSync.imagesEnabled,
+                onChanged: (value) async {
+                  await state.setSyncImages(value);
+                  if (context.mounted) setState(() {});
+                },
+              ),
+              _SwitchRow(
+                icon: Icons.download_rounded,
+                title: '同步下载文件',
+                help: '连接期间，下载目录及其子文件夹（微信、QQ、浏览器等）新下载的文件自动发到电脑；安装包和下载中的临时文件除外',
+                value: state.autoSync.filesEnabled,
+                onChanged: (value) async {
+                  await state.setSyncFiles(value);
+                  if (context.mounted) setState(() {});
+                },
+              ),
+              _Row(
+                icon: Icons.computer_outlined,
+                title: '同步到',
+                help: '多台电脑同时在线时必须指定，避免发错设备',
+                trailing: DropdownButton<String>(
+                  value: () {
+                    final preferred = state.autoSync.preferredTargetId;
+                    final ids = {
+                      for (final device in state.deviceStore.devices) device.id,
+                    };
+                    return preferred != null && ids.contains(preferred)
+                        ? preferred
+                        : '';
+                  }(),
+                  underline: const SizedBox.shrink(),
+                  borderRadius: BorderRadius.circular(14),
+                  items: [
+                    const DropdownMenuItem(value: '', child: Text('自动')),
+                    for (final device in state.deviceStore.devices)
+                      DropdownMenuItem(
+                          value: device.id,
+                          child: Text(device.name,
+                              overflow: TextOverflow.ellipsis)),
+                  ],
+                  onChanged: (value) async {
+                    await state.setSyncTargetDevice(
+                        (value == null || value.isEmpty) ? null : value);
+                    if (context.mounted) setState(() {});
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      // ── 悬浮与后台（手机） ──
+      if (android)
+        _Section(
+          title: '悬浮球与后台',
+          child: Column(
+            children: [
+              _SwitchRow(
+                icon: Icons.bubble_chart_outlined,
+                title: '桌面悬浮球',
+                help: '点一下：截屏发给电脑。长按：开始录屏，再点一下结束，录好自动发给电脑。拖动可以移位置',
+                value: _floatingEnabled,
+                onChanged: _toggleFloatingWindow,
+              ),
+              _SwitchRow(
+                icon: Icons.power_settings_new_rounded,
+                title: '开机后台启动',
+                value: _bootAutostart,
+                onChanged: _toggleBootAutostart,
+              ),
+            ],
+          ),
+        ),
+      // ── 窗口与启动（电脑） ──
+      if (!android)
+        _Section(
+          title: '窗口与启动',
+          child: Column(
+            children: [
+              _Row(
+                icon: Icons.picture_in_picture_alt_outlined,
+                title: '窗口形态',
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    OutlinedButton(
+                      onPressed: () => state.setDisplayMode(DisplayMode.panel),
+                      child: const Text('小窗'),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: () => state.setDisplayMode(DisplayMode.bar),
+                      child: const Text('悬浮条'),
+                    ),
+                  ],
+                ),
+              ),
+              _SwitchRow(
+                icon: Icons.power_settings_new_rounded,
+                title: '开机自启动',
+                value: _autostartEnabled ?? false,
+                onChanged: _autostartEnabled == null ? null : _toggleAutostart,
+              ),
+              if (_autostartEnabled == true)
+                _Row(
+                  icon: Icons.launch_outlined,
+                  title: '启动后',
+                  help: '静默驻托盘：不弹窗口，点托盘图标唤出。悬浮条：常驻桌面右下角',
+                  trailing: DropdownButton<StartupMode>(
+                    value: _startupMode,
+                    underline: const SizedBox.shrink(),
+                    borderRadius: BorderRadius.circular(14),
+                    items: [
+                      for (final mode in StartupMode.values)
+                        DropdownMenuItem(value: mode, child: Text(mode.label)),
+                    ],
+                    onChanged: (mode) {
+                      if (mode != null) unawaited(_changeStartupMode(mode));
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      // ── 设备 ──
+      _Section(
+        title: '已配对设备',
+        child: state.deviceStore.devices.isEmpty
+            ? Text('暂无', style: TextStyle(color: context.subtle))
+            : Column(
+                children: [
+                  for (final device in state.deviceStore.devices)
+                    _Row(
+                      icon: Icons.verified_user_outlined,
+                      title: device.name,
+                      trailing: IconButton(
+                        icon: const Icon(Icons.delete_outline),
+                        tooltip: '删除配对',
+                        onPressed: () async {
+                          await state.removeDevice(device.id);
+                          if (context.mounted) setState(() {});
+                        },
+                      ),
+                    ),
+                ],
+              ),
+      ),
+      // ── 关于 ──
+      _Section(
+        title: '关于',
+        help: '文件只在已配对设备间加密直连，不经过第三方服务器；原样传输不压缩，完成后做 SHA-256 校验。',
+        child: _Row(
+          icon: Icons.info_outline_rounded,
+          title: '原传 v$appVersion',
+          trailing: FilledButton.tonalIcon(
+            onPressed: _checkingUpdate ? null : _checkUpdate,
+            icon: _checkingUpdate
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.update, size: 18),
+            label: Text(_checkingUpdate ? '正在检查…' : '检查更新'),
+          ),
+        ),
+      ),
+    ];
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 780),
+        child: ListView.separated(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+          itemCount: sections.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 12),
+          itemBuilder: (context, index) => sections[index],
+        ),
+      ),
     );
   }
+}
+
+/// 设置里的一行：图标 · 标题（可带 ? 说明） · 右侧控件；可选下方内容。
+class _Row extends StatelessWidget {
+  const _Row({
+    required this.icon,
+    required this.title,
+    this.help,
+    this.trailing,
+    this.below,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? help;
+  final Widget? trailing;
+  final Widget? below;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 20, color: context.subtle),
+              const SizedBox(width: 12),
+              Flexible(
+                child: Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: context.ink)),
+              ),
+              if (help != null) HelpTip(help!),
+              const Spacer(),
+              if (trailing != null) trailing!,
+            ],
+          ),
+          if (below != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 32, top: 4),
+              child: below!,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SwitchRow extends StatelessWidget {
+  const _SwitchRow({
+    required this.icon,
+    required this.title,
+    required this.value,
+    required this.onChanged,
+    this.help,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? help;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => _Row(
+        icon: icon,
+        title: title,
+        help: help,
+        trailing: Switch(value: value, onChanged: onChanged),
+      );
 }
 
 class _Section extends StatelessWidget {

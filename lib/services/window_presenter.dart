@@ -134,11 +134,11 @@ class WindowPresenter with WindowListener {
           ui.Brightness.dark;
       value.value = dark ? 1 : 0; // USE_IMMERSIVE_DARK_MODE
       win32.DwmSetWindowAttribute(hwnd, 20, value, sizeOfDword);
-      value.value = dark ? 0x00000000 : 0x00F8F5F2; // 标题栏颜色（0x00BBGGRR）
+      value.value = dark ? 0x00141211 : 0x00FAFAFA; // 标题栏颜色（0x00BBGGRR），与界面底色一致
       win32.DwmSetWindowAttribute(hwnd, 35, value, sizeOfDword);
       value.value = dark ? 0x00F5F3F1 : 0x002A2215; // 标题文字
       win32.DwmSetWindowAttribute(hwnd, 36, value, sizeOfDword);
-      value.value = dark ? 0x00332D2A : 0x00ECE8E2; // 窗口边框
+      value.value = dark ? 0x00302C2A : 0x00EBEBEB; // 窗口边框
       win32.DwmSetWindowAttribute(hwnd, 34, value, sizeOfDword);
     } finally {
       calloc.free(value);

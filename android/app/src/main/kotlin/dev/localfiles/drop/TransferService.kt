@@ -34,6 +34,7 @@ class TransferService : Service() {
         const val actionOverlayShow = "local_file_drop.OVERLAY_SHOW"
         const val actionOverlayHide = "local_file_drop.OVERLAY_HIDE"
         const val actionOverlayBadge = "local_file_drop.OVERLAY_BADGE"
+        const val actionCapture = "local_file_drop.CAPTURE"
 
         const val prefsName = "local_file_drop_native"
         const val keyOverlay = "floating_window"
@@ -124,6 +125,8 @@ class TransferService : Service() {
     private var windowManager: WindowManager? = null
     private var floatingView: View? = null
     private var statusDot: TextView? = null
+    private var bubbleView: View? = null
+    private var pulse: android.animation.ValueAnimator? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -136,6 +139,10 @@ class TransferService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
         val action = intent?.action
+        if (action == actionCapture) {
+            startCapture(intent)
+            return START_STICKY
+        }
         if (action == actionOverlayHide) {
             preferences(this).edit().putBoolean(keyOverlay, false).apply()
             removeFloating()
@@ -349,6 +356,7 @@ class TransferService : Service() {
             elevation = dp(6).toFloat()
         }
         frame.addView(bubble, FrameLayout.LayoutParams(size, size))
+        bubbleView = bubble
 
         val dotSize = dp(13)
         val dot = TextView(this).apply {
@@ -393,6 +401,15 @@ class TransferService : Service() {
         var startX = 0
         var startY = 0
         var moved = false
+        var longPressed = false
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val longPress = Runnable {
+            if (!moved) {
+                longPressed = true
+                bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                ScreenCapture.request(this, ScreenCapture.MODE_RECORD)
+            }
+        }
         frame.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -401,12 +418,19 @@ class TransferService : Service() {
                     startX = params.x
                     startY = params.y
                     moved = false
+                    longPressed = false
+                    bubble.animate().scaleX(0.88f).scaleY(0.88f).setDuration(90).start()
+                    // 录屏中不需要长按：点一下就结束。
+                    if (!ScreenCapture.recording) handler.postDelayed(longPress, 550)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (abs(dx) > dp(4) || abs(dy) > dp(4)) moved = true
+                    if (abs(dx) > dp(4) || abs(dy) > dp(4)) {
+                        if (!moved) handler.removeCallbacks(longPress)
+                        moved = true
+                    }
                     if (moved) {
                         params.x = startX + dx.toInt()
                         params.y = startY + dy.toInt()
@@ -418,8 +442,18 @@ class TransferService : Service() {
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) openApp()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(longPress)
+                    bubble.animate().scaleX(1f).scaleY(1f).setDuration(220)
+                        .setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
+                    if (event.actionMasked == MotionEvent.ACTION_UP && !moved && !longPressed) {
+                        if (ScreenCapture.recording) {
+                            ScreenCapture.stopRecording()
+                        } else {
+                            // 点一下：截屏发给电脑。
+                            ScreenCapture.request(this, ScreenCapture.MODE_SHOT)
+                        }
+                    }
                     true
                 }
                 else -> false
@@ -431,6 +465,84 @@ class TransferService : Service() {
             floatingView = frame
         } catch (error: Throwable) {
             removeFloating()
+        }
+    }
+
+    private fun startCapture(intent: Intent) {
+        val mode = intent.getStringExtra("mode") ?: ScreenCapture.MODE_SHOT
+        val code = intent.getIntExtra("resultCode", 0)
+        @Suppress("DEPRECATION")
+        val data = if (Build.VERSION.SDK_INT >= 33)
+            intent.getParcelableExtra("data", Intent::class.java)
+        else intent.getParcelableExtra<Intent>("data")
+        if (data == null) return
+        // Android 14 要求：开始截屏前，前台服务必须带 mediaProjection 类型。
+        try {
+            ServiceCompat.startForeground(
+                this,
+                notificationId,
+                buildNotification(if (mode == ScreenCapture.MODE_RECORD) "正在录屏，点悬浮球结束" else "正在截屏"),
+                if (Build.VERSION.SDK_INT >= 29)
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                else 0,
+            )
+        } catch (_: Throwable) {
+            ScreenCapture.onFinished?.invoke(null, mode == ScreenCapture.MODE_RECORD)
+            return
+        }
+        ScreenCapture.onRecordingChanged = { on -> setRecordingLook(on) }
+        ScreenCapture.onFinished = { path, video ->
+            // 回到普通的数据同步前台服务。
+            try {
+                ServiceCompat.startForeground(
+                    this, notificationId, buildNotification("等待传输"),
+                    if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
+                )
+            } catch (_: Throwable) {}
+            if (path != null) {
+                MainActivity.notifyCaptured(path, video)
+                android.widget.Toast.makeText(
+                    this, if (video) "录屏已发送到电脑" else "截屏已发送到电脑",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+        // 截屏：先把悬浮球藏一下，别把自己截进去。
+        val view = floatingView
+        if (mode == ScreenCapture.MODE_SHOT && view != null) {
+            view.visibility = View.INVISIBLE
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                ScreenCapture.start(this, code, data, mode)
+                android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed({ view.visibility = View.VISIBLE }, 400)
+            }, 250)
+        } else {
+            ScreenCapture.start(this, code, data, mode)
+        }
+    }
+
+    /// 录屏中：悬浮球变红并呼吸，提示“点我结束”。
+    private fun setRecordingLook(on: Boolean) {
+        val view = bubbleView ?: return
+        val bg = view.background as? GradientDrawable ?: return
+        pulse?.cancel()
+        pulse = null
+        if (on) {
+            bg.setColor(Color.parseColor("#E5484D"))
+            pulse = android.animation.ValueAnimator.ofFloat(1f, 0.82f).apply {
+                duration = 700
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                addUpdateListener { view.alpha = it.animatedValue as Float }
+                start()
+            }
+        } else {
+            val dark = (resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+            bg.setColor(if (dark) Color.parseColor("#F2FFFFFF") else Color.parseColor("#E60F1419"))
+            view.alpha = 1f
         }
     }
 
@@ -468,6 +580,9 @@ class TransferService : Service() {
         }
         floatingView = null
         statusDot = null
+        bubbleView = null
+        pulse?.cancel()
+        pulse = null
     }
 
     override fun onDestroy() {

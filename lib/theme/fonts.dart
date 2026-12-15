@@ -11,6 +11,8 @@ class FontChoice {
 List<FontChoice> get fontChoices => Platform.isWindows
     ? const [
         FontChoice(null, '微软雅黑（默认）'),
+        FontChoice('HarmonyOS Sans SC', 'HarmonyOS Sans（需已安装）'),
+        FontChoice('MiSans', 'MiSans（需已安装）'),
         FontChoice('DengXian', '等线'),
         FontChoice('SimHei', '黑体'),
         FontChoice('SimSun', '宋体'),

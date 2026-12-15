@@ -27,6 +27,17 @@ class MainActivity : FlutterActivity() {
             @Volatile
             var sharedChannel: MethodChannel? = null
 
+            /// 悬浮球截屏 / 录屏完成：交给 Dart 发给电脑。
+            fun notifyCaptured(path: String, video: Boolean) {
+                val channel = sharedChannel ?: return
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    channel.invokeMethod(
+                        "onCaptured",
+                        mapOf("path" to path, "video" to video),
+                    )
+                }
+            }
+
             fun notifyDownloaded(path: String, size: Long) {
                 val channel = sharedChannel ?: return
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -115,6 +126,8 @@ class MainActivity : FlutterActivity() {
                 }
                 "installApk" -> installApk(call, result)
                 "openPath" -> openPath(call, result)
+                "openUri" -> openUri(call, result)
+                "thumbnail" -> thumbnail(call, result)
                 "showMessageNotification" -> {
                     TransferService.showMessageNotification(
                         this,
@@ -388,8 +401,65 @@ class MainActivity : FlutterActivity() {
 
     /// 打开本地文件：优先用系统查看器（FileProvider content uri），
     /// 没有可用查看器时回落到系统“下载内容”列表。
+    /// 打开手机自己发出的文件（只有 content:// 地址，没有本地路径）。
+    private fun openUri(call: MethodCall, result: MethodChannel.Result) {
+        val text = call.argument<String>("uri")
+        if (text.isNullOrEmpty()) {
+            result.success(false)
+            return
+        }
+        try {
+            val uri = Uri.parse(text)
+            val mime = contentResolver.getType(uri) ?: run {
+                val name = call.argument<String>("name") ?: ""
+                android.webkit.MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+            } ?: "*/*"
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            result.success(true)
+        } catch (_: Throwable) {
+            result.success(false)
+        }
+    }
+
+    /// content:// 图片缩略图（JPEG 字节），聊天里显示手机自己发出的图片。
+    private fun thumbnail(call: MethodCall, result: MethodChannel.Result) {
+        val text = call.argument<String>("uri")
+        val size = call.argument<Number>("size")?.toInt() ?: 720
+        if (text.isNullOrEmpty()) {
+            result.success(null)
+            return
+        }
+        thread(name = "LocalFileDropThumb") {
+            val bytes = try {
+                val uri = Uri.parse(text)
+                val bitmap = if (Build.VERSION.SDK_INT >= 29) {
+                    contentResolver.loadThumbnail(uri, android.util.Size(size, size), null)
+                } else {
+                    contentResolver.openInputStream(uri)?.use {
+                        val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+                        android.graphics.BitmapFactory.decodeStream(it, null, options)
+                    }
+                }
+                bitmap?.let {
+                    val out = java.io.ByteArrayOutputStream()
+                    it.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+                    out.toByteArray()
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            respond { result.success(bytes) }
+        }
+    }
+
     private fun openPath(call: MethodCall, result: MethodChannel.Result) {
-        val path = call.argument<String>("path")
+        // 新版传 {"path": ...}；旧调用直接传字符串，两种都认。
+        val path = (call.arguments as? String) ?: call.argument<String>("path")
         if (path.isNullOrEmpty()) {
             result.success(false)
             return
@@ -408,13 +478,10 @@ class MainActivity : FlutterActivity() {
                 setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (intent.resolveActivity(packageManager) != null) {
-                startActivity(intent)
-                result.success(true)
-            } else {
-                openDownloads()
-                result.success(true)
-            }
+            // Android 11+ 的包可见性限制下 resolveActivity 经常误报 null，
+            // 直接用选择器拉起，没有可用应用时系统自己会提示。
+            startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            result.success(true)
         } catch (error: Exception) {
             try {
                 openDownloads()

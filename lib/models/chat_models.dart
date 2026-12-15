@@ -35,6 +35,8 @@ class ChatMessage {
     this.status = ChatStatus.pending,
     this.error,
     this.source,
+    this.note,
+    this.opened = false,
   });
 
   final String id;
@@ -63,6 +65,19 @@ class ChatMessage {
   /// 自动同步来源（剪贴板 / 下载目录），手动发送为 null。
   final String? source;
 
+  /// 我给这条消息写的备注；有备注的消息会进收藏夹。
+  final String? note;
+
+  /// 收到的文件/图片是否已经打开过（没打开过的会被标记，防止漏看）。
+  final bool opened;
+
+  /// 收到、还没打开过的文件或图片。
+  bool get unopened =>
+      direction == ChatDirection.receive &&
+      kind != ChatKind.text &&
+      status == ChatStatus.received &&
+      !opened;
+
   bool get isImage => kind == ChatKind.image;
 
   bool get active =>
@@ -82,6 +97,9 @@ class ChatMessage {
     ChatStatus? status,
     String? error,
     bool clearError = false,
+    String? note,
+    bool clearNote = false,
+    bool? opened,
   }) =>
       ChatMessage(
         id: id,
@@ -97,6 +115,8 @@ class ChatMessage {
         status: status ?? this.status,
         error: clearError ? null : error ?? this.error,
         source: source,
+        note: clearNote ? null : note ?? this.note,
+        opened: opened ?? this.opened,
       );
 
   Map<String, dynamic> toJson() => {
@@ -113,6 +133,8 @@ class ChatMessage {
         'status': status.name,
         'error': error,
         'source': source,
+        if (note != null) 'note': note,
+        if (opened) 'opened': true,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
@@ -129,6 +151,8 @@ class ChatMessage {
         status: ChatStatus.values.byName(json['status'] as String),
         error: json['error'] as String?,
         source: json['source'] as String?,
+        note: json['note'] as String?,
+        opened: json['opened'] as bool? ?? false,
       );
 }
 

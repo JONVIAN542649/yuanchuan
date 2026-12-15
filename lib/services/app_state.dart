@@ -279,6 +279,10 @@ class AppState extends ChangeNotifier {
   }
   bool _capturing = false;
 
+  /// 截图框选中再按一次截图键（键盘快捷键 / 鼠标侧键）：由遮罩层注册，
+  /// 用于“同一个键完成截图并复制”。
+  VoidCallback? onScreenshotKeyAgain;
+
   Future<void> setAutoCopyReceived(bool value) async {
     autoCopyReceived = value;
     final preferences = await SharedPreferences.getInstance();
@@ -355,7 +359,12 @@ class AppState extends ChangeNotifier {
 
   /// Alt+A / 截图按钮：藏起窗口 → 抓屏 → 全屏遮罩框选。
   Future<void> captureAndSendScreenshot([DiscoveredDevice? target]) async {
-    if (_capturing || !Platform.isWindows) return;
+    if (!Platform.isWindows) return;
+    if (_capturing) {
+      // 已经在框选：再按一次截图键 = 复制当前选区并结束。
+      onScreenshotKeyAgain?.call();
+      return;
+    }
     _capturing = true;
     _shotTarget = target;
     try {
@@ -492,6 +501,10 @@ class AppState extends ChangeNotifier {
         return a.device.name.compareTo(b.device.name);
       });
   }
+
+  /// 某台设备现在是否在线。
+  bool isOnline(String deviceId) =>
+      onlineDevices.any((device) => device.device.id == deviceId);
 
   List<DiscoveredDevice> get onlineDevices => devices
       .where((device) => device.online && device.host.isNotEmpty)
