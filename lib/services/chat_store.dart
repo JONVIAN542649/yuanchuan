@@ -136,6 +136,40 @@ class ChatStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 所有还没“用过”的收到的文件 / 图片（按设备，旧的在前）。
+  List<ChatMessage> unusedOf(String deviceId) =>
+      (_byDevice[deviceId] ?? const <ChatMessage>[])
+          .where((message) => message.unopened)
+          .toList();
+
+  /// 一次标记多条为已用。
+  void markUsed(Iterable<String> messageIds) {
+    var changed = false;
+    for (final id in messageIds) {
+      final message = _byId(id);
+      if (message == null || message.opened) continue;
+      _replace(message.copyWith(opened: true));
+      changed = true;
+    }
+    if (!changed) return;
+    _scheduleSave();
+    notifyListeners();
+  }
+
+  /// 某个本地文件被用过了（复制、拖出、粘贴走）：对应的收到消息都标已用。
+  void markUsedByPaths(Iterable<String> paths) {
+    final wanted = {for (final path in paths) path.toLowerCase()};
+    if (wanted.isEmpty) return;
+    final ids = [
+      for (final messages in _byDevice.values)
+        for (final message in messages)
+          if (message.unopened &&
+              wanted.contains((message.filePath ?? '').toLowerCase()))
+            message.id,
+    ];
+    markUsed(ids);
+  }
+
   /// 打开过文件/图片后清掉“未查看”标记。
   void markFileOpened(String messageId) {
     final message = _byId(messageId);

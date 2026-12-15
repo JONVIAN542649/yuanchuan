@@ -567,7 +567,7 @@ class _SettingsPageState extends State<SettingsPage>
               _SwitchRow(
                 icon: Icons.bubble_chart_outlined,
                 title: '桌面悬浮球',
-                help: '点一下：截屏发给电脑。长按：开始录屏，再点一下结束，录好自动发给电脑。拖动可以移位置',
+                help: '点一下：截屏发给电脑。双击：打开原传。长按：开始录屏，再点一下结束，录好自动发给电脑。拖动可以移位置',
                 value: _floatingEnabled,
                 onChanged: _toggleFloatingWindow,
               ),
@@ -790,9 +790,10 @@ class _Section extends StatelessWidget {
               children: [
                 Text(title,
                     style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: context.subtle)),
+                        fontFamily: context.titleFont,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: context.ink)),
                 if (help != null) HelpTip(help!),
               ],
             ),

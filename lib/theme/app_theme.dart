@@ -29,44 +29,109 @@ class AppColors {
 final bool _isDesktop =
     Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
+/// 内置衬线字体（pubspec 里的 YuanSerif = 思源宋体）。
+const serifFamily = 'YuanSerif';
+
+/// 两端两套风格：
+/// - 电脑：Claude Desktop。暖色米白 / 暖炭黑底，橙陶土色点缀，正文衬线。
+/// - 手机：Grok。纯白 / 纯黑，黑白高对比，标题衬线、正文无衬线。
+class _Palette {
+  const _Palette({
+    required this.ink,
+    required this.subtle,
+    required this.canvas,
+    required this.surface,
+    required this.line,
+    required this.chip,
+    required this.chipHover,
+    required this.accent,
+  });
+
+  final Color ink, subtle, canvas, surface, line, chip, chipHover, accent;
+
+  static const claudeLight = _Palette(
+    ink: Color(0xFF2B2A27),
+    subtle: Color(0xFF7A776F),
+    canvas: Color(0xFFF5F4EE),
+    surface: Color(0xFFFFFFFF),
+    line: Color(0xFFE4E1D8),
+    chip: Color(0xFFEBE8DF),
+    chipHover: Color(0xFFE3DFD4),
+    accent: Color(0xFFC96442),
+  );
+  static const claudeDark = _Palette(
+    ink: Color(0xFFECE9E1),
+    subtle: Color(0xFF9E9A90),
+    canvas: Color(0xFF262624),
+    surface: Color(0xFF30302E),
+    line: Color(0xFF3D3D3A),
+    chip: Color(0xFF393937),
+    chipHover: Color(0xFF434340),
+    accent: Color(0xFFD97757),
+  );
+  static const grokLight = _Palette(
+    ink: Color(0xFF0D0D0D),
+    subtle: Color(0xFF6E6E73),
+    canvas: Color(0xFFFFFFFF),
+    surface: Color(0xFFF4F4F4),
+    line: Color(0xFFE8E8E8),
+    chip: Color(0xFFF0F0F0),
+    chipHover: Color(0xFFE6E6E6),
+    accent: Color(0xFF0D0D0D),
+  );
+  static const grokDark = _Palette(
+    ink: Color(0xFFF5F5F5),
+    subtle: Color(0xFF8E8E93),
+    canvas: Color(0xFF000000),
+    surface: Color(0xFF141414),
+    line: Color(0xFF262626),
+    chip: Color(0xFF1C1C1E),
+    chipHover: Color(0xFF2A2A2C),
+    accent: Color(0xFFF5F5F5),
+  );
+
+  static _Palette of(bool dark) => _isDesktop
+      ? (dark ? claudeDark : claudeLight)
+      : (dark ? grokDark : grokLight);
+}
+
 /// 随系统深浅色变化的颜色。
 extension AppPalette on BuildContext {
   bool get isDark => Theme.of(this).brightness == Brightness.dark;
-  // 深色：不用纯黑 #000。纯黑在电脑 IPS / VA 屏上显得发灰发脏、和卡片
-  // 对比生硬；手机 OLED 上纯黑才好看。电脑用接近黑的炭灰，层次更清楚。
-  Color get ink => isDark ? const Color(0xFFF2F3F5) : AppColors.ink;
-  Color get subtle => isDark ? const Color(0xFF9AA1A8) : AppColors.subtle;
-  Color get canvas => isDark
-      ? (_isDesktop ? const Color(0xFF111214) : const Color(0xFF000000))
-      : AppColors.canvas;
-  Color get surface => isDark
-      ? (_isDesktop ? const Color(0xFF1B1C1F) : const Color(0xFF16181C))
-      : Colors.white;
-  Color get line => isDark
-      ? (_isDesktop ? const Color(0xFF2A2C30) : const Color(0xFF2F3336))
-      : AppColors.line;
+  _Palette get _p => _Palette.of(isDark);
+  Color get ink => _p.ink;
+  Color get subtle => _p.subtle;
+  Color get canvas => _p.canvas;
+  Color get surface => _p.surface;
+  Color get line => _p.line;
+  Color get chip => _p.chip;
+  Color get chipHover => _p.chipHover;
 
-  /// 浅灰胶囊（Grok 的次要按钮 / 选中底）。
-  Color get chip => isDark
-      ? (_isDesktop ? const Color(0xFF26282C) : const Color(0xFF202327))
-      : const Color(0xFFF1F1F1);
-  Color get chipHover => isDark
-      ? (_isDesktop ? const Color(0xFF303237) : const Color(0xFF2A2D31))
-      : const Color(0xFFE7E7E7);
+  /// 点缀色：电脑是 Claude 的陶土橙，手机是 Grok 的黑 / 白。
+  Color get accent => _p.accent;
 
-  /// 主按钮：浅色黑底白字，深色白底黑字。
-  Color get accentFill => isDark ? Colors.white : AppColors.ink;
-  Color get onAccent => isDark ? Colors.black : Colors.white;
+  /// 主按钮：电脑陶土橙底白字；手机浅色黑底白字、深色白底黑字。
+  Color get accentFill => _isDesktop ? _p.accent : (isDark ? Colors.white : _p.ink);
+  Color get onAccent =>
+      _isDesktop ? Colors.white : (isDark ? Colors.black : Colors.white);
 
   /// 自己发出的气泡。
-  Color get bubbleSend =>
-      isDark ? const Color(0xFF2F3336) : const Color(0xFF0F1419);
+  Color get bubbleSend => _isDesktop
+      ? _p.chip
+      : (isDark ? const Color(0xFF2A2A2C) : const Color(0xFF0D0D0D));
+
+  /// 标题字体：两端都用衬线。
+  String get titleFont => serifFamily;
+
+  /// 正文字体：电脑衬线（Claude），手机无衬线（Grok）。
+  String? get bodyFont => _isDesktop ? serifFamily : null;
 }
 
 /// 回退字体链。Windows 上以前没把“微软雅黑 UI”放进回退，
 /// 用户选了 Segoe UI 等西文字体、或某些字符缺字时会掉到宋体/等宽字体，
 /// 字看起来又细又糙（截图里 ciallo 就是这样）。
 const _fallbackFonts = [
+  serifFamily,
   'Microsoft YaHei UI',
   'Microsoft YaHei',
   'PingFang SC',
@@ -78,25 +143,21 @@ const _fallbackFonts = [
 ThemeData buildAppTheme(
     [Brightness brightness = Brightness.light, String? fontFamily]) {
   final dark = brightness == Brightness.dark;
-  final ink = dark ? const Color(0xFFF2F3F5) : AppColors.ink;
-  final subtle = dark ? const Color(0xFF9AA1A8) : AppColors.subtle;
-  final canvas = dark
-      ? (_isDesktop ? const Color(0xFF111214) : const Color(0xFF000000))
-      : AppColors.canvas;
-  final surface = dark
-      ? (_isDesktop ? const Color(0xFF1B1C1F) : const Color(0xFF16181C))
-      : Colors.white;
-  final line = dark
-      ? (_isDesktop ? const Color(0xFF2A2C30) : const Color(0xFF2F3336))
-      : AppColors.line;
-  final font =
-      fontFamily ?? (Platform.isWindows ? 'Microsoft YaHei UI' : null);
+  final palette = _Palette.of(dark);
+  final ink = palette.ink;
+  final subtle = palette.subtle;
+  final canvas = palette.canvas;
+  final surface = palette.surface;
+  final line = palette.line;
+  // 用户在设置里选了字体就用它；否则电脑正文衬线（Claude 风），
+  // 手机正文用系统无衬线（Grok 风），标题另由 headline 样式套衬线。
+  final font = fontFamily ?? (_isDesktop ? serifFamily : null);
   final scheme = ColorScheme.fromSeed(
     seedColor: AppColors.brand,
     brightness: brightness,
   ).copyWith(
-    primary: dark ? Colors.white : AppColors.brand,
-    onPrimary: dark ? Colors.black : Colors.white,
+    primary: _isDesktop ? palette.accent : (dark ? Colors.white : AppColors.brand),
+    onPrimary: _isDesktop ? Colors.white : (dark ? Colors.black : Colors.white),
     surface: surface,
     onSurface: ink,
   );
@@ -116,12 +177,12 @@ ThemeData buildAppTheme(
   final radius12 = BorderRadius.circular(12);
   final radius16 = BorderRadius.circular(16);
   return base.copyWith(
-    textTheme: base.textTheme.apply(
+    textTheme: _serifHeadlines(base.textTheme.apply(
       fontFamily: font,
       fontFamilyFallback: _fallbackFonts,
       bodyColor: ink,
       displayColor: ink,
-    ),
+    )),
     iconTheme: IconThemeData(color: subtle),
     pageTransitionsTheme: const PageTransitionsTheme(builders: {
       TargetPlatform.android: ZoomPageTransitionsBuilder(),
@@ -137,10 +198,10 @@ ThemeData buildAppTheme(
       scrolledUnderElevation: 0,
       centerTitle: false,
       titleTextStyle: TextStyle(
-        fontFamily: font,
+        fontFamily: serifFamily,
         fontFamilyFallback: _fallbackFonts,
         fontSize: 18,
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w600,
         color: ink,
       ),
     ),
@@ -250,6 +311,23 @@ ThemeData buildAppTheme(
       ),
       textStyle: const TextStyle(color: Colors.white, fontSize: 12),
     ),
+  );
+}
+
+/// 标题、大字一律衬线（两端都是）。
+TextTheme _serifHeadlines(TextTheme theme) {
+  TextStyle? serif(TextStyle? style) => style?.copyWith(
+      fontFamily: serifFamily,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.2);
+  return theme.copyWith(
+    displayLarge: serif(theme.displayLarge),
+    displayMedium: serif(theme.displayMedium),
+    displaySmall: serif(theme.displaySmall),
+    headlineLarge: serif(theme.headlineLarge),
+    headlineMedium: serif(theme.headlineMedium),
+    headlineSmall: serif(theme.headlineSmall),
+    titleLarge: serif(theme.titleLarge),
   );
 }
 

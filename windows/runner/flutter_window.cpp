@@ -9,6 +9,10 @@
 
 #include "flutter/generated_plugin_registrant.h"
 
+#include <ole2.h>
+#include <shlobj.h>
+#include <vector>
+
 namespace {
 
 constexpr UINT kTrayMessage = WM_APP + 1;
@@ -87,6 +91,69 @@ int ArgInt(const flutter::EncodableValue* args, const char* key) {
   return 0;
 }
 
+// ---- 把文件拖出窗口（拖到桌面 / 微信 / 资源管理器） ----
+class DropSource : public IDropSource {
+ public:
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (riid == IID_IUnknown || riid == IID_IDropSource) {
+      *out = static_cast<IDropSource*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG left = --refs_;
+    if (left == 0) delete this;
+    return left;
+  }
+  HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape, DWORD keys) override {
+    if (escape) return DRAGDROP_S_CANCEL;
+    if (!(keys & MK_LBUTTON)) return DRAGDROP_S_DROP;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override {
+    return DRAGDROP_S_USEDEFAULTCURSORS;
+  }
+
+ private:
+  ULONG refs_ = 1;
+};
+
+// 用 Shell 生成文件的 IDataObject（和在资源管理器里拖文件完全一样）。
+bool DragFilesOut(const std::vector<std::wstring>& paths) {
+  if (paths.empty()) return false;
+  std::vector<PIDLIST_ABSOLUTE> absolute;
+  for (const auto& path : paths) {
+    PIDLIST_ABSOLUTE pidl = ::ILCreateFromPathW(path.c_str());
+    if (pidl != nullptr) absolute.push_back(pidl);
+  }
+  bool ok = false;
+  if (!absolute.empty()) {
+    // 同一文件夹下的文件：父目录 + 子项。
+    PIDLIST_ABSOLUTE parent = ::ILClone(absolute[0]);
+    ::ILRemoveLastID(parent);
+    std::vector<PCUITEMID_CHILD> children;
+    for (auto* pidl : absolute) children.push_back(::ILFindLastID(pidl));
+    IDataObject* data = nullptr;
+    if (SUCCEEDED(::SHCreateDataObject(parent, static_cast<UINT>(children.size()),
+                                       children.data(), nullptr, IID_PPV_ARGS(&data))) &&
+        data != nullptr) {
+      auto* source = new DropSource();
+      DWORD effect = 0;
+      const HRESULT hr = ::DoDragDrop(data, source, DROPEFFECT_COPY, &effect);
+      ok = hr == DRAGDROP_S_DROP;
+      source->Release();
+      data->Release();
+    }
+    ::ILFree(parent);
+  }
+  for (auto* pidl : absolute) ::ILFree(pidl);
+  return ok;
+}
+
 HICON LoadIconFile(const std::string& path) {
   if (path.empty()) return nullptr;
   const std::wstring wide = Utf8ToWide(path);
@@ -145,6 +212,7 @@ void FlutterWindow::OnDestroy() {
   if (hwnd != nullptr) {
     ::UnregisterHotKey(hwnd, kHotkeyId);
     ::KillTimer(hwnd, kTrayCheckTimerId);
+    ::RemoveClipboardFormatListener(hwnd);
   }
   if (tray_icon_ != nullptr) {
     ::DestroyIcon(tray_icon_);
@@ -265,6 +333,29 @@ void FlutterWindow::HandleNativeCall(
     result->Success();
     return;
   }
+  if (method == "dragFiles") {
+    // 拖出文件：args = 路径列表。拖放结束（放下或取消）后才返回。
+    std::vector<std::wstring> paths;
+    if (args != nullptr) {
+      if (const auto* list = std::get_if<flutter::EncodableList>(args)) {
+        for (const auto& value : *list) {
+          if (const auto* text = std::get_if<std::string>(&value)) {
+            paths.push_back(Utf8ToWide(*text));
+          }
+        }
+      }
+    }
+    // DoDragDrop 需要鼠标处于按下状态，此时 Flutter 正持有捕获，先释放。
+    ::ReleaseCapture();
+    const bool dropped = DragFilesOut(paths);
+    result->Success(flutter::EncodableValue(dropped));
+    return;
+  }
+  if (method == "watchClipboard") {
+    if (hwnd != nullptr) ::AddClipboardFormatListener(hwnd);
+    result->Success();
+    return;
+  }
   if (method == "showWindow") {
     ShowMainWindow();
     result->Success();
@@ -351,6 +442,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   if (message == WM_HOTKEY && static_cast<int>(wparam) == kHotkeyId) {
     Notify("screenshot");
+    return 0;
+  }
+  if (message == WM_CLIPBOARDUPDATE) {
+    Notify("clipboard");
     return 0;
   }
   if (message == kMouseHotkeyMessage) {

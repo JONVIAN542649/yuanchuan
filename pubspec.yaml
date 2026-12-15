@@ -1,7 +1,7 @@
 name: local_file_drop
 description: 原传 - 个人局域网原文件互传工具
 publish_to: none
-version: 0.7.0+31
+version: 0.8.0+32
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
@@ -31,3 +31,11 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    # 内置衬线字体：Claude（电脑）的正文 / Grok（手机）的标题都用它，
+    # 不依赖系统装没装宋体，两端效果一致。
+    - family: YuanSerif
+      fonts:
+        - asset: assets/fonts/NotoSerifSC-Regular.otf
+        - asset: assets/fonts/NotoSerifSC-SemiBold.otf
+          weight: 600

@@ -402,7 +402,10 @@ class TransferService : Service() {
         var startY = 0
         var moved = false
         var longPressed = false
+        var lastTapAt = 0L
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        // 单击要等一下，确认不是双击的第一下。
+        val singleTap = Runnable { ScreenCapture.request(this, ScreenCapture.MODE_SHOT) }
         val longPress = Runnable {
             if (!moved) {
                 longPressed = true
@@ -447,11 +450,19 @@ class TransferService : Service() {
                     bubble.animate().scaleX(1f).scaleY(1f).setDuration(220)
                         .setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
                     if (event.actionMasked == MotionEvent.ACTION_UP && !moved && !longPressed) {
+                        val now = android.os.SystemClock.uptimeMillis()
                         if (ScreenCapture.recording) {
+                            // 录屏中：点一下就结束。
                             ScreenCapture.stopRecording()
+                        } else if (now - lastTapAt < 250) {
+                            // 双击：打开原传。
+                            handler.removeCallbacks(singleTap)
+                            lastTapAt = 0L
+                            openApp()
                         } else {
-                            // 点一下：截屏发给电脑。
-                            ScreenCapture.request(this, ScreenCapture.MODE_SHOT)
+                            // 单击：截屏发给电脑（等 250ms 排除双击）。
+                            lastTapAt = now
+                            handler.postDelayed(singleTap, 250)
                         }
                     }
                     true

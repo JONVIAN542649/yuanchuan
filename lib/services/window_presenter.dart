@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ffi' as ffi;
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:ffi/ffi.dart';
@@ -598,5 +599,105 @@ class WindowPresenter with WindowListener {
         win32.GlobalFree(hGlobal);
       }
     }
+  }
+
+  /// 读剪贴板里的文件 / 图片，返回可发送的本地路径（没有返回空列表）。
+  /// - 资源管理器复制的文件（CF_HDROP）：原样返回路径；
+  /// - 截图 / 浏览器“复制图片”（CF_DIB）：转成 PNG 存到临时目录再返回。
+  static Future<List<String>> readClipboardFiles() async {
+    if (!Platform.isWindows) return const [];
+    final hwnd = _findFlutterWindow();
+    if (win32.OpenClipboard(hwnd) == 0) return const [];
+    try {
+      if (win32.IsClipboardFormatAvailable(win32.CF_HDROP) != 0) {
+        final handle = win32.GetClipboardData(win32.CF_HDROP);
+        if (handle == 0) return const [];
+        final count = win32.DragQueryFile(handle, 0xFFFFFFFF, ffi.nullptr, 0);
+        final paths = <String>[];
+        for (var i = 0; i < count; i++) {
+          final length = win32.DragQueryFile(handle, i, ffi.nullptr, 0);
+          final buffer = calloc<ffi.Uint16>(length + 1).cast<Utf16>();
+          try {
+            win32.DragQueryFile(handle, i, buffer, length + 1);
+            paths.add(buffer.toDartString());
+          } finally {
+            calloc.free(buffer);
+          }
+        }
+        return paths;
+      }
+      if (win32.IsClipboardFormatAvailable(win32.CF_DIB) == 0) return const [];
+      final handle = win32.GetClipboardData(win32.CF_DIB);
+      if (handle == 0) return const [];
+      final memory = ffi.Pointer<ffi.Void>.fromAddress(handle);
+      final size = win32.GlobalSize(memory);
+      final locked = win32.GlobalLock(memory);
+      if (locked.address == 0 || size < 40) return const [];
+      Uint8List dib;
+      try {
+        dib = Uint8List.fromList(locked.cast<ffi.Uint8>().asTypedList(size));
+      } finally {
+        win32.GlobalUnlock(memory);
+      }
+      final path = await _dibToPng(dib);
+      return path == null ? const [] : [path];
+    } finally {
+      win32.CloseClipboard();
+    }
+  }
+
+  /// CF_DIB（BITMAPINFOHEADER + 像素）→ PNG 文件。
+  static Future<String?> _dibToPng(Uint8List dib) async {
+    final header = ByteData.sublistView(dib);
+    final headerSize = header.getUint32(0, Endian.little);
+    final width = header.getInt32(4, Endian.little);
+    final rawHeight = header.getInt32(8, Endian.little);
+    final bits = header.getUint16(14, Endian.little);
+    final compression = header.getUint32(16, Endian.little);
+    if (width <= 0 || rawHeight == 0 || (bits != 32 && bits != 24)) return null;
+    final height = rawHeight.abs();
+    final topDown = rawHeight < 0;
+    var offset = headerSize;
+    if (compression == 3 && headerSize == 40) offset += 12; // BI_BITFIELDS 掩码
+    final stride = ((width * bits + 31) ~/ 32) * 4;
+    if (offset + stride * height > dib.length) return null;
+    final rgba = Uint8List(width * height * 4);
+    var anyAlpha = false;
+    for (var y = 0; y < height; y++) {
+      final row = topDown ? y : height - 1 - y;
+      final src = offset + row * stride;
+      for (var x = 0; x < width; x++) {
+        final s = src + x * (bits ~/ 8);
+        final d = (y * width + x) * 4;
+        rgba[d] = dib[s + 2];
+        rgba[d + 1] = dib[s + 1];
+        rgba[d + 2] = dib[s];
+        final a = bits == 32 ? dib[s + 3] : 255;
+        rgba[d + 3] = a;
+        if (a != 0) anyAlpha = true;
+      }
+    }
+    // 很多程序写 32 位但 alpha 全 0：当作不透明。
+    if (!anyAlpha) {
+      for (var i = 3; i < rgba.length; i += 4) {
+        rgba[i] = 255;
+      }
+    }
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+        rgba, width, height, ui.PixelFormat.rgba8888, completer.complete);
+    final image = await completer.future;
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    if (png == null) return null;
+    final dir = Directory(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}YuanChuan${Platform.pathSeparator}paste');
+    await dir.create(recursive: true);
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final file = File('${dir.path}${Platform.pathSeparator}图片_'
+        '${now.year}${two(now.month)}${two(now.day)}_${two(now.hour)}${two(now.minute)}${two(now.second)}.png');
+    await file.writeAsBytes(png.buffer.asUint8List(), flush: true);
+    return file.path;
   }
 }

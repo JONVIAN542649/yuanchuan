@@ -14,6 +14,7 @@ import '../services/app_state.dart';
 import '../services/chat_store.dart';
 import '../services/speed_monitor.dart';
 import '../services/update_service.dart';
+import '../services/tray_service.dart';
 import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
 import 'devices_page.dart' show showPairingDialog, firewallBanner;
@@ -255,7 +256,10 @@ class _Rail extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       width: 64,
-      color: context.canvas,
+      // Claude 的侧栏比内容区稍深一点，靠底色区分层次，不用重边框。
+      color: Color.alphaBlend(
+          context.ink.withValues(alpha: context.isDark ? 0.03 : 0.025),
+          context.canvas),
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
         children: [
@@ -389,7 +393,7 @@ class _RailButtonState extends State<_RailButton> {
                       width: 3,
                       height: widget.selected ? 22 : (_hover ? 8 : 0),
                       decoration: BoxDecoration(
-                        color: context.ink,
+                        color: context.accent,
                         borderRadius: const BorderRadius.horizontal(
                             right: Radius.circular(3)),
                       ),
@@ -468,9 +472,10 @@ class _PaneHeader extends StatelessWidget {
           Text(
             title,
             style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.3,
+              fontFamily: context.titleFont,
+              fontSize: 21,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.2,
               color: context.ink,
             ),
           ),
@@ -613,7 +618,7 @@ class _ConversationTileState extends State<_ConversationTile> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w600,
                               color: context.ink,
                             ),
                           ),
@@ -631,18 +636,14 @@ class _ConversationTileState extends State<_ConversationTile> {
                       children: [
                         Expanded(
                           child: Text(
-                            app.chatStore.unopenedCount(id) > 0
-                                ? '${app.chatStore.unopenedCount(id)} 个文件未查看'
-                                : (last == null ? '' : _preview(last)),
+                            last == null ? '' : _preview(last),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 12.5,
-                              color: app.chatStore.unopenedCount(id) > 0
-                                  ? const Color(0xFFE5484D)
-                                  : (last?.status == ChatStatus.failed
-                                      ? Colors.red.shade400
-                                      : context.subtle),
+                              color: last?.status == ChatStatus.failed
+                                  ? Colors.red.shade400
+                                  : context.subtle,
                             ),
                           ),
                         ),
@@ -830,8 +831,30 @@ class _DesktopChatState extends State<DesktopChat> {
       unawaited(_sendText());
       return KeyEventResult.handled;
     }
+    // Ctrl+V：剪贴板里是图片 / 文件就直接发；是文字就照常粘贴进输入框。
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.keyV &&
+        HardwareKeyboard.instance.isControlPressed) {
+      unawaited(_pasteMedia());
+    }
     return KeyEventResult.ignored;
   });
+
+  bool _pasting = false;
+
+  Future<void> _pasteMedia() async {
+    if (_pasting || !Platform.isWindows) return;
+    _pasting = true;
+    try {
+      final paths = await WindowPresenter.readClipboardFiles();
+      if (paths.isEmpty) return;
+      await _sendItems(() => app.gateway.itemsFromPaths(paths));
+    } catch (error) {
+      _toast('粘贴失败：$error');
+    } finally {
+      _pasting = false;
+    }
+  }
   final _listFocus = FocusNode();
   final _scroll = ScrollController();
   bool _dragging = false;
@@ -847,10 +870,37 @@ class _DesktopChatState extends State<DesktopChat> {
 
   AppState get app => widget.appState;
   String get _id => widget.device.device.id;
+  StreamSubscription<String>? _jumpSub;
+  String? _flashId;
+
+  /// 待处理列表里点了某条：滚到它的位置，闪一下提示。
+  Future<void> _jumpTo(String messageId) async {
+    final messages = app.chatStore.messagesOf(_id);
+    final index = messages.indexWhere((m) => m.id == messageId);
+    if (index < 0 || !_scroll.hasClients) return;
+    setState(() => _flashId = messageId);
+    // 倒序列表：从底部往上第 n 条。先估算位置跳过去，让它被建出来，再精确对齐。
+    final fromBottom = messages.length - 1 - index;
+    final estimate = (fromBottom * 90.0)
+        .clamp(0.0, _scroll.position.maxScrollExtent);
+    await _scroll.animateTo(estimate,
+        duration: const Duration(milliseconds: 360), curve: _ease);
+    final target = _itemKeys[messageId]?.currentContext;
+    if (target != null && target.mounted) {
+      await Scrollable.ensureVisible(target,
+          alignment: 0.4,
+          duration: const Duration(milliseconds: 320),
+          curve: _ease);
+    }
+    Timer(const Duration(milliseconds: 1600), () {
+      if (mounted && _flashId == messageId) setState(() => _flashId = null);
+    });
+  }
 
   @override
   void initState() {
     super.initState();
+    _jumpSub = _jumpRequests.stream.listen((id) => unawaited(_jumpTo(id)));
     app.chatStore.addListener(_onStore);
     _scroll.addListener(_onScroll);
     _focus.addListener(() {
@@ -866,6 +916,7 @@ class _DesktopChatState extends State<DesktopChat> {
 
   @override
   void dispose() {
+    _jumpSub?.cancel();
     app.chatStore.removeListener(_onStore);
     _scroll.dispose();
     _input.dispose();
@@ -1023,6 +1074,7 @@ class _DesktopChatState extends State<DesktopChat> {
         await Clipboard.setData(ClipboardData(text: buffer.toString()));
       } else if (files.isNotEmpty) {
         await WindowPresenter.copyFilesToClipboard(files);
+        app.markFilesUsed(files);
       }
       _toast('已复制 ${messages.length} 条');
       setState(_selected.clear);
@@ -1220,7 +1272,8 @@ class _DesktopChatState extends State<DesktopChat> {
                         appState: app,
                         message: message,
                         grouped: grouped,
-                        selected: _selected.contains(message.id),
+                        selected: _selected.contains(message.id) ||
+                            _flashId == message.id,
                         selecting: _selecting,
                       ),
                     ],
@@ -1263,7 +1316,7 @@ class _DesktopChatState extends State<DesktopChat> {
               borderRadius: BorderRadius.circular(compact ? 18 : 24),
               border: Border.all(
                 color: _focused
-                    ? context.ink.withValues(alpha: dark ? 0.35 : 0.22)
+                    ? context.ink.withValues(alpha: dark ? 0.28 : 0.18)
                     : context.line,
               ),
               boxShadow: [
@@ -1288,7 +1341,10 @@ class _DesktopChatState extends State<DesktopChat> {
                   keyboardType: TextInputType.multiline,
                   onChanged: (_) => setState(() {}),
                   style: TextStyle(
-                      fontSize: 14.5, height: 1.5, color: context.ink),
+                      fontFamily: context.bodyFont,
+                      fontSize: 15,
+                      height: 1.55,
+                      color: context.ink),
                   decoration: InputDecoration(
                     hintText: '发消息给 $name',
                     hintStyle: TextStyle(color: context.subtle),
@@ -1420,8 +1476,9 @@ class _ChatHeader extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-                fontSize: 15.5,
-                fontWeight: FontWeight.w700,
+                fontFamily: context.titleFont,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
                 color: context.ink),
           ),
         ),
@@ -1462,7 +1519,11 @@ class _ChatHeader extends StatelessWidget {
             ),
           Align(
             alignment: Alignment.centerRight,
-            child: Builder(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _UnusedButton(appState: appState, device: device),
+                Builder(
               builder: (buttonContext) => _IconAction(
                 icon: Icons.more_horiz_rounded,
                 tooltip: '更多',
@@ -1474,12 +1535,168 @@ class _ChatHeader extends StatelessWidget {
                 },
               ),
             ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 }
+
+/// 顶栏的 ✓：还有没用过的收到文件时显示数量，点开是待处理列表。
+class _UnusedButton extends StatelessWidget {
+  const _UnusedButton({required this.appState, required this.device});
+
+  final AppState appState;
+  final DiscoveredDevice device;
+
+  @override
+  Widget build(BuildContext context) {
+    final unused = appState.chatStore.unusedOf(device.device.id);
+    final count = unused.length;
+    return Tooltip(
+      message: count == 0 ? '收到的文件都用过了' : '$count 个文件还没用',
+      waitDuration: const Duration(milliseconds: 300),
+      child: Pressable(
+        scale: 0.86,
+        onTap: count == 0
+            ? null
+            : () => unawaited(showUnusedSheet(context, appState, device)),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          height: 30,
+          padding: EdgeInsets.symmetric(horizontal: count == 0 ? 6 : 10),
+          margin: const EdgeInsets.only(right: 2),
+          decoration: BoxDecoration(
+            color: count == 0 ? Colors.transparent : context.chip,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                count == 0
+                    ? Icons.check_circle_outline_rounded
+                    : Icons.check_circle_rounded,
+                size: 18,
+                color: count == 0 ? context.subtle : context.accent,
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 220),
+                child: count == 0
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.only(left: 5),
+                        child: Text('$count',
+                            style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: context.ink)),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 待处理列表：所有还没用过的收到文件。可以全部标已用、勾选几个标已用，
+/// 或者点某一条直接跳到聊天里的位置。
+Future<void> showUnusedSheet(
+    BuildContext context, AppState app, DiscoveredDevice device) async {
+  final store = app.chatStore;
+  final picked = <String>{};
+  final jumpTo = await showDialog<String>(
+    context: context,
+    builder: (dialogContext) => AnimatedBuilder(
+      animation: store,
+      builder: (dialogContext, _) {
+        final items = store.unusedOf(device.device.id);
+        return StatefulBuilder(
+          builder: (dialogContext, setLocal) => AlertDialog(
+            title: Text('还没用过的文件（${items.length}）'),
+            contentPadding: const EdgeInsets.fromLTRB(12, 16, 12, 0),
+            content: SizedBox(
+              width: 420,
+              height: 380,
+              child: items.isEmpty
+                  ? const Center(child: Text('都处理完了'))
+                  : ListView.builder(
+                      itemCount: items.length,
+                      itemBuilder: (context, index) {
+                        final message = items[index];
+                        final checked = picked.contains(message.id);
+                        final thumb = messageImage(message,
+                            maxWidth: 44,
+                            maxHeight: 44,
+                            radius: BorderRadius.circular(8));
+                        return ListTile(
+                          dense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 4),
+                          leading: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Checkbox(
+                                value: checked,
+                                onChanged: (value) => setLocal(() => value == true
+                                    ? picked.add(message.id)
+                                    : picked.remove(message.id)),
+                              ),
+                              SizedBox(
+                                width: 44,
+                                height: 44,
+                                child: thumb ??
+                                    Icon(_fileIcon(message.fileName),
+                                        color: context.subtle),
+                              ),
+                            ],
+                          ),
+                          title: Text(message.fileName ?? '文件',
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                          subtitle: Text(
+                              '${_dayLabel(message.timestamp)} ${_clock(message.timestamp)} · ${formatBytes(message.size)}'),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          // 点这一条：关掉列表，跳到聊天里它的位置。
+                          onTap: () => Navigator.pop(dialogContext, message.id),
+                        );
+                      },
+                    ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: picked.isEmpty
+                    ? null
+                    : () {
+                        store.markUsed(picked);
+                        setLocal(picked.clear);
+                      },
+                child: Text(
+                    picked.isEmpty ? '选中的标为已用' : '将选中的 ${picked.length} 个标为已用'),
+              ),
+              FilledButton(
+                onPressed: items.isEmpty
+                    ? null
+                    : () {
+                        store.markUsed(items.map((m) => m.id));
+                        Navigator.pop(dialogContext);
+                      },
+                child: const Text('全部标为已用'),
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+  if (jumpTo != null) _jumpRequests.add(jumpTo);
+}
+
+/// 列表里点了某条：聊天区收到后滚动过去并闪一下。
+final _jumpRequests = StreamController<String>.broadcast();
 
 class _EmptyChat extends StatelessWidget {
   const _EmptyChat({required this.appState, required this.device});
@@ -1503,8 +1720,9 @@ class _EmptyChat extends StatelessWidget {
             const SizedBox(height: 14),
             Text(device.device.name,
                 style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
+                    fontFamily: context.titleFont,
+                    fontSize: 24,
+                    fontWeight: FontWeight.w600,
                     color: context.ink)),
             const SizedBox(height: 6),
             Text('发消息，或把文件拖进来',
@@ -1533,7 +1751,8 @@ class _DateDivider extends StatelessWidget {
             child: Text(_dayLabel(time),
                 style: TextStyle(
                     fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.6,
+                    fontWeight: FontWeight.w500,
                     color: context.subtle)),
           ),
           Expanded(child: Divider(height: 1, color: context.line)),
@@ -1612,6 +1831,7 @@ class _MessageViewState extends State<_MessageView>
         await Clipboard.setData(ClipboardData(text: m.textContent ?? ''));
       } else {
         await WindowPresenter.copyFilesToClipboard([localPathOf(m)!]);
+        widget.appState.markFilesUsed([localPathOf(m)!]);
       }
       if (!mounted) return;
       setState(() => _copied = true);
@@ -1701,7 +1921,6 @@ class _MessageViewState extends State<_MessageView>
           );
     final fade = CurvedAnimation(parent: _enter, curve: _ease);
     final spring = CurvedAnimation(parent: _enter, curve: Curves.easeOutBack);
-    final unopened = m.unopened;
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
@@ -1729,17 +1948,6 @@ class _MessageViewState extends State<_MessageView>
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // 收到、还没打开过的文件：左侧一条竖线，点开后自动消失。
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 300),
-                    width: unopened ? 3 : 0,
-                    height: 40,
-                    margin: EdgeInsets.only(right: unopened ? 10 : 0, top: 2),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFE5484D),
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                  ),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: sending
@@ -1765,10 +1973,10 @@ class _MessageViewState extends State<_MessageView>
     if (m.kind == ChatKind.text) {
       return Container(
         constraints: const BoxConstraints(maxWidth: 560),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
         decoration: BoxDecoration(
-          color: context.chip,
-          borderRadius: BorderRadius.circular(20),
+          color: context.bubbleSend,
+          borderRadius: BorderRadius.circular(18),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1776,8 +1984,11 @@ class _MessageViewState extends State<_MessageView>
           children: [
             SelectableText(
               m.textContent ?? m.fileName ?? '',
-              style:
-                  TextStyle(fontSize: 15, height: 1.55, color: context.ink),
+              style: TextStyle(
+                  fontFamily: context.bodyFont,
+                  fontSize: 15.5,
+                  height: 1.6,
+                  color: context.ink),
             ),
             ..._status(record),
           ],
@@ -1799,7 +2010,11 @@ class _MessageViewState extends State<_MessageView>
         if (m.kind == ChatKind.text)
           SelectableText(
             m.textContent ?? m.fileName ?? '',
-            style: TextStyle(fontSize: 15, height: 1.65, color: context.ink),
+            style: TextStyle(
+                fontFamily: context.bodyFont,
+                fontSize: 15.5,
+                height: 1.75,
+                color: context.ink),
           )
         else
           _attachment(),
@@ -1901,18 +2116,42 @@ class _MessageViewState extends State<_MessageView>
     ];
   }
 
+  bool _draggingOut = false;
+
+  /// 按住图片 / 文件拖出窗口：拖到桌面、微信、资源管理器都行。
+  Future<void> _dragOut() async {
+    final path = localPathOf(m);
+    if (path == null || _draggingOut || !Platform.isWindows) return;
+    _draggingOut = true;
+    try {
+      final dropped = await TrayService.instance.dragFiles([path]);
+      if (dropped) widget.appState.markFilesUsed([path]);
+    } finally {
+      _draggingOut = false;
+    }
+  }
+
   Widget _attachment() {
     final clickable = m.finalized && canOpenMessage(m);
+    final draggable = m.finalized && localPathOf(m) != null;
     final image = messageImage(m, onError: _fileCard);
     final child = image ?? _fileCard();
     return _HoverLift(
       hover: _hover && clickable,
-      child: GestureDetector(
-        onTap: clickable ? () => unawaited(_open()) : null,
-        child: MouseRegion(
-          cursor:
-              clickable ? SystemMouseCursors.click : SystemMouseCursors.basic,
-          child: child,
+      child: Tooltip(
+        message: draggable ? '点击打开 · 按住拖出' : '',
+        waitDuration: const Duration(milliseconds: 800),
+        child: GestureDetector(
+          onTap: clickable ? () => unawaited(_open()) : null,
+          onPanStart: draggable ? (_) => unawaited(_dragOut()) : null,
+          child: MouseRegion(
+            cursor: draggable
+                ? SystemMouseCursors.grab
+                : (clickable
+                    ? SystemMouseCursors.click
+                    : SystemMouseCursors.basic),
+            child: child,
+          ),
         ),
       ),
     );
@@ -1920,7 +2159,6 @@ class _MessageViewState extends State<_MessageView>
 
   Widget _fileCard() {
     final isImage = m.kind == ChatKind.image;
-    final unopened = m.unopened;
     return Container(
       width: 300,
       padding: const EdgeInsets.all(12),
@@ -1961,14 +2199,6 @@ class _MessageViewState extends State<_MessageView>
                     Text(formatBytes(m.size),
                         style:
                             TextStyle(fontSize: 11.5, color: context.subtle)),
-                    if (unopened) ...[
-                      const SizedBox(width: 8),
-                      const Text('未查看',
-                          style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFFE5484D))),
-                    ],
                   ],
                 ),
               ],
@@ -2486,8 +2716,9 @@ class _FavoriteCardState extends State<_FavoriteCard> {
                 Expanded(
                   child: Text(m.note ?? '',
                       style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
+                          fontFamily: context.titleFont,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
                           color: context.ink)),
                 ),
                 AnimatedOpacity(

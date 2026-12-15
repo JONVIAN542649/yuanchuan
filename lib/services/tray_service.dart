@@ -38,7 +38,7 @@ class TrayService {
     return _started;
   }
 
-  Future<T?> _call<T>(String method, [Map<String, Object?>? arguments]) async {
+  Future<T?> _call<T>(String method, [Object? arguments]) async {
     if (!supported) return null;
     try {
       return await _channel.invokeMethod<T>(method, arguments);
@@ -69,6 +69,13 @@ class TrayService {
   /// 鼠标侧键截图：0 关闭，1 后退侧键，2 前进侧键。
   Future<bool> setMouseHotkey(int button) async =>
       await _call<bool>('setMouseHotkey', {'button': button}) ?? false;
+
+  /// 把文件拖出窗口（到桌面、微信、资源管理器）。拖放结束后返回是否放下。
+  Future<bool> dragFiles(List<String> paths) async =>
+      await _call<bool>('dragFiles', paths) ?? false;
+
+  /// 开始监听系统剪贴板变化（事件 "clipboard"）。
+  void watchClipboard() => unawaited(_call<void>('watchClipboard'));
 
   /// 退出保底：原生端 4 秒后强制结束进程。
   void armExitFallback() => unawaited(_call<void>('armExit'));

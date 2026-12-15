@@ -165,9 +165,10 @@ class DevicesPage extends StatelessWidget {
                                   appState.identityService.identity.name,
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontSize: 17,
-                                      fontWeight: FontWeight.w700,
+                                  style: TextStyle(
+                                      fontFamily: context.titleFont,
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w600,
                                       height: 1.25),
                                 ),
                                 const SizedBox(height: 3),
@@ -254,11 +255,12 @@ class DevicesPage extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 24),
-                  const Text('信任设备',
+                  Text('信任设备',
                       style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: null)),
+                          fontFamily: context.titleFont,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w600,
+                          color: context.ink)),
                   const SizedBox(height: 12),
                   if (devices.isEmpty)
                     const Card(

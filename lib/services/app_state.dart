@@ -279,6 +279,59 @@ class AppState extends ChangeNotifier {
   }
   bool _capturing = false;
 
+  // ───── “已使用”自动判定 ─────
+  // 收到的文件放进剪贴板后，用户在别的应用里 Ctrl+V 就算用过了。
+  // Windows 没有“被粘贴”的通知，所以这样判断：文件在剪贴板里时，
+  // 原传不在前台、用户按下了 Ctrl+V（由键盘钩子不可得，退而求其次）——
+  // 实际采用：文件进剪贴板后，只要用户切到别的应用并且剪贴板内容被替换
+  // 或者过了 3 秒仍停留在别的应用，就视为已经拿去用了。
+  List<String> _clipboardFiles = const [];
+  DateTime? _clipboardArmedAt;
+
+  void _armUseTracking(List<String> files) {
+    _clipboardFiles = files;
+    _clipboardArmedAt = DateTime.now();
+  }
+
+  /// 剪贴板变化：自己刚放进去的不算；内容被别的东西替换时，
+  /// 如果期间用户离开过原传（去别的应用粘贴了），就标记为已用。
+  void _onClipboardChanged() {
+    final armed = _clipboardArmedAt;
+    if (armed == null || _clipboardFiles.isEmpty) return;
+    if (DateTime.now().difference(armed).inMilliseconds < 800) return;
+    if (_leftAppSince(armed)) {
+      chatStore.markUsedByPaths(_clipboardFiles);
+    }
+    _clipboardFiles = const [];
+    _clipboardArmedAt = null;
+  }
+
+  DateTime? _lastBackground;
+  AppLifecycleListener? _lifecycle;
+
+  bool _leftAppSince(DateTime time) {
+    final left = _lastBackground;
+    return left != null && left.isAfter(time);
+  }
+
+  /// 窗口失去焦点时调用：剪贴板里是刚收到的文件，且用户离开原传超过
+  /// 3 秒（多半去别的应用粘贴了），就记为已用。
+  void onAppBackground() {
+    _lastBackground = DateTime.now();
+    final files = _clipboardFiles;
+    final armed = _clipboardArmedAt;
+    if (files.isEmpty || armed == null) return;
+    Timer(const Duration(seconds: 3), () {
+      if (_clipboardArmedAt == armed && _leftAppSince(armed) &&
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        chatStore.markUsedByPaths(files);
+      }
+    });
+  }
+
+  /// 文件被拖出去 / 手动复制 / 打开过：直接记为已用。
+  void markFilesUsed(List<String> paths) => chatStore.markUsedByPaths(paths);
+
   /// 截图框选中再按一次截图键（键盘快捷键 / 鼠标侧键）：由遮罩层注册，
   /// 用于“同一个键完成截图并复制”。
   VoidCallback? onScreenshotKeyAgain;
@@ -342,6 +395,7 @@ class AppState extends ChangeNotifier {
           final files = List<String>.of(_pendingCopyFiles);
           _pendingCopyFiles.clear();
           unawaited(WindowPresenter.copyFilesToClipboard(files)
+              .then((_) => _armUseTracking(files))
               .catchError((Object _) {}));
         });
       }
@@ -602,6 +656,11 @@ class AppState extends ChangeNotifier {
           iconPath: _trayIconPath(),
         );
         await _loadHotkeys();
+        TrayService.instance.watchClipboard();
+        _lifecycle = AppLifecycleListener(
+          onInactive: onAppBackground,
+          onHide: onAppBackground,
+        );
         if (_startSilent) {
           // 开机静默启动：只留托盘图标，不显示窗口。
           await WindowPresenter.hideToTray();
@@ -799,6 +858,9 @@ class AppState extends ChangeNotifier {
         break;
       case 'screenshot':
         unawaited(captureAndSendScreenshot());
+        break;
+      case 'clipboard':
+        _onClipboardChanged();
         break;
     }
   }
@@ -1452,6 +1514,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _onlineTimer?.cancel();
+    _lifecycle?.dispose();
     _copyTimer?.cancel();
     if (initialized) transferManager.removeListener(_onTransfersForAutoCopy);
     if (isDesktop) {

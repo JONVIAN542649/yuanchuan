@@ -497,7 +497,6 @@ class _ChatPageState extends State<ChatPage> {
         ],
       ),
     );
-    final unopened = message.unopened;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Column(
@@ -508,14 +507,6 @@ class _ChatPageState extends State<ChatPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              if (unopened)
-                Container(
-                  width: 8,
-                  height: 8,
-                  margin: const EdgeInsets.only(right: 6),
-                  decoration: const BoxDecoration(
-                      color: Color(0xFFE5484D), shape: BoxShape.circle),
-                ),
               Flexible(child: bubble),
             ],
           ),
@@ -660,14 +651,6 @@ class _ChatPageState extends State<ChatPage> {
                   ? Colors.white70
                   : const Color(0xFF71767B)),
         ),
-        if (message.unopened) ...[
-          const SizedBox(width: 6),
-          const Text('未查看',
-              style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFFE5484D))),
-        ],
       ],
     );
   }

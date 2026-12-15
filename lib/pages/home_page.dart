@@ -362,8 +362,9 @@ class _TopBar extends StatelessWidget {
               title,
               key: ValueKey(title),
               style: TextStyle(
-                fontSize: showBrand ? 20 : 22,
-                fontWeight: FontWeight.w700,
+                fontFamily: context.titleFont,
+                fontSize: showBrand ? 22 : 24,
+                fontWeight: FontWeight.w600,
                 letterSpacing: -0.2,
                 color: context.ink,
               ),
