@@ -5,9 +5,10 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'windows_setup.dart';
 
 /// 远程桌面（电脑端）：内置 Apollo 0.4.6（GPL-3.0，源码见
 /// https://github.com/ClassicOldSong/Apollo/tree/v0.4.6），原传负责：
@@ -77,7 +78,7 @@ class RemoteDesktopService {
 
   // ───────────── 安装 ─────────────
 
-  /// 静默安装（弹一次 Windows 授权）。装完自动写配置并启动。
+  /// 静默安装（弹一次 Windows 授权）。装完写入配置，保持服务关闭。
   /// 返回 null 表示成功，否则是失败原因。
   Future<String?> install() async {
     if (!supported) return '只支持 Windows';
@@ -91,7 +92,7 @@ class RemoteDesktopService {
       return '安装包校验失败，可能已损坏，请重新安装原传';
     }
     final creds = await _credentials();
-    // 一次提权里做完：静默安装 → 停服务 → 写配置 → 设账号 → 启服务。
+    // 一次授权完成安装、配置和停止服务。
     final script = StringBuffer()
       ..writeln("\$ErrorActionPreference = 'Continue'")
       ..writeln(
@@ -103,15 +104,12 @@ class RemoteDesktopService {
       ..writeln(_serviceSetupScript)
       ..writeln("Stop-Service -Name 'ApolloService' -ErrorAction SilentlyContinue")
       ..writeln('\$global:LASTEXITCODE = 0');
-    final code = await _runElevated(script.toString(),
+    final code = await WindowsSetup.run(script.toString(),
         timeout: const Duration(minutes: 5));
     if (code == 1223) return '没有授权（在 Windows 弹窗里点了“否”）';
     if (code != 0) return '安装失败（代码 $code）';
     if (!installed) return '安装程序已运行，但没有找到 Apollo，请重试';
-    // 服务起来需要一点时间。
-    for (var i = 0; i < 20 && !await _webAlive(); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    }
+    // 安装后服务保持关闭，用户点“开启”时再等待就绪。
     return null;
   }
 
@@ -126,7 +124,7 @@ class RemoteDesktopService {
           "& '${_ps(_exe)}' --creds '${_ps(creds.$1)}' '${_ps(creds.$2)}' | Out-Null")
       ..writeln(_serviceSetupScript)
       ..writeln('\$global:LASTEXITCODE = 0');
-    final code = await _runElevated(script.toString());
+    final code = await WindowsSetup.run(script.toString());
     if (code == 1223) return '没有授权';
     return code == 0 ? null : '修复失败（代码 $code）';
   }
@@ -139,14 +137,14 @@ class RemoteDesktopService {
       'origin_web_ui_allowed = pc',
       'min_log_level = info',
     ];
-    final body = lines.join('`r`n');
+    final body = lines.map(WindowsSetup.quote).join(', ');
     return [
       "New-Item -ItemType Directory -Force -Path '${_ps(_configDir)}' | Out-Null",
       "\$conf = '${_ps(_configFile)}'",
       // 保留用户在 Apollo 里改过的其它设置，只覆盖我们关心的几项。
       "\$keep = @()",
-      "if (Test-Path \$conf) { \$keep = Get-Content \$conf | Where-Object { \$_ -notmatch '^(sunshine_name|encoder|origin_web_ui_allowed|min_log_level)\\s*=' } }",
-      "\$new = \"$body\" -split '`r`n'",
+      "if (Test-Path \$conf) { \$keep = @(Get-Content \$conf | Where-Object { \$_ -notmatch '^(sunshine_name|encoder|origin_web_ui_allowed|min_log_level)\\s*=' }) }",
+      "\$new = @($body)",
       "Set-Content -Path \$conf -Value (\$keep + \$new) -Encoding UTF8",
     ].join('\n');
   }
@@ -210,7 +208,7 @@ class RemoteDesktopService {
       if (!await _webAlive()) return null;
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
-    return null;
+    return '远程桌面服务仍在运行（代码 $result），请刷新状态后重试';
   }
 
   Future<int> _sc(List<String> args) async {
@@ -337,62 +335,6 @@ class RemoteDesktopService {
   // ───────────── 工具 ─────────────
 
   static String _ps(String text) => text.replaceAll("'", "''");
-
-  /// 通过 UAC 以管理员身份跑一段 PowerShell；返回退出码（1223 = 用户拒绝）。
-  static const _native = MethodChannel('yuanchuan/native');
-
-  /// 以管理员身份跑一段 PowerShell，只弹一次 UAC；返回退出码（1223 = 用户拒绝）。
-  /// 脚本写成带 BOM 的 UTF-8 .ps1 文件（中文路径不乱码），由原生代码直接提权运行，
-  /// 结束时把退出码写进 .done 文件，这边轮询。
-  static Future<int> _runElevated(String script,
-      {Duration timeout = const Duration(minutes: 2)}) async {
-    final dir = await Directory.systemTemp.createTemp('yuanchuan-remote-');
-    final ps1 = File(p.join(dir.path, 'setup.ps1'));
-    final done = File(p.join(dir.path, 'setup.done'));
-    final wrapped = '\$code = 0\r\n'
-        'try {\r\n& {\r\n$script\r\n}\r\n\$code = \$LASTEXITCODE; if (\$code -eq \$null) { \$code = 0 }\r\n'
-        '} catch { \$code = 1 }\r\n'
-        "Set-Content -LiteralPath '${_ps(done.path)}' -Value \$code -Encoding ASCII\r\n";
-    await ps1.writeAsBytes([0xEF, 0xBB, 0xBF, ...utf8.encode(wrapped)]);
-    final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
-    final powershell =
-        p.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    try {
-      final started = await _native.invokeMethod<int>('runElevated', {
-        'file': powershell,
-        'params':
-            '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${ps1.path}"',
-      });
-      if (started != 0) return started ?? -1;
-      final deadline = DateTime.now().add(timeout);
-      while (DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        if (done.existsSync()) {
-          final text = done.readAsStringSync().trim();
-          return int.tryParse(text) ?? 0;
-        }
-      }
-      return -1;
-    } catch (_) {
-      return -1;
-    } finally {
-      unawaited(Future<void>.delayed(const Duration(seconds: 2), () async {
-        try {
-          await dir.delete(recursive: true);
-        } catch (_) {}
-      }));
-    }
-  }
-
-  static List<int> _utf16le(String text) {
-    final bytes = <int>[];
-    for (final unit in text.codeUnits) {
-      bytes
-        ..add(unit & 0xff)
-        ..add(unit >> 8);
-    }
-    return bytes;
-  }
 }
 
 enum RemoteStatus {

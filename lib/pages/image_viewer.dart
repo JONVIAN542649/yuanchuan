@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 // Keep the Material API used by this Flutter stable project.
@@ -157,7 +156,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
       } catch (_) {}
     }
     if (device == null) {
-      _toast(context, '已保存：$path');
+      if (mounted) _toast(context, '已保存：$path');
       return;
     }
     final items = await app.gateway.itemsFromPaths([path]);

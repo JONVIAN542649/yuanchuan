@@ -36,30 +36,30 @@ class ParsedShare {
   final String? pwd;
 }
 
-final _urlRegex = RegExp(r'https?://[^\s<>"]+');
-final _quarkRegex = RegExp(r'pan\.quark\.cn/s/([A-Za-z0-9]+)', caseSensitive: false);
-final _xunleiRegex = RegExp(r'pan\.xunlei\.com/s/([A-Za-z0-9_-]+)', caseSensitive: false);
-final _baiduRegex = RegExp(r'pan\.baidu\.com/s/(1[A-Za-z0-9_-]+)', caseSensitive: false);
+final _shareUrl = RegExp(
+  r'https?://pan\.(quark\.cn|xunlei\.com|baidu\.com)/s/([A-Za-z0-9_-]+)',
+  caseSensitive: false,
+);
 final _pwdInUrl = RegExp(r'[?&]pwd=([A-Za-z0-9]+)');
 final _pwdInText = RegExp(r'(?:提取码|访问码|密码)\s*[：:]\s*([A-Za-z0-9]{4,8})');
 
 ParsedShare? parseShareLink(String text) {
-  final match = _urlRegex.firstMatch(text.trim());
-  if (match == null) return null;
-  var url = match.group(0)!;
-  url = url.replaceAll(RegExp(r'[。，,；;)\]}"' "'" r']+$'), '');
-  String? pwd() =>
-      _pwdInUrl.firstMatch(url)?.group(1) ?? _pwdInText.firstMatch(text)?.group(1);
-  final quark = _quarkRegex.firstMatch(url);
-  if (quark != null) return ParsedShare(NetdiskPlatform.quark, quark.group(1)!, pwd());
-  final xunlei = _xunleiRegex.firstMatch(url);
-  if (xunlei != null) {
-    return ParsedShare(NetdiskPlatform.xunlei, xunlei.group(1)!, pwd());
-  }
-  final baidu = _baiduRegex.firstMatch(url);
-  if (baidu != null) {
-    // 百度接口用的 surl 不带开头的 “1”。
-    return ParsedShare(NetdiskPlatform.baidu, baidu.group(1)!.substring(1), pwd());
+  for (final match in _shareUrl.allMatches(text)) {
+    final domain = match.group(1)!.toLowerCase();
+    final id = match.group(2)!;
+    final query = text.substring(match.end).split(RegExp(r'[\s，。；]')).first;
+    final pwd = _pwdInUrl.firstMatch(query)?.group(1) ??
+        _pwdInText.firstMatch(text)?.group(1);
+    switch (domain) {
+      case 'quark.cn':
+        return ParsedShare(NetdiskPlatform.quark, id, pwd);
+      case 'xunlei.com':
+        return ParsedShare(NetdiskPlatform.xunlei, id, pwd);
+      case 'baidu.com':
+        if (id.startsWith('1') && id.length > 1) {
+          return ParsedShare(NetdiskPlatform.baidu, id.substring(1), pwd);
+        }
+    }
   }
   return null;
 }
@@ -335,19 +335,20 @@ class NetdiskAccounts {
 
   static const _storage = FlutterSecureStorage();
   final Map<NetdiskPlatform, String> _cache = {};
-  bool _loaded = false;
+  Future<void>? _loading;
+  Future<void> _writes = Future.value();
 
   String _key(NetdiskPlatform platform) => 'netdisk.${platform.name}';
 
-  Future<void> _load() async {
-    if (_loaded) return;
+  Future<void> _load() => _loading ??= _readAccounts();
+
+  Future<void> _readAccounts() async {
     for (final platform in NetdiskPlatform.values) {
       try {
         final value = await _storage.read(key: _key(platform));
         if (value != null && value.isNotEmpty) _cache[platform] = value;
       } catch (_) {}
     }
-    _loaded = true;
   }
 
   Future<String> get(NetdiskPlatform platform) async {
@@ -355,19 +356,25 @@ class NetdiskAccounts {
     return _cache[platform] ?? '';
   }
 
-  Future<void> set(NetdiskPlatform platform, String value) async {
-    await _load();
-    if (value.isEmpty) {
-      _cache.remove(platform);
+  Future<void> set(NetdiskPlatform platform, String value, {String? expected}) {
+    final write = _writes.then((_) async {
+      await _load();
+      // 续期请求可能晚于退出或换号返回，不允许它恢复旧账号。
+      if (expected != null && (_cache[platform] ?? '') != expected) return;
       try {
-        await _storage.delete(key: _key(platform));
-      } catch (_) {}
-      return;
-    }
-    _cache[platform] = value;
-    try {
-      await _storage.write(key: _key(platform), value: value);
-    } catch (_) {}
+        if (value.isEmpty) {
+          await _storage.delete(key: _key(platform));
+          _cache.remove(platform);
+        } else {
+          await _storage.write(key: _key(platform), value: value);
+          _cache[platform] = value;
+        }
+      } catch (_) {
+        throw NetdiskException('无法更新本机加密存储，请重试');
+      }
+    });
+    _writes = write.catchError((Object _) {});
+    return write;
   }
 }
 

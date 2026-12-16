@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -9,31 +10,33 @@ import 'package:local_file_drop/services/relay_service.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late Process relay;
-  const port = 48660;
+  Process? relay;
+  late int port;
   const host = '127.0.0.1';
 
   setUpAll(() async {
     final python = await _resolvePython();
-    relay = await Process.start(
+    final process = await Process.start(
       python,
       ['tool/relay.py'],
-      environment: {'YUANCHUAN_RELAY_PORT': '$port'},
+      environment: {'YUANCHUAN_RELAY_HOST': host, 'YUANCHUAN_RELAY_PORT': '0'},
     );
-    for (var attempt = 0; attempt < 50; attempt++) {
-      try {
-        final probe = await Socket.connect(host, port);
-        unawaited(probe.close());
-        return;
-      } catch (_) {
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-      }
-    }
-    fail('本地中继服务未能启动');
+    relay = process;
+    process.stderr.transform(utf8.decoder).listen(stderr.write);
+    // 等操作系统分配端口，既避免固定端口冲突，也不用猜测启动耗时。
+    final line = await process.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .first
+        .timeout(const Duration(seconds: 15));
+    port = int.parse(line);
   });
 
-  tearDownAll(() {
-    relay.kill();
+  tearDownAll(() async {
+    final process = relay;
+    if (process == null) return;
+    process.kill();
+    await process.exitCode.timeout(const Duration(seconds: 5));
   });
 
   test('key 规则：数据房间按设备 id、配对房间按令牌', () {
@@ -118,11 +121,28 @@ void main() {
 }
 
 Future<String> _resolvePython() async {
-  for (final candidate in const ['python3', 'python']) {
+  for (final candidate in [
+    if (Platform.isWindows) ['py', '-3'],
+    ['python3'],
+    ['python'],
+  ]) {
     try {
-      final result = await Process.run(candidate, const ['--version']);
-      if (result.exitCode == 0) return candidate;
+      // Windows 的 python.exe 有时只是商店别名。使用解释器真路径，
+      // 这样 teardown 也能正确关闭服务进程，避免只停止启动器。
+      final result = await Process.run(
+          candidate.first,
+          [
+            ...candidate.skip(1),
+            '-c',
+            'import sys; print(sys.executable) if sys.version_info >= (3, 9) else sys.exit(1)',
+          ],
+          environment: {'PYTHONIOENCODING': 'utf-8'},
+          stdoutEncoding: utf8);
+      final executable = result.stdout.toString().trim();
+      if (result.exitCode == 0 && File(executable).existsSync()) {
+        return executable;
+      }
     } catch (_) {}
   }
-  fail('未找到 python3/python，无法启动 tool/relay.py');
+  fail('未找到 Python 3.9+（py、python3 或 python），无法启动 tool/relay.py');
 }

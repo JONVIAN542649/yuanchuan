@@ -13,10 +13,12 @@ class DiscoveryService {
   DiscoveryService({
     required this.identity,
     required this.onDevice,
+    this.port = transferPort,
     this.prefixLookup = lookupIpv4Prefixes,
   });
 
   final DeviceIdentity identity;
+  final int port;
   final void Function(DiscoveredDevice device) onDevice;
 
   /// 可注入：返回本机 IPv4 → 前缀长度；测试可替掉。
@@ -69,7 +71,7 @@ class DiscoveryService {
       'id': identity.id,
       'name': identity.name,
       'publicKey': identity.publicKeyBase64,
-      'port': transferPort,
+      'port': port,
       'platform': Platform.operatingSystem,
     }));
     final targets = <String, InternetAddress>{

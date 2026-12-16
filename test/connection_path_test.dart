@@ -2,6 +2,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:local_file_drop/services/connection_path.dart';
 
 void main() {
+  test('竞速超时后，每条迟到的成功连接只关闭一次', () async {
+    final closed = <String>[];
+    final result = await ConnectionPathMemory().race<String>(
+      direct: () =>
+          Future.delayed(const Duration(milliseconds: 20), () => 'direct'),
+      relay: () =>
+          Future.delayed(const Duration(milliseconds: 30), () => 'relay'),
+      onLose: closed.add,
+      overallTimeout: const Duration(milliseconds: 2),
+    );
+    expect(result, isNull);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(closed, unorderedEquals(['direct', 'relay']));
+  });
+
   test('直连先成功则选用直连并记住', () async {
     final memory = ConnectionPathMemory();
     final losers = <String>[];

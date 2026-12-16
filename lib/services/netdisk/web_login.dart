@@ -30,25 +30,43 @@ class NetdiskWebLogin {
 
   static bool get supported => Platform.isWindows;
 
-  /// 打开登录窗口。成功返回显示名；用户关掉窗口返回 null；出错抛 [NetdiskException]。
-  static Future<String?> login(NetdiskPlatform platform) async {
+  static final _active = <NetdiskPlatform>{};
+
+  static Future<T> _exclusive<T>(
+      NetdiskPlatform platform, Future<T> Function() action) async {
+    if (!_active.add(platform)) throw NetdiskException('请先关闭已打开的网盘窗口');
+    try {
+      return await action();
+    } finally {
+      _active.remove(platform);
+    }
+  }
+
+  static Future<void> logout(NetdiskPlatform platform) =>
+      _exclusive(platform, () async {
+        await NetdiskAccounts.instance.set(platform, '');
+        await clearSession(platform);
+      });
+
+  static Future<Webview> _open(NetdiskPlatform platform,
+      {required bool login}) async {
     if (!supported) throw NetdiskException('只支持 Windows');
     if (!await WebviewWindow.isWebviewAvailable()) {
-      throw NetdiskException(
-          '这台电脑缺少 Microsoft Edge WebView2 运行库，请先从微软官网安装，或者用“手动粘贴”登录');
+      throw NetdiskException('这台电脑缺少 Microsoft Edge WebView2 运行库，请先从微软官网安装');
     }
     final support = await getApplicationSupportDirectory();
     final dataDir = p.join(support.path, 'netdisk_webview_${platform.name}');
     // 每次登录都用干净的浏览器：不然会直接读到上一个账号的登录状态，
     // 表现就是点“更换”“退出再登录”都没用。
-    await clearSession(platform);
-    final Webview webview;
+    if (login) await clearSession(platform);
     try {
-      webview = await WebviewWindow.create(
+      return await WebviewWindow.create(
         configuration: CreateConfiguration(
           windowWidth: 1100,
           windowHeight: 760,
-          title: '登录${platform.label}（登录成功后会自动关闭）',
+          title: login
+              ? '登录${platform.label}（登录成功后会自动关闭）'
+              : '${platform.label}官网（完成后关闭此窗口）',
           titleBar: const TitleBarOptions(showHost: true),
           windows: WindowsWebviewOptions(
             userDataFolder: dataDir,
@@ -58,29 +76,84 @@ class NetdiskWebLogin {
     } catch (error) {
       throw NetdiskException('打不开登录窗口：$error');
     }
+  }
 
+  /// 复用网页登录目录。验证窗口由用户关闭，期间只在内存里保留最新的 Cookie。
+  static Future<void> openForVerify(NetdiskPlatform platform) =>
+      _exclusive(platform, () async {
+        final webview = await _open(platform, login: false);
+        final baidu = platform == NetdiskPlatform.baidu;
+        var closed = false;
+        final done = webview.onClose.then((_) {
+          closed = true;
+        });
+        String? latest;
+        try {
+          await webview.launch(
+              baidu ? 'https://pan.baidu.com/disk/main' : _urls[platform]!);
+          while (baidu && !closed) {
+            try {
+              final cookie = await _cookieString(webview, platform)
+                  .timeout(const Duration(seconds: 2));
+              if (cookie.contains('BDUSS=') && cookie.contains('STOKEN=')) {
+                latest = cookie;
+              } else {
+                latest = null;
+              }
+            } catch (_) {
+              // WebView 可能正在跳转或关闭。
+            }
+            if (!closed) {
+              await Future.any([
+                done,
+                Future<void>.delayed(const Duration(milliseconds: 500))
+              ]);
+            }
+          }
+          await done;
+          if (baidu && latest != null) {
+            final provider =
+                NetdiskDownloader.instance.provider(platform) as BaiduProvider;
+            await provider.verify(latest);
+            await NetdiskAccounts.instance.set(platform, latest);
+          }
+        } finally {
+          if (!closed) await webview.close();
+        }
+      });
+
+  static Future<String?> login(NetdiskPlatform platform) =>
+      _exclusive(platform, () => _login(platform));
+
+  static Future<String?> _login(NetdiskPlatform platform) async {
+    final webview = await _open(platform, login: true);
     final result = Completer<String?>();
     var closed = false;
     unawaited(webview.onClose.then((_) {
       closed = true;
       if (!result.isCompleted) result.complete(null);
     }));
-    await webview.launch(_urls[platform]!);
+    try {
+      await webview.launch(_urls[platform]!);
+    } catch (_) {
+      if (!closed) await webview.close();
+      rethrow;
+    }
 
-    var busy = false;
+    Future<String?>? capturing;
     String? lastError;
     final timer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
-      if (busy || closed || result.isCompleted) return;
-      busy = true;
+      if (capturing != null || closed || result.isCompleted) return;
       try {
-        final name = await _tryCapture(platform, webview);
+        capturing = _tryCapture(platform, webview);
+        final name = await capturing;
         if (name != null && !result.isCompleted) result.complete(name);
       } on NetdiskException catch (error) {
         lastError = error.message;
       } catch (_) {
         // 页面还在加载 / 跳转，下一轮再试。
       } finally {
-        busy = false;
+        capturing = null;
       }
     });
 
@@ -88,12 +161,14 @@ class NetdiskWebLogin {
       final name = await result.future
           .timeout(const Duration(minutes: 10), onTimeout: () => null);
       final error = lastError;
-      if (name == null && error != null && !closed) {
+      if (name == null && error != null) {
         throw NetdiskException(error);
       }
       return name;
     } finally {
       timer.cancel();
+      // 关窗时仍在校验的登录不能在下一次换号后才写入。
+      await capturing?.catchError((Object _) => null);
       if (!closed) {
         try {
           await webview.close();
@@ -102,11 +177,10 @@ class NetdiskWebLogin {
     }
   }
 
-  static String _xunleiScript(String key) =>
-      "(function(){try{"
+  static String _xunleiScript(String key) => "(function(){try{"
       "var sub=localStorage.getItem('current_sub');"
-      "var v=sub?localStorage.getItem('" + key + "@'+sub):null;"
-      "if(!v)v=localStorage.getItem('" + key + "');"
+      "var v=sub?localStorage.getItem('$key@'+sub):null;"
+      "if(!v)v=localStorage.getItem('$key');"
       "if(!v)return '';"
       "var d=JSON.parse(v);"
       "var all=document.cookie.split(';');"
@@ -151,8 +225,8 @@ class NetdiskWebLogin {
   static Future<void> clearSession(NetdiskPlatform platform) async {
     try {
       final support = await getApplicationSupportDirectory();
-      final dir = Directory(
-          p.join(support.path, 'netdisk_webview_${platform.name}'));
+      final dir =
+          Directory(p.join(support.path, 'netdisk_webview_${platform.name}'));
       for (var i = 0; i < 5 && dir.existsSync(); i++) {
         try {
           await dir.delete(recursive: true);

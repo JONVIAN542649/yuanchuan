@@ -55,7 +55,6 @@ class ConnectionPathMemory {
 
     final completer = Completer<PathConnectResult<T>?>();
     var remaining = 2;
-    PathConnectResult<T>? winner;
 
     void consider(PathConnectResult<T>? result) {
       if (completer.isCompleted) {
@@ -63,7 +62,6 @@ class ConnectionPathMemory {
         return;
       }
       if (result != null) {
-        winner = result;
         completer.complete(result);
         return;
       }
@@ -79,15 +77,9 @@ class ConnectionPathMemory {
       if (result != null) remember(result.kind);
       return result;
     } on TimeoutException {
-      // 总超时后仍可能有迟到的成功，统一回收，避免泄漏 socket/通道。
-      unawaited(directFuture.then((late) {
-        if (late != null) onLose(late.value);
-      }));
-      unawaited(relayFuture.then((late) {
-        if (late != null) onLose(late.value);
-      }));
-      if (winner != null) remember(winner!.kind);
-      return winner;
+      // 让原来的 consider 回调统一回收迟到的连接，避免重复关闭。
+      if (!completer.isCompleted) completer.complete(null);
+      return null;
     }
   }
 

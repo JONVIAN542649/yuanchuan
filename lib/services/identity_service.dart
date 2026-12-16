@@ -19,15 +19,16 @@ List<int> randomBytes(int length) {
 }
 
 class DeviceIdentity {
-  const DeviceIdentity({
+  DeviceIdentity({
     required this.id,
-    required this.name,
+    required String name,
     required this.keyPair,
     required this.publicKey,
-  });
+  }) : _name = name;
 
   final String id;
-  final String name;
+  String _name;
+  String get name => _name;
   final SimpleKeyPair keyPair;
   final List<int> publicKey;
 
@@ -141,12 +142,8 @@ class IdentityService {
     if (trimmed.isEmpty) return;
     final preferences = await SharedPreferences.getInstance();
     await preferences.setString(_deviceNameName, trimmed);
-    identity = DeviceIdentity(
-      id: identity.id,
-      name: trimmed,
-      keyPair: identity.keyPair,
-      publicKey: identity.publicKey,
-    );
+    // 发现广播和传输握手持有同一实例，改名后两边都立即使用新昵称。
+    identity._name = trimmed;
   }
 }
 

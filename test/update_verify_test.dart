@@ -1,10 +1,20 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_file_drop/services/update_service.dart';
 
 void main() {
+  test('检查更新的版本与安装包一致', () {
+    final version = File('pubspec.yaml')
+        .readAsLinesSync()
+        .singleWhere((line) => line.startsWith('version:'));
+    expect(appVersion, version.split(':').last.trim().split('+').first);
+  });
+
   test('解析 GitHub digest 字段', () {
     expect(
-      UpdateService.parseAssetDigest('sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+      UpdateService.parseAssetDigest(
+          'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
       'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     );
     expect(UpdateService.parseAssetDigest(null), isNull);

@@ -25,6 +25,7 @@ class TransferHistoryStore {
   File? _file;
   Timer? _debounce;
   bool _dirty = false;
+  Future<void> _pending = Future.value();
   List<TransferRecord> _records = [];
 
   List<TransferRecord> get records => List.unmodifiable(_records);
@@ -84,27 +85,30 @@ class TransferHistoryStore {
   void scheduleSave(List<TransferRecord> records) {
     _records = List.of(records);
     _dirty = true;
-    _debounce?.cancel();
-    _debounce = Timer(debounce, () {
-      unawaited(flush());
+    // 持续传输时也要定期保存，不能被后续进度事件无限推迟。
+    _debounce ??= Timer(debounce, () {
+      unawaited(flush().catchError((Object error) {
+        stderr.writeln('传输历史保存失败：$error');
+      }));
     });
   }
 
-  Future<void> flush() async {
+  Future<void> flush() {
     _debounce?.cancel();
     _debounce = null;
-    if (!_dirty) return;
-    _dirty = false;
-    final snapshot = jsonEncode(_records.map((r) => r.toJson()).toList());
-    final file = await _resolveFile();
-    final tmp = File('${file.path}.tmp');
-    await tmp.writeAsString(snapshot);
-    if (await file.exists()) {
-      try {
-        await file.delete();
-      } catch (_) {}
-    }
-    await tmp.rename(file.path);
+    final write = _pending.then((_) async {
+      if (!_dirty) return;
+      _dirty = false;
+      final snapshot = jsonEncode(_records.map((r) => r.toJson()).toList());
+      final file = await _resolveFile();
+      final tmp = File('${file.path}.tmp');
+      await tmp.writeAsString(snapshot, flush: true);
+      await tmp.rename(file.path);
+    });
+    _pending = write.catchError((Object _) {
+      _dirty = true;
+    });
+    return write;
   }
 
   Future<void> close() async {

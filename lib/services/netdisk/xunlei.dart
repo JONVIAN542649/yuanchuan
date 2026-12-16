@@ -40,8 +40,8 @@ class XunleiProvider implements NetdiskProvider {
   // ───────── 凭据 ─────────
 
   /// 存储格式：{"access":..,"refresh":..,"device":..,"sub":..}
-  Future<Map<String, String>> _cred() async {
-    final raw = await NetdiskAccounts.instance.get(platform);
+  Future<Map<String, String>> _cred([String? stored]) async {
+    final raw = stored ?? await NetdiskAccounts.instance.get(platform);
     if (raw.isEmpty) return const {};
     try {
       final value = jsonDecode(raw);
@@ -65,7 +65,8 @@ class XunleiProvider implements NetdiskProvider {
       } catch (_) {}
     }
     if (!text.startsWith('{')) {
-      final token = text.replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
+      final token =
+          text.replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
       if (token.length < 16 || token.contains(' ')) {
         throw NetdiskException('看不懂粘贴的内容');
       }
@@ -77,9 +78,12 @@ class XunleiProvider implements NetdiskProvider {
     } catch (_) {
       throw NetdiskException('粘贴的 JSON 不完整');
     }
-    var map = value is Map ? value : const {};
+    final outer = value is Map ? value : const {};
+    var map = outer;
     for (var i = 0; i < 2; i++) {
-      if (map.containsKey('access_token') || map.containsKey('refresh_token')) break;
+      if (map.containsKey('access_token') || map.containsKey('refresh_token')) {
+        break;
+      }
       final nested = map['credentials'] ?? map['token'] ?? map['data'];
       if (nested is Map) {
         map = nested;
@@ -89,8 +93,10 @@ class XunleiProvider implements NetdiskProvider {
     }
     String pick(List<String> keys) {
       for (final key in keys) {
-        final v = map[key];
-        if (v != null && v.toString().trim().isNotEmpty) return v.toString().trim();
+        final v = map[key] ?? outer[key];
+        if (v != null && v.toString().trim().isNotEmpty) {
+          return v.toString().trim();
+        }
       }
       return '';
     }
@@ -114,18 +120,17 @@ class XunleiProvider implements NetdiskProvider {
     if ((next['device'] ?? '').isEmpty) next['device'] = randomHex(32);
     if ((next['access'] ?? '').isEmpty || _expired(next['access']!)) {
       final refreshed = await _refresh(next);
-      if (refreshed == null) throw NetdiskException('登录数据已过期，请在网页上重新登录后再复制');
+      if (refreshed == null) throw NetdiskException('登录数据已过期，请重新登录');
     }
-    await _saveCred(next);
     _captchas.clear();
     final payload = jwtPayload(next['access'] ?? '');
     final sub = jStr(payload, 'sub');
     if (sub.isNotEmpty) {
       next['sub'] = sub;
-      await _saveCred(next);
     }
     // 真正请求一次，确认能用。
     await _call('GET', '$_pan/about', 'GET:/drive/v1/about', cred: next);
+    await _saveCred(next);
     return sub.isEmpty ? '已登录' : '用户 $sub';
   }
 
@@ -182,7 +187,8 @@ class XunleiProvider implements NetdiskProvider {
   Future<String> _captcha(String action, Map<String, String> cred,
       {bool fresh = false}) async {
     final device = cred['device'] ?? '';
-    final cached = _captchas[action];
+    final key = "${cred['sub']}:$device:$action";
+    final cached = _captchas[key];
     if (!fresh && cached != null && cached.$2.isAfter(DateTime.now())) {
       return cached.$1;
     }
@@ -218,7 +224,7 @@ class XunleiProvider implements NetdiskProvider {
           '迅雷验证码获取失败${detail.isEmpty ? '' : '：$detail'}（签名可能已被迅雷更新）');
     }
     final seconds = jInt(json, 'expires_in');
-    _captchas[action] = (
+    _captchas[key] = (
       token,
       DateTime.now().add(Duration(seconds: (seconds > 60 ? seconds : 300) - 30))
     );
@@ -229,19 +235,28 @@ class XunleiProvider implements NetdiskProvider {
 
   Future<Map<String, dynamic>> _call(String method, String url, String action,
       {Object? body, Map<String, String>? cred, bool anonymous = false}) async {
-    final account = cred ?? Map<String, String>.from(await _cred());
+    var stored =
+        cred == null ? await NetdiskAccounts.instance.get(platform) : '';
+    final account = cred ?? Map<String, String>.from(await _cred(stored));
+    Future<void> saveRefresh() async {
+      if (cred != null) return;
+      final next = jsonEncode(account);
+      await NetdiskAccounts.instance.set(platform, next, expected: stored);
+      stored = next;
+    }
+
     final device = anonymous
         ? (_guestDevice ??= randomHex(32))
         : (account['device'] ?? randomHex(32));
     if (!anonymous) {
       if ((account['access'] ?? '').isEmpty) {
-        throw NetdiskException('迅雷必须登录才能下载，请先在“账号”里粘贴登录数据');
+        throw NetdiskException('迅雷必须登录才能下载，请先在“账号”里登录');
       }
       if (_expired(account['access']!)) {
         if (await _refresh(account) == null) {
           throw NetdiskException('迅雷登录已过期，请重新登录');
         }
-        await _saveCred(account);
+        await saveRefresh();
       }
     }
     var freshCaptcha = false;
@@ -267,7 +282,7 @@ class XunleiProvider implements NetdiskProvider {
       if (!anonymous && attempt == 0) {
         if (response.status == 401 || error == 'unauthenticated') {
           if (await _refresh(account) != null) {
-            await _saveCred(account);
+            await saveRefresh();
             freshCaptcha = true;
             continue;
           }
@@ -294,7 +309,8 @@ class XunleiProvider implements NetdiskProvider {
         parentId: jStr(item, 'parent_id'),
       );
 
-  Future<bool> _loggedIn() async => (await _cred())['access']?.isNotEmpty ?? false;
+  Future<bool> _loggedIn() async =>
+      (await _cred())['access']?.isNotEmpty ?? false;
 
   // ───────── 分享 ─────────
 
@@ -325,7 +341,8 @@ class XunleiProvider implements NetdiskProvider {
 
   @override
   Future<ShareSession> open(ParsedShare share, String? pwd) async {
-    final pass = (pwd?.trim().isNotEmpty ?? false) ? pwd!.trim() : (share.pwd ?? '');
+    final pass =
+        (pwd?.trim().isNotEmpty ?? false) ? pwd!.trim() : (share.pwd ?? '');
     final json = await _sharePage(share.shareId, pass, '');
     _passCodes[share.shareId] = pass;
     return ShareSession(
@@ -344,8 +361,8 @@ class XunleiProvider implements NetdiskProvider {
     for (var page = 0; page < 100; page++) {
       Map<String, dynamic> json;
       if (dirId.isEmpty) {
-        json = await _sharePage(
-            session.shareId, _passCodes[session.shareId] ?? session.pwd, pageToken);
+        json = await _sharePage(session.shareId,
+            _passCodes[session.shareId] ?? session.pwd, pageToken);
       } else {
         final url = '$_pan/share/detail?share_id=${session.shareId}'
             '&parent_id=$dirId'
@@ -365,8 +382,8 @@ class XunleiProvider implements NetdiskProvider {
   @override
   Future<DirectLink> link(ShareSession session, NetdiskFile file) async {
     final dir = await _ensureTempDir();
-    final restore = await _call('POST', '$_pan/share/restore',
-        'POST:/drive/v1/share/restore',
+    final restore = await _call(
+        'POST', '$_pan/share/restore', 'POST:/drive/v1/share/restore',
         body: {
           'share_id': session.shareId,
           'pass_code_token': session.token,
@@ -384,6 +401,7 @@ class XunleiProvider implements NetdiskProvider {
       } catch (_) {}
     }
     if (newId.isEmpty) newId = jStr(restore, 'file_id');
+    final confirmedId = newId.isNotEmpty;
     // 转存是异步任务时，轮询完成后到临时目录里按名字找。
     if (newId.isEmpty) {
       final taskId = jStr(restore, 'restore_task_id');
@@ -398,7 +416,10 @@ class XunleiProvider implements NetdiskProvider {
           } catch (_) {}
         }
         for (final item in await _listDir(dir)) {
-          if (item.name == file.name) newId = item.id;
+          if (!item.isDir && item.name == file.name && item.size == file.size) {
+            if (newId.isNotEmpty) throw NetdiskException('临时目录有同名文件，请检查后重试');
+            newId = item.id;
+          }
         }
       }
     }
@@ -408,7 +429,8 @@ class XunleiProvider implements NetdiskProvider {
         'GET',
         '$_pan/files/$newId?_magic=2021&usage=PLAY&thumbnail_size=SIZE_LARGE',
         'GET:/drive/v1/files/$newId');
-    var url = jStr(jMap(jMap(detail, 'links'), 'application/octet-stream'), 'url');
+    var url =
+        jStr(jMap(jMap(detail, 'links'), 'application/octet-stream'), 'url');
     if (url.isEmpty) url = jStr(detail, 'web_content_link');
     if (url.isEmpty) {
       for (final media in jList(detail, 'medias')) {
@@ -421,25 +443,55 @@ class XunleiProvider implements NetdiskProvider {
     }
     final id = newId;
     // 直链自带签名，立刻删掉转存文件不影响下载。
-    unawaited(_trash([id]));
+    // 仅按名称找到的文件可能早就存在，不能自动删除。
+    if (confirmedId) unawaited(_trash([id]));
     if (url.isEmpty) throw NetdiskException('迅雷没有返回下载地址');
     return DirectLink(url: url, headers: {'User-Agent': _ua});
   }
 
-  Future<List<NetdiskFile>> _listDir(String parent) async {
-    final filters = Uri.encodeQueryComponent('{"trashed":{"eq":false}}');
-    final json = await _call(
-        'GET',
-        '$_pan/files?parent_id=$parent&page_token=&limit=100&with_audit=true&filters=$filters',
-        'GET:/drive/v1/files');
-    return jList(json, 'files').map(_file).toList();
+  Future<List<NetdiskFile>> _listDir(String parent,
+      {bool completeOnly = false}) async {
+    final filters = Uri.encodeQueryComponent(jsonEncode({
+      'trashed': {'eq': false},
+      if (completeOnly) 'phase': {'eq': 'PHASE_TYPE_COMPLETE'},
+    }));
+    final all = <NetdiskFile>[];
+    var pageToken = '';
+    final seen = <String>{};
+    for (var page = 0; page < 50; page++) {
+      final json = await _call(
+          'GET',
+          '$_pan/files?parent_id=${Uri.encodeQueryComponent(parent)}'
+              '&page_token=${Uri.encodeQueryComponent(pageToken)}'
+              '&limit=100&with_audit=true&filters=$filters'
+              '${completeOnly ? "&space=&thumbnail_size=SIZE_SMALL" : ""}',
+          'GET:/drive/v1/files');
+      final data = json['files'] is List ? json : jMap(json, 'data');
+      if (data['files'] is! List) {
+        if (completeOnly) return _listDir(parent);
+        throw NetdiskException('迅雷没有返回文件列表，请在网页版检查账号和目录');
+      }
+      for (final item in jList(data, 'files')) {
+        final file = _file(item);
+        if (file.id.isEmpty || file.name.isEmpty) {
+          throw NetdiskException('迅雷返回的文件信息不完整，请在网页版查看');
+        }
+        all.add(file);
+      }
+      pageToken = jStr(data, 'next_page_token');
+      if (pageToken.isEmpty || !seen.add(pageToken)) break;
+    }
+    // 网页筛选可能排除未标注完成状态的目录，空列表时使用转存流程的基础查询。
+    if (all.isEmpty && completeOnly) return _listDir(parent);
+    return all;
   }
 
   Future<String> _ensureTempDir() async {
     for (final item in await _listDir('')) {
       if (item.isDir && item.name == netdiskTempDir) return item.id;
     }
-    final json = await _call('POST', '$_pan/files', 'POST:/drive/v1/files', body: {
+    final json =
+        await _call('POST', '$_pan/files', 'POST:/drive/v1/files', body: {
       'kind': 'drive#folder',
       'name': netdiskTempDir,
       'parent_id': '',
@@ -454,41 +506,24 @@ class XunleiProvider implements NetdiskProvider {
   @override
   Future<List<NetdiskFile>> listTemp([String dirId = '']) async {
     if (!await _loggedIn()) throw NetdiskException('迅雷还没登录');
-    final filters = Uri.encodeQueryComponent(
-        '{"phase":{"eq":"PHASE_TYPE_COMPLETE"},"trashed":{"eq":false}}');
-    final all = <NetdiskFile>[];
-    var pageToken = '';
-    for (var page = 0; page < 50; page++) {
-      final json = await _call(
-          'GET',
-          '$_pan/files?parent_id=$dirId&space=&page_token=${Uri.encodeQueryComponent(pageToken)}'
-              '&limit=100&with_audit=true&thumbnail_size=SIZE_SMALL&filters=$filters',
-          'GET:/drive/v1/files');
-      all.addAll(jList(json, 'files').map(_file));
-      pageToken = jStr(json, 'next_page_token');
-      if (pageToken.isEmpty) {
-        // 根目录明明有东西却是空的：把迅雷原样返回的内容显示出来，方便定位。
-        if (all.isEmpty && dirId.isEmpty && page == 0) {
-          final raw = jsonEncode(json);
-          throw NetdiskException('迅雷返回的列表是空的，原始返回：'
-              '${raw.length > 300 ? raw.substring(0, 300) : raw}');
-        }
-        break;
-      }
-    }
-    return all;
+    return _listDir(dirId, completeOnly: true);
   }
 
   @override
   Future<void> deleteTemp(List<NetdiskFile> files) async {
     if (files.isEmpty) return;
-    await _call('POST', '$_pan/files:batchDelete', 'POST:/drive/v1/files:batchDelete',
-        body: {'ids': [for (final f in files) f.id], 'space': ''});
+    await _call(
+        'POST', '$_pan/files:batchDelete', 'POST:/drive/v1/files:batchDelete',
+        body: {
+          'ids': [for (final f in files) f.id],
+          'space': ''
+        });
   }
 
   Future<void> _trash(List<String> ids) async {
     try {
-      await _call('POST', '$_pan/files:batchDelete', 'POST:/drive/v1/files:batchDelete',
+      await _call(
+          'POST', '$_pan/files:batchDelete', 'POST:/drive/v1/files:batchDelete',
           body: {'ids': ids, 'space': ''});
     } catch (_) {}
   }

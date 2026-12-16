@@ -20,6 +20,7 @@ import 'discovery_service.dart';
 import 'firewall_check.dart';
 import 'hotkey.dart';
 import 'identity_service.dart';
+import 'netdisk/downloader.dart';
 import 'platform_gateway.dart';
 import 'relay_service.dart';
 import 'remote_desktop_service.dart';
@@ -75,6 +76,36 @@ class PairingOffer {
 
   /// `host:port` 形式的中继地址；null 表示中继不可用，仅限局域网配对。
   final String? relay;
+
+  PairingOffer withHosts(List<String> addresses) {
+    if (addresses.isEmpty || listEquals(hosts, addresses)) return this;
+    final payload = jsonDecode(qrPayload) as Map<String, dynamic>;
+    payload['host'] = addresses.first;
+    payload['hosts'] = addresses;
+    return PairingOffer(
+      qrPayload: jsonEncode(payload),
+      deviceCode: deviceCode,
+      hosts: addresses,
+      port: port,
+      relay: relay,
+    );
+  }
+
+  Stream<PairingOffer> watchAddresses() async* {
+    var current = this;
+    while (true) {
+      await Future<void>.delayed(const Duration(seconds: 3));
+      try {
+        final updated = current.withHosts(await localIPv4Addresses());
+        if (updated != current) {
+          current = updated;
+          yield current;
+        }
+      } on SocketException {
+        // 正在切换网络，等下次获得地址时更新。
+      }
+    }
+  }
 }
 
 class AppState extends ChangeNotifier {
@@ -88,9 +119,13 @@ class AppState extends ChangeNotifier {
   final IdentityService identityService = IdentityService();
   final PlatformGateway gateway = PlatformGateway();
   final DeviceStore deviceStore = DeviceStore();
-  late final TransferManager transferManager;
-  late final ChatStore chatStore;
-  late final AutoSyncService autoSync;
+  TransferManager? _transferManager;
+  ChatStore? _chatStore;
+  AutoSyncService? _autoSync;
+  TransferManager get transferManager => _transferManager!;
+  ChatStore get chatStore => _chatStore!;
+  AutoSyncService get autoSync => _autoSync!;
+  bool _disposed = false;
   RelayService? _relay;
   final bool _startInFloatingBar;
 
@@ -615,10 +650,12 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     try {
       await _loadFontScale();
+      if (_disposed) return;
       final identity = await identityService.load();
       await deviceStore.load();
+      if (_disposed) return;
       deviceStore.addListener(notifyListeners);
-      transferManager = TransferManager(
+      _transferManager = TransferManager(
         identity: identity,
         gateway: gateway,
         deviceStore: deviceStore,
@@ -639,21 +676,27 @@ class AppState extends ChangeNotifier {
         relayDial: (peerId) => RelayService.dial(RelayService.dataKey(peerId)),
       );
       await transferManager.start();
+      if (_disposed) {
+        await transferManager.close();
+        return;
+      }
       transferManager.addListener(notifyListeners);
       // 聊天层挂在传输引擎上：启动后的新接收记录自动入会话。
-      chatStore = ChatStore(transferManager: transferManager);
+      _chatStore = ChatStore(transferManager: transferManager);
       await chatStore.load();
+      if (_disposed) return;
       autoCopyReceived =
           (await SharedPreferences.getInstance()).getBool(_kAutoCopy) ?? true;
       transferManager.addListener(_onTransfersForAutoCopy);
       // 手机自动同步（剪贴板/下载目录）：仅 Android 生效。
-      autoSync = AutoSyncService(
+      _autoSync = AutoSyncService(
         chatStore: chatStore,
         gateway: gateway,
         devices: () => devices,
         onlineDevices: () => onlineDevices,
       );
       await autoSync.load();
+      if (_disposed) return;
       autoSync.start();
       addListener(_onAutoSyncTick);
       _relay = RelayService(
@@ -662,9 +705,17 @@ class AppState extends ChangeNotifier {
             transferManager.handleIncomingSocket(socket),
       );
       await _relay!.start();
-      _discovery =
-          DiscoveryService(identity: identity, onDevice: _onDiscovered);
+      if (_disposed) return;
+      _discovery = DiscoveryService(
+        identity: identity,
+        port: transferManager.serverPort!,
+        onDevice: _onDiscovered,
+      );
       await _discovery!.start();
+      if (_disposed) {
+        await _discovery?.close();
+        return;
+      }
       _onlineTimer = Timer.periodic(const Duration(seconds: 2), (_) {
         _syncTrayIcon();
         // 仅刷新在线状态；保留配对时的地址，广播暂时不可用时仍可尝试直连。
@@ -690,17 +741,21 @@ class AppState extends ChangeNotifier {
         );
         await _loadHotkeys();
         TrayService.instance.watchClipboard();
-        // 远程桌面组件：装了就确保在运行（失败无感）。
+        // 远程桌面只设置主机名，保持手动开启。
         RemoteDesktopService.instance.hostName = identity.name;
-          _lifecycle = AppLifecycleListener(
-          onInactive: onAppBackground,
-          onHide: onAppBackground,
-        );
         if (_startSilent) {
           // 开机静默启动：只留托盘图标，不显示窗口。
           await WindowPresenter.hideToTray();
         }
       }
+      if (_disposed) return;
+      _lifecycle = AppLifecycleListener(
+        onInactive: isDesktop ? onAppBackground : null,
+        onHide: () {
+          if (isDesktop) onAppBackground();
+          unawaited(flushPending());
+        },
+      );
       initialized = true;
       // Windows 入站防火墙自检：只读检测，结果在设备页以横幅提示，不弹窗。
       if (Platform.isWindows) unawaited(checkFirewall());
@@ -709,7 +764,7 @@ class AppState extends ChangeNotifier {
     } catch (error) {
       startupError = '$error';
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   void _onAutoSyncTick() {
@@ -765,6 +820,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadFontScale() async {
     final preferences = await SharedPreferences.getInstance();
+    if (_disposed) return;
     fontFamilyNotifier.value = preferences.getString(_fontFamilyKey);
     final savedMode = preferences.getString(_themeModeKey);
     themeModeNotifier.value = ThemeMode.values.firstWhere(
@@ -926,6 +982,19 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> flushPending() async {
+    if (!initialized) return;
+    try {
+      await Future.wait([
+        chatStore.flush(),
+        transferManager.historyStore.flush(),
+        if (isDesktop) NetdiskDownloader.instance.flush(),
+      ]);
+    } catch (error) {
+      debugPrint('保存未完成：$error');
+    }
+  }
+
   /// 真正退出：托盘与窗口销毁各留 1 秒保底超时，随后硬退出进程。
   /// exit(0) 由操作系统回收全部监听端口与 UDP 套接字；此前任何一步
   /// 卡住（插件无响应、窗口销毁挂起）都不允许挡住退出。
@@ -933,6 +1002,7 @@ class AppState extends ChangeNotifier {
     // 保底：无论退出链路卡在哪一步，3 秒后强制结束进程；原生端再兜一层。
     TrayService.instance.armExitFallback();
     Timer(const Duration(seconds: 3), () => exit(0));
+    await flushPending().timeout(const Duration(milliseconds: 1600), onTimeout: () {});
     try {
       if (isDesktop) {
         unawaited(TrayService.instance.stop());
@@ -1612,26 +1682,32 @@ class AppState extends ChangeNotifier {
 
   Future<void> renameDevice(String name) async {
     await identityService.rename(name);
+    if (isDesktop) RemoteDesktopService.instance.hostName = identityService.identity.name;
     await _discovery?.announce();
     notifyListeners();
   }
 
   @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    deviceStore.removeListener(notifyListeners);
+    _transferManager?.removeListener(notifyListeners);
     _onlineTimer?.cancel();
     _lifecycle?.dispose();
     _copyTimer?.cancel();
-    if (initialized) transferManager.removeListener(_onTransfersForAutoCopy);
+    _transferManager?.removeListener(_onTransfersForAutoCopy);
     if (isDesktop) {
       WindowPresenter.onCloseRequested = null;
       TrayService.instance.stop();
     }
-    chatStore.dispose();
-    autoSync.stop();
+    _chatStore?.dispose();
+    _autoSync?.stop();
     unawaited(_discovery?.close());
     unawaited(_relay?.stop());
     if (gateway.isAndroid) unawaited(gateway.stopBackgroundService());
-    if (initialized) unawaited(transferManager.close());
+    unawaited(_transferManager?.close());
+    themeModeNotifier.dispose();
     fontScaleNotifier.dispose();
     fontFamilyNotifier.dispose();
     super.dispose();

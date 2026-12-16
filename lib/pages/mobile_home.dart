@@ -45,7 +45,7 @@ class _MobileHomeState extends State<MobileHome> {
       _updateShown = true;
       showDialog<void>(
         context: context,
-        builder: (_) => UpdateDialog(release: release),
+        builder: (_) => UpdateDialog(release: release, beforeInstall: widget.appState.flushPending),
       );
     };
   }

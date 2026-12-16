@@ -9,6 +9,7 @@ Future<void> openLocalFile(BuildContext context, String path) async {
   if (path.isEmpty) return;
   final file = File(path);
   if (!await file.exists()) {
+    if (!context.mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('文件已不存在或已移动')));
     return;

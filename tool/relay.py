@@ -17,7 +17,7 @@ import os
 import time
 from collections import defaultdict, deque
 
-LISTEN_HOST = "0.0.0.0"
+LISTEN_HOST = os.environ.get("YUANCHUAN_RELAY_HOST", "0.0.0.0")
 LISTEN_PORT = int(os.environ.get("YUANCHUAN_RELAY_PORT", "47660"))
 MAX_ROOMS = 500
 ROOM_TTL = 15 * 60
@@ -269,6 +269,8 @@ async def sweeper() -> None:
 
 async def main() -> None:
     server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
+    if LISTEN_PORT == 0:
+        print(server.sockets[0].getsockname()[1], flush=True)
     asyncio.create_task(sweeper())
     async with server:
         await server.serve_forever()

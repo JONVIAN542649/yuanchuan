@@ -202,6 +202,10 @@ void main() {
         limit: const Duration(seconds: 10));
     expect(receiver.records.single.bytesTransferred, 1024 * 1024);
     expect(await partOf(item.id).exists(), isTrue);
+    await expectLater(
+      channel.read().timeout(const Duration(seconds: 3)),
+      throwsA(isA<SocketException>()),
+    );
     await channel.close();
   });
 

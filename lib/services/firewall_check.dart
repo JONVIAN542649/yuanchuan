@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'windows_setup.dart';
+
 /// Windows 入站防火墙自检。
 ///
 /// 背景：电脑连手机热点等网络时常被 Windows 判为“公用网络”，而首次启动时的
@@ -43,6 +45,7 @@ class FirewallCheck {
   static const udpRuleName = 'YuanChuan UDP';
 
   static const _probeScript = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'SilentlyContinue'
 $profiles = @(Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq 'Public' } | ForEach-Object { $_.Name })
 function HasRule($name, $proto, $port) {
@@ -103,28 +106,12 @@ function HasRule($name, $proto, $port) {
         "Remove-NetFirewallRule -DisplayName '$udpRuleName' -ErrorAction SilentlyContinue; "
         "New-NetFirewallRule -DisplayName '$tcpRuleName' -Direction Inbound -Protocol TCP -LocalPort 47654 -Action Allow -Profile Any | Out-Null; "
         "New-NetFirewallRule -DisplayName '$udpRuleName' -Direction Inbound -Protocol UDP -LocalPort 47653 -Action Allow -Profile Any | Out-Null";
-    final encoded = base64Encode(_utf16le(inner));
     try {
-      final result = await Process.run('powershell.exe', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        "try { \$p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru "
-            "-ArgumentList '-NoProfile','-EncodedCommand','$encoded'; exit \$p.ExitCode } catch { exit 1223 }",
-      ]).timeout(const Duration(minutes: 2));
-      return result.exitCode == 0;
+      return await WindowsSetup.run(
+        "\$ErrorActionPreference = 'Stop'\n$inner",
+      ) == 0;
     } catch (_) {
       return false;
     }
-  }
-
-  static List<int> _utf16le(String text) {
-    final bytes = <int>[];
-    for (final unit in text.codeUnits) {
-      bytes
-        ..add(unit & 0xff)
-        ..add(unit >> 8);
-    }
-    return bytes;
   }
 }

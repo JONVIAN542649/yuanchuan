@@ -142,7 +142,7 @@ class _SettingsPageState extends State<SettingsPage>
       } else {
         await showDialog<void>(
           context: context,
-          builder: (_) => UpdateDialog(release: release),
+          builder: (_) => UpdateDialog(release: release, beforeInstall: widget.appState.flushPending),
         );
       }
     } catch (error) {

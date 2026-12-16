@@ -108,7 +108,7 @@ class ChatMessage {
         kind: kind,
         timestamp: timestamp,
         textContent: textContent ?? this.textContent,
-        fileName: fileName ?? this.fileName,
+        fileName: fileName,
         filePath: filePath ?? this.filePath,
         size: size ?? this.size,
         transferId: transferId ?? this.transferId,

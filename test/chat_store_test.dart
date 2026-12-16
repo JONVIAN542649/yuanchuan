@@ -100,8 +100,7 @@ void main() {
     await waitUntil(() =>
         receiverStore.messagesOf(senderIdentity.id).last.status ==
         ChatStatus.received);
-    final received =
-        receiverStore.messagesOf(senderIdentity.id).last;
+    final received = receiverStore.messagesOf(senderIdentity.id).last;
     expect(received.kind, ChatKind.text);
     expect(received.textContent, '你好，原传聊天！');
     // 两端消息 id / 传输 id 一致（同一传输在两端的锚点）。
@@ -140,15 +139,36 @@ void main() {
     await waitUntil(() =>
         receiverStore.messagesOf(senderIdentity.id).last.status ==
         ChatStatus.received);
-    // 等 600ms 落盘定时器
-    await Future<void>.delayed(const Duration(milliseconds: 900));
+    await receiverStore.flush();
+    await senderStore.flush();
+    // 模拟发送端最后更新旧版共享索引，接收端的消息键仍在。
+    final prefs = await SharedPreferences.getInstance();
+    await prefs
+        .setStringList('local_file_drop.chat.devices', [receiverIdentity.id]);
     final reloaded = ChatStore(transferManager: receiver);
     await reloaded.load();
     final messages = reloaded.messagesOf(senderIdentity.id);
+    expect(reloaded.messagesOf(receiverIdentity.id).single.status,
+        ChatStatus.sent);
     expect(messages, isNotEmpty);
     expect(messages.last.textContent, '持久化测试');
     expect(messages.last.status, ChatStatus.received);
     reloaded.dispose();
+  });
+
+  test('连续保存和清空会话不会恢复已删除的消息或残留未读标记', () async {
+    await senderStore.sendText(endpoint, '清空测试');
+    await waitUntil(
+        () => receiverStore.devicesWithUnread.contains(senderIdentity.id));
+    final saving = receiverStore.flush();
+    receiverStore.clearConversation(senderIdentity.id);
+    await Future.wait([saving, receiverStore.flush(), senderStore.flush()]);
+    expect(receiverStore.devicesWithUnread, isEmpty);
+    final reloaded = ChatStore(transferManager: receiver);
+    addTearDown(reloaded.dispose);
+    await reloaded.load();
+    expect(reloaded.deviceIds, isNot(contains(senderIdentity.id)));
+    expect(reloaded.messagesOf(receiverIdentity.id).single.textContent, '清空测试');
   });
 
   test('图片按扩展名识别为图片气泡', () {

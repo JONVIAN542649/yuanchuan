@@ -14,6 +14,12 @@ class BaiduProvider implements NetdiskProvider {
       'netdisk;12.24.6;piano;android-android;16;JSbridge4.4.0;jointBridge;1.1.0';
 
   String? _bdstoken;
+  String? _tokenCookie;
+
+  static bool needsVerification(String message) =>
+      RegExp(r'errno=(9013|9019|8888|-6)\b').hasMatch(message) ||
+      message.contains('百度登录已失效') ||
+      message.contains('验证登录状态');
 
   @override
   NetdiskPlatform get platform => NetdiskPlatform.baidu;
@@ -23,13 +29,16 @@ class BaiduProvider implements NetdiskProvider {
   Future<Map<String, dynamic>> _json(String method, String url,
       {Map<String, String> headers = const {}, String? form}) async {
     for (var attempt = 0; attempt < 4; attempt++) {
-      final response = await NdHttp.send(method, url, headers: {
-        if (form != null)
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'Accept': '*/*',
-        'Accept-Language': 'zh-CN,zh;q=0.9',
-        ...headers,
-      }, body: form);
+      final response = await NdHttp.send(method, url,
+          headers: {
+            if (form != null)
+              'Content-Type':
+                  'application/x-www-form-urlencoded; charset=UTF-8',
+            'Accept': '*/*',
+            'Accept-Language': 'zh-CN,zh;q=0.9',
+            ...headers,
+          },
+          body: form);
       final json = response.json();
       // 8888 = 接口限流，等一下再试。
       if (jInt(json, 'errno') == 8888 && attempt < 3) {
@@ -51,7 +60,7 @@ class BaiduProvider implements NetdiskProvider {
         message = '提取码不对';
         break;
       case -6:
-        message = '百度登录已失效，请在“账号”里重新粘贴 Cookie';
+        message = '百度登录已失效，请在“账号”里重新登录';
         break;
       case 105:
       case 115:
@@ -63,6 +72,9 @@ class BaiduProvider implements NetdiskProvider {
         break;
       case 31066:
         message = '文件不存在';
+        break;
+      case 8888:
+        message = '百度暂时限制操作，请在网页检查账号或稍后重试';
         break;
       case 9013:
       case 9019:
@@ -103,9 +115,12 @@ class BaiduProvider implements NetdiskProvider {
 
   Future<String> _token(String cookie) async {
     final cached = _bdstoken;
-    if (cached != null && cached.isNotEmpty) return cached;
+    if (cached != null && cached.isNotEmpty && _tokenCookie == cookie) {
+      return cached;
+    }
     final token = jStr(await _template(cookie, 'bdstoken'), 'bdstoken');
-    if (token.isEmpty) throw NetdiskException('百度登录已失效，请重新粘贴 Cookie');
+    if (token.isEmpty) throw NetdiskException('百度登录已失效，请重新登录');
+    _tokenCookie = cookie;
     _bdstoken = token;
     return token;
   }
@@ -113,7 +128,8 @@ class BaiduProvider implements NetdiskProvider {
   @override
   Future<ShareSession> open(ParsedShare share, String? pwd) async {
     final cookie = await _cookie();
-    final pass = (pwd?.trim().isNotEmpty ?? false) ? pwd!.trim() : (share.pwd ?? '');
+    final pass =
+        (pwd?.trim().isNotEmpty ?? false) ? pwd!.trim() : (share.pwd ?? '');
     var sekey = '';
     if (pass.isNotEmpty) {
       final json = await _json(
@@ -130,7 +146,6 @@ class BaiduProvider implements NetdiskProvider {
     }
     final session = ShareSession(
         platform: platform, shareId: share.shareId, token: sekey, pwd: pass);
-    await list(session, '');
     return session;
   }
 
@@ -140,11 +155,9 @@ class BaiduProvider implements NetdiskProvider {
     final root = dirId.isEmpty || dirId == '/';
     // randsk 本身已是 URL 编码形式。
     final sekeyPart = session.token.isEmpty ? '' : '&sekey=${session.token}';
-    final authCookie = session.token.isEmpty || cookie.contains('BDCLND=')
+    final authCookie = session.token.isEmpty
         ? cookie
-        : (cookie.isEmpty
-            ? 'BDCLND=${session.token}'
-            : '$cookie; BDCLND=${session.token}');
+        : setCookieValue(cookie, 'BDCLND', session.token);
     final files = <NetdiskFile>[];
     for (var page = 1; page <= 100; page++) {
       final url = 'https://pan.baidu.com/rest/2.0/xpan/share?method=list'
@@ -156,7 +169,7 @@ class BaiduProvider implements NetdiskProvider {
         'Referer': 'https://pan.baidu.com/s/1${session.shareId}',
       });
       final errno = jInt(json, 'errno');
-      if (errno != 0 && session.token.isEmpty) {
+      if (const {-9, -12, -6}.contains(errno) && session.token.isEmpty) {
         throw NetdiskException(errno == -6
             ? '这个分享需要提取码，或者需要先登录百度（errno=$errno）'
             : '这个分享需要提取码（errno=$errno）');
@@ -187,7 +200,7 @@ class BaiduProvider implements NetdiskProvider {
   Future<DirectLink> link(ShareSession session, NetdiskFile file) async {
     final cookie = await _cookie();
     if (!cookie.contains('BDUSS=')) {
-      throw NetdiskException('百度网盘必须登录才能下载，请先在“账号”里粘贴 Cookie');
+      throw NetdiskException('百度网盘必须登录才能下载，请先在“账号”里登录');
     }
     if (session.extra['share_id'] == null) await list(session, '');
     final shareId = session.extra['share_id'] ?? '';
@@ -196,10 +209,9 @@ class BaiduProvider implements NetdiskProvider {
     final bdstoken = await _token(cookie);
     final dir = await _ensureTempDir(cookie, bdstoken);
 
-    final authCookie =
-        cookie.contains('BDCLND=') || session.token.isEmpty
-            ? cookie
-            : '$cookie; BDCLND=${session.token}';
+    final authCookie = session.token.isEmpty
+        ? cookie
+        : setCookieValue(cookie, 'BDCLND', session.token);
     final transfer = await _json(
         'POST',
         'https://pan.baidu.com/share/transfer?shareid=$shareId&from=$uk'
@@ -217,6 +229,9 @@ class BaiduProvider implements NetdiskProvider {
     final first = jList(jMap(transfer, 'extra'), 'list');
     final path = first.isEmpty ? '' : jStr(first.first, 'to');
     if (path.isEmpty) throw NetdiskException('转存失败：没有返回新文件');
+    if (!path.startsWith('$dir/') || path.split('/').contains('..')) {
+      throw NetdiskException('百度返回的转存位置异常，请在网页版检查文件');
+    }
 
     try {
       final url = await _locate(path, cookie);
@@ -232,7 +247,8 @@ class BaiduProvider implements NetdiskProvider {
 
   Future<String> _locate(String path, String cookie) async {
     final time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final url = 'https://d.pcs.baidu.com/rest/2.0/pcs/file?method=locatedownload'
+    final url =
+        'https://d.pcs.baidu.com/rest/2.0/pcs/file?method=locatedownload'
         '&app_id=$_appId&clienttype=17&ver=4.0'
         '&ant=1&check_blue=1&es=1&esl=1&apn_id=1_-1'
         '&freeisp=0&queryfree=0&use=1&dtype=1&eck=1&ehps=1'
@@ -245,18 +261,22 @@ class BaiduProvider implements NetdiskProvider {
         '&deviceid=348642637967375013'
         '&psign=860a071f77c860e8cea06e4e54c518f3'
         '&version=2.2.111.34&version_app=12.24.6&vip=0';
-    final json = await _json('POST', url, headers: {
-      'Cookie': cookie,
-      'User-Agent': _uaNetdisk,
-      'Content-Type': 'application/x-www-form-urlencoded',
-    }, form: '0');
+    final json = await _json('POST', url,
+        headers: {
+          'Cookie': cookie,
+          'User-Agent': _uaNetdisk,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        form: '0');
     _check(json, '获取下载链接失败');
     final candidates = jList(json, 'urls')
         .whereType<Map>()
         .where((item) => jStr(item, 'url').isNotEmpty)
         .toList();
     // 优先不加密（encrypt=0）的 https 直链；d2-ant 是加密通道，排除。
-    final plain = candidates.where((item) => item['encrypt']?.toString() == '0').toList()
+    final plain = candidates
+        .where((item) => item['encrypt']?.toString() == '0')
+        .toList()
       ..sort((a, b) => (jStr(a, 'url').startsWith('https') ? 0 : 1)
           .compareTo(jStr(b, 'url').startsWith('https') ? 0 : 1));
     if (plain.isNotEmpty) return jStr(plain.first, 'url');
@@ -269,28 +289,38 @@ class BaiduProvider implements NetdiskProvider {
 
   Future<String> _ensureTempDir(String cookie, String bdstoken) async {
     const dir = '/$netdiskTempDir';
-    try {
-      final json = await _json(
-          'GET',
-          'https://pan.baidu.com/api/list?clienttype=0&app_id=$_appId&web=1'
-              '&order=time&desc=1&dir=%2F&num=100&page=1',
-          headers: {'Cookie': cookie, 'User-Agent': _uaWeb});
-      for (final item in jList(json, 'list')) {
-        if (jStr(item, 'path') == dir) return dir;
-      }
-      final created = await _json(
-          'POST',
-          'https://pan.baidu.com/api/create?a=commit&channel=chunlei&web=1'
-              '&app_id=$_appId&clienttype=0&bdstoken=$bdstoken',
-          headers: {
-            'Cookie': cookie,
-            'User-Agent': _uaWeb,
-            'Referer': 'https://pan.baidu.com/disk/main',
-          },
-          form: 'path=${Uri.encodeQueryComponent(dir)}&isdir=1&size&block_list=%5B%5D&method=post&dataType=json');
-      if (jInt(created, 'errno') == 0) return dir;
-    } catch (_) {}
-    return '/';
+    final json = await _json(
+        'GET',
+        'https://pan.baidu.com/api/list?clienttype=0&app_id=$_appId&web=1'
+            '&channel=chunlei&order=time&desc=1&dir=%2F&num=100&page=1&bdstoken=$bdstoken',
+        headers: {
+          'Cookie': cookie,
+          'User-Agent': _uaWeb,
+          'Referer': 'https://pan.baidu.com/disk/main',
+        });
+    _check(json, '读取百度网盘失败');
+    for (final item in jList(json, 'list')) {
+      if (jStr(item, 'path') == dir && jInt(item, 'isdir') == 1) return dir;
+    }
+    final created = await _json(
+        'POST',
+        'https://pan.baidu.com/api/create?a=commit&channel=chunlei&web=1'
+            '&app_id=$_appId&clienttype=0&bdstoken=$bdstoken',
+        headers: {
+          'Cookie': cookie,
+          'User-Agent': _uaWeb,
+          'Referer': 'https://pan.baidu.com/disk/main',
+        },
+        form:
+            'path=${Uri.encodeQueryComponent(dir)}&isdir=1&size&block_list=%5B%5D&method=post&dataType=json');
+    if (jInt(created, 'errno') == 0) return dir;
+    // 并行任务可能刚创建好目录，也可能在根目录后面的分页中。
+    if (const {-8, 4, 120}.contains(jInt(created, 'errno'))) {
+      final folders = await listTemp();
+      if (folders.any((entry) => entry.isDir && entry.id == dir)) return dir;
+    }
+    _check(created, '创建百度临时转存目录失败');
+    throw NetdiskException('无法确认百度临时转存目录');
   }
 
   @override
@@ -299,10 +329,7 @@ class BaiduProvider implements NetdiskProvider {
     if (!cookie.contains('BDUSS=')) throw NetdiskException('百度还没登录');
     final dir = dirId.isEmpty ? '/' : dirId;
     // 和网页版一样带 bdstoken / channel / Referer，不然容易被判成异常请求（8888）。
-    String token = '';
-    try {
-      token = await _token(cookie);
-    } catch (_) {}
+    final token = await _token(cookie);
     final all = <NetdiskFile>[];
     for (var page = 1; page <= 20; page++) {
       final json = await _json(
@@ -310,7 +337,7 @@ class BaiduProvider implements NetdiskProvider {
           'https://pan.baidu.com/api/list?clienttype=0&app_id=$_appId&web=1'
               '&channel=chunlei&showempty=0&order=time&desc=1'
               '&dir=${Uri.encodeQueryComponent(dir)}&num=100&page=$page'
-              '${token.isEmpty ? '' : '&bdstoken=$token'}',
+              '&bdstoken=$token',
           headers: {
             'Cookie': cookie,
             'User-Agent': _uaWeb,
@@ -318,11 +345,14 @@ class BaiduProvider implements NetdiskProvider {
             'Referer': 'https://pan.baidu.com/disk/main',
           });
       final errno = jInt(json, 'errno');
-      if (errno == -9 || errno == 31066) return all;
+      if (errno == -9 || errno == 31066) {
+        throw NetdiskException('找不到该目录，请返回我的网盘刷新');
+      }
       if (errno == 8888) {
-        throw NetdiskException('百度说操作太频繁（8888），等一两分钟再点刷新');
+        throw NetdiskException('百度暂时限制操作（errno=8888），请在网页检查账号或稍后刷新');
       }
       _check(json, '读取网盘文件失败');
+      if (json['list'] is! List) throw NetdiskException('百度未返回文件列表，请打开网页版查看');
       final items = jList(json, 'list');
       for (final item in items) {
         all.add(NetdiskFile(
@@ -347,11 +377,14 @@ class BaiduProvider implements NetdiskProvider {
         'https://pan.baidu.com/api/filemanager?async=2&onnest=fail&opera=delete'
             '&bdstoken=$bdstoken&newVerify=1&clienttype=0&app_id=$_appId&web=1',
         headers: {'Cookie': cookie, 'User-Agent': _uaWeb},
-        form: 'filelist=${Uri.encodeQueryComponent(jsonEncode([for (final f in files) f.id]))}');
+        form: 'filelist=${Uri.encodeQueryComponent(jsonEncode([
+              for (final f in files) f.id
+            ]))}');
     _check(json, '删除失败');
   }
 
-  Future<void> _delete(List<String> paths, String cookie, String bdstoken) async {
+  Future<void> _delete(
+      List<String> paths, String cookie, String bdstoken) async {
     try {
       await _json(
           'POST',

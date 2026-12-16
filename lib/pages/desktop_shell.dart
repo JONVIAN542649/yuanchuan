@@ -148,7 +148,7 @@ class _DesktopShellState extends State<DesktopShell> {
       _updateShown = true;
       showDialog<void>(
         context: context,
-        builder: (_) => UpdateDialog(release: release),
+        builder: (_) => UpdateDialog(release: release, beforeInstall: widget.appState.flushPending),
       );
     };
   }
@@ -716,7 +716,6 @@ class _RailButton extends StatefulWidget {
     required this.onTap,
     this.activeIcon,
     this.selected = false,
-    this.active = false,
     this.badge = false,
   });
 
@@ -725,7 +724,6 @@ class _RailButton extends StatefulWidget {
   final String tooltip;
   final VoidCallback onTap;
   final bool selected;
-  final bool active;
   final bool badge;
 
   @override
@@ -737,7 +735,7 @@ class _RailButtonState extends State<_RailButton> {
 
   @override
   Widget build(BuildContext context) {
-    final on = widget.selected || widget.active;
+    final on = widget.selected;
     return Tooltip(
       message: widget.tooltip,
       waitDuration: const Duration(milliseconds: 400),
@@ -864,41 +862,15 @@ class _ConversationList extends StatelessWidget {
     required this.appState,
     required this.selectedId,
     required this.onOpen,
-    this.compact = false,
   });
 
   final AppState appState;
   final String? selectedId;
   final ValueChanged<String> onOpen;
 
-  /// 收起：只剩一列头像（带在线点、未读点），悬停显示名字。
-  final bool compact;
-
   @override
   Widget build(BuildContext context) {
     final devices = appState.devices;
-    if (compact) {
-      return ListView(
-        padding: const EdgeInsets.fromLTRB(0, 14, 0, 16),
-        children: [
-          Center(
-            child: _IconAction(
-              icon: Icons.add_rounded,
-              tooltip: '配对新设备',
-              onTap: () => unawaited(showPairingDialog(context, appState)),
-            ),
-          ),
-          const SizedBox(height: 10),
-          for (final device in devices)
-            _CompactConversation(
-              appState: appState,
-              device: device,
-              selected: device.device.id == selectedId,
-              onTap: () => onOpen(device.device.id),
-            ),
-        ],
-      );
-    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1713,7 +1685,7 @@ class _DesktopChatState extends State<DesktopChat> {
       reverse: true,
       // 聊天记录最多几百条：全部提前排好版，总高度是准的，
       // 拖滚动条时滑块就能一直跟着鼠标（以前边滚边量高度，滑块会乱跳）。
-      cacheExtent: 60000,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(60000),
       padding: const EdgeInsets.fromLTRB(0, 12, 0, 20),
       childrenDelegate: SliverChildBuilderDelegate(
         (context, i) {
@@ -1939,6 +1911,7 @@ class _ChatHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final back = onBack;
+    final route = appState.transferManager.lastConnectionLabel(device.device.id);
     final name = device.device.name;
     final original = appState.deviceStore.originalNameOf(device.device.id);
     Widget title = Row(
@@ -1956,6 +1929,10 @@ class _ChatHeader extends StatelessWidget {
                 color: context.ink),
           ),
         ),
+        if (route != null) ...[
+          const SizedBox(width: 7),
+          Text(route, style: TextStyle(fontSize: 11, color: context.subtle)),
+        ],
         const SizedBox(width: 7),
         AnimatedContainer(
           duration: const Duration(milliseconds: 320),

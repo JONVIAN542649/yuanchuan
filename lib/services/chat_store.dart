@@ -26,6 +26,7 @@ class ChatStore extends ChangeNotifier {
   final Map<String, List<ChatMessage>> _byDevice = {};
   final Set<String> _seenTransferIds = {};
   Timer? _saveTimer;
+  Future<void> _pendingSave = Future.value();
   final Set<String> _dirtyDevices = {};
   void Function(String deviceId, ChatMessage message)? onIncoming;
 
@@ -76,10 +77,15 @@ class ChatStore extends ChangeNotifier {
     }
   }
 
-  Future<void> _saveFavorites() async {
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setStringList(_foldersKey, _folders);
-    await preferences.setString(_folderMapKey, jsonEncode(_folderOf));
+  Future<void> _saveFavorites() {
+    _pendingSave = _pendingSave.then((_) async {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setStringList(_foldersKey, List.of(_folders));
+      await preferences.setString(_folderMapKey, jsonEncode(_folderOf));
+    }).catchError((Object error) {
+      debugPrint('收藏夹保存失败：$error');
+    });
+    return _pendingSave;
   }
 
   /// 新建文件夹；重名返回 false。
@@ -186,16 +192,24 @@ class ChatStore extends ChangeNotifier {
 
   Future<void> load() async {
     final preferences = await SharedPreferences.getInstance();
-    final deviceIds = preferences.getStringList(_deviceListKey) ?? const [];
-    for (final deviceId in deviceIds) {
-      final raw = preferences.getString('$_prefix$deviceId');
-      if (raw == null) continue;
+    // 每个会话本身就是一个键。旧版另存的设备列表可能被覆盖，或在退出时未写完。
+    for (final key in preferences.getKeys()) {
+      if (!key.startsWith(_prefix) || key == _deviceListKey) continue;
+      final deviceId = key.substring(_prefix.length);
       try {
+        final raw = preferences.getString(key);
+        if (raw == null) continue;
         final list = jsonDecode(raw) as List<dynamic>;
-        final messages = [
-          for (final value in list)
-            ChatMessage.fromJson(value as Map<String, dynamic>),
-        ];
+        final messages = <ChatMessage>[];
+        for (final value in list) {
+          try {
+            final message = ChatMessage.fromJson(value as Map<String, dynamic>);
+            if (message.deviceId == deviceId) messages.add(message);
+          } on Object {
+            // 跳过单条损坏的记录，保留其余消息。
+          }
+        }
+        if (messages.isEmpty) continue;
         _byDevice[deviceId] = messages;
         for (final message in messages) {
           final transferId = message.transferId;
@@ -289,7 +303,15 @@ class ChatStore extends ChangeNotifier {
   }
 
   void clearConversation(String deviceId) {
-    _byDevice.remove(deviceId);
+    final removed = _byDevice.remove(deviceId);
+    devicesWithUnread.remove(deviceId);
+    if (removed != null) {
+      final before = _folderOf.length;
+      for (final message in removed) {
+        _folderOf.remove(message.id);
+      }
+      if (before != _folderOf.length) unawaited(_saveFavorites());
+    }
     _dirtyDevices.add(deviceId);
     _scheduleSave();
     notifyListeners();
@@ -299,6 +321,8 @@ class ChatStore extends ChangeNotifier {
     final message = _byId(messageId);
     if (message == null || message.finalized) return;
     _replace(message.copyWith(status: ChatStatus.failed, error: error));
+    _scheduleSave();
+    notifyListeners();
   }
 
   ChatMessage? _byId(String messageId) {
@@ -418,16 +442,30 @@ class ChatStore extends ChangeNotifier {
   void _scheduleSave() {
     _saveTimer ??= Timer(const Duration(milliseconds: 600), () {
       _saveTimer = null;
-      unawaited(_save());
+      unawaited(flush());
     });
   }
 
-  Future<void> _save() async {
+  /// 退出或切到后台时等待前一次写入，再保存这期间的新变更。
+  Future<void> flush() {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    _pendingSave = _pendingSave.then((_) async {
+      if (_dirtyDevices.isEmpty) return;
+      final devices = _dirtyDevices.toList();
+      _dirtyDevices.clear();
+      try {
+        await _save(devices);
+      } catch (error) {
+        _dirtyDevices.addAll(devices);
+        debugPrint('聊天记录保存失败：$error');
+      }
+    });
+    return _pendingSave;
+  }
+
+  Future<void> _save(List<String> devices) async {
     final preferences = await SharedPreferences.getInstance();
-    final devices = _dirtyDevices.isEmpty
-        ? _byDevice.keys.toList()
-        : _dirtyDevices.toList();
-    _dirtyDevices.clear();
     for (final deviceId in devices) {
       final messages = _byDevice[deviceId] ?? const <ChatMessage>[];
       // 超出条数上限时只裁掉旧的普通消息，收藏（有备注）的永远保留。
@@ -444,12 +482,14 @@ class ChatStore extends ChangeNotifier {
       final encoded = [
         for (final message in trimmed) _persistable(message).toJson(),
       ];
-      await preferences.setString('$_prefix$deviceId', jsonEncode(encoded));
+      final saved = messages.isEmpty
+          ? await preferences.remove('$_prefix$deviceId')
+          : await preferences.setString('$_prefix$deviceId', jsonEncode(encoded));
+      if (!saved) throw StateError('存储不可用');
     }
-    await preferences.setStringList(_deviceListKey, _byDevice.keys.toList());
   }
 
-  /// 持久化裁剪：文字超长截断，未完成的消息按失败落盘（重启后显示可重发）。
+  /// 持久化裁剪：文字超长截断，保留未完成消息的状态。
   ChatMessage _persistable(ChatMessage message) {
     var text = message.textContent;
     if (text != null && text.length > chatPersistTextLimit) {
@@ -463,7 +503,7 @@ class ChatStore extends ChangeNotifier {
   @override
   void dispose() {
     transferManager.removeListener(_onTransfersChanged);
-    _saveTimer?.cancel();
+    unawaited(flush());
     super.dispose();
   }
 }

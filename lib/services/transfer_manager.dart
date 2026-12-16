@@ -133,6 +133,13 @@ class TransferManager extends ChangeNotifier {
   /// 按目标设备记忆最近成功的直连/中继路径，供竞速优先。
   final Map<String, ConnectionPathMemory> _pathMemory = {};
 
+  String? lastConnectionLabel(String deviceId) =>
+      switch (_pathMemory[deviceId]?.lastSuccess) {
+        TransferPathKind.direct => '上次直连',
+        TransferPathKind.relay => '上次中继',
+        null => null,
+      };
+
   List<TransferRecord> get records => List.unmodifiable(_records);
   int? get serverPort => _server?.port;
 
@@ -232,8 +239,9 @@ class TransferManager extends ChangeNotifier {
     final index = _records.indexWhere((item) => item.id == id);
     if (index < 0) return;
     final record = _records[index];
-    if (record.direction != TransferDirection.sending || record.item == null)
+    if (record.direction != TransferDirection.sending || record.item == null) {
       return;
+    }
     // 旧版本可能因源文件尺寸报小只发了前半段；续传前清空哈希强制重算，
     // 以真实字节数覆盖 size，避免再次缩水（接收端会因元数据不符从头重收）。
     if (record.sha256.isNotEmpty) {
@@ -1031,9 +1039,7 @@ class TransferManager extends ChangeNotifier {
       // 续传时先读已有分块再打开写句柄，避免同文件双开冲突。
       final hashSink = AccumulatorSink<Digest>();
       final hashInput = sha256.startChunkedConversion(hashSink);
-      // part 在上方已创建；此处仅用于通过可空分析。
       final partFile = part;
-      if (partFile == null) return;
       if (offset > 0 && await partFile.exists()) {
         await for (final prior in partFile.openRead(0, offset)) {
           hashInput.add(prior);
@@ -1090,8 +1096,9 @@ class TransferManager extends ChangeNotifier {
         }
         final message = await pending;
         if (message.type == 'chunk') {
-          if (message.header['id'] != id)
+          if (message.header['id'] != id) {
             throw const SocketException('文件编号不匹配');
+          }
           final chunkOffset = (message.header['offset'] as num).toInt();
           if (chunkOffset != offset || message.payload.isEmpty) {
             throw const SocketException('文件分块顺序错误');
@@ -1213,8 +1220,9 @@ class TransferManager extends ChangeNotifier {
             error: '连接中断（${error.message}），已保留断点，发送端重连后自动续传',
           ));
         }
-        return;
       }
+      // 超时不会取消底层 moveNext，不能回到外层循环继续读取旧连接。
+      // 交给连接处理器关闭通道，重连时再从断点继续。
       rethrow;
     } catch (error) {
       if (status != TransferStatus.paused &&

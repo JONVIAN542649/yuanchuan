@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
@@ -41,11 +40,26 @@ class DevicesPage extends StatelessWidget {
 
   Future<void> _showPairingQr(BuildContext context) async {
     try {
-      final offer = await appState.beginPairing();
+      final initial = await appState.beginPairing();
+      final changes = initial.watchAddresses();
       if (!context.mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (context) => AlertDialog(
+        builder: (context) => StreamBuilder<PairingOffer>(
+          stream: changes,
+          initialData: initial,
+          builder: (context, snapshot) => _pairingDialog(context, snapshot.data!),
+        ),
+      );
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
+  Widget _pairingDialog(BuildContext context, PairingOffer offer) => AlertDialog(
           title: const Text('配对新设备'),
           content: SizedBox(
             width: 340,
@@ -72,7 +86,7 @@ class DevicesPage extends StatelessWidget {
                       style: const TextStyle(fontSize: 12, color: Colors.grey)),
                   if (offer.relay != null) ...[
                     const SizedBox(height: 8),
-                    const Text('已启用跨网中继：手机用流量（不在同一网络）扫码也能配对和传输，速度受本机上行带宽限制。',
+                    const Text('优先通过局域网连接。跨网配对需要中继服务可用。',
                         textAlign: TextAlign.center,
                         style:
                             TextStyle(fontSize: 12, color: Color(0xFF536471))),
@@ -126,15 +140,7 @@ class DevicesPage extends StatelessWidget {
                 onPressed: () => Navigator.pop(context),
                 child: const Text('关闭')),
           ],
-        ),
-      );
-    } catch (error) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$error')));
-      }
-    }
-  }
+        );
 
   Future<void> _scan(BuildContext context) async {
     await Navigator.of(context).push(MaterialPageRoute<void>(
@@ -940,7 +946,7 @@ class _ChatScreen extends StatelessWidget {
         for (final item in appState.devices) {
           if (item.device.id == deviceId) device = item;
         }
-        // 微信式：顶部只有对方名字，居中；不再有“聊天”标题和设备切换条。
+        final route = appState.transferManager.lastConnectionLabel(deviceId);
         return Scaffold(
           appBar: AppBar(
             toolbarHeight: 48,
@@ -954,6 +960,10 @@ class _ChatScreen extends StatelessWidget {
                       style: const TextStyle(
                           fontSize: 16.5, fontWeight: FontWeight.w600)),
                 ),
+                if (route != null) ...[
+                  const SizedBox(width: 6),
+                  Text(route, style: TextStyle(fontSize: 11, color: context.subtle)),
+                ],
                 if (device != null) ...[
                   const SizedBox(width: 7),
                   Container(

@@ -30,7 +30,9 @@ class QuarkProvider implements NetdiskProvider {
     if (used.isEmpty || response.setCookies.isEmpty) return;
     final merged =
         mergeSetCookies(used, response.setCookies, const {'__puus', '__pus'});
-    if (merged != used) await NetdiskAccounts.instance.set(platform, merged);
+    if (merged != used) {
+      await NetdiskAccounts.instance.set(platform, merged, expected: used);
+    }
   }
 
   Future<Map<String, dynamic>> _call(String method, String url,
@@ -247,17 +249,6 @@ class QuarkProvider implements NetdiskProvider {
         } catch (_) {}
       },
     );
-  }
-
-  Future<String?> _findFolder(String name, String parent) async {
-    final json = await _call('GET',
-        '$_api/file/sort?pr=ucpro&fr=pc&uc_param_str=&pdir_fid=$parent&_page=1&_size=200&_fetch_total=1&_sort=file_type:asc,updated_at:desc');
-    for (final item in jList(jMap(json, 'data'), 'list')) {
-      if (item is Map && item['dir'] == true && jStr(item, 'file_name') == name) {
-        return jStr(item, 'fid');
-      }
-    }
-    return null;
   }
 
   @override

@@ -9,10 +9,28 @@ import 'package:flutter/services.dart';
 import '../services/netdisk/baidu.dart';
 import '../services/netdisk/common.dart';
 import '../services/netdisk/downloader.dart';
-import '../services/netdisk/quark.dart';
 import '../services/netdisk/web_login.dart';
-import '../services/netdisk/xunlei.dart';
 import '../theme/app_theme.dart';
+
+Future<void> _showWebsite(BuildContext context, NetdiskPlatform platform) async {
+  String message;
+  try {
+    await NetdiskWebLogin.openForVerify(platform);
+    message = '网页已关闭。完成验证后可点击重试或刷新。';
+  } catch (error) {
+    message = error is NetdiskException ? error.message : '打开网页失败：$error';
+  }
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
+Widget _verifyButton(BuildContext context, NetdiskPlatform platform, {bool verify = true}) =>
+    TextButton.icon(
+      onPressed: () => _showWebsite(context, platform),
+      icon: const Icon(Icons.open_in_new_rounded, size: 16),
+      label: Text(verify ? '去网页验证' : '打开网页版查看'),
+    );
 
 /// 电脑端“下载”页：粘贴百度 / 夸克 / 迅雷分享链接 → 选文件 → 多线程下载。
 class NetdiskPage extends StatefulWidget {
@@ -81,6 +99,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
   }
 
   Future<void> _parse() async {
+    if (!mounted || _loading) return;
     final share = parseShareLink(_link.text);
     if (share == null) {
       setState(() => _error = '认不出这个链接。支持百度网盘、夸克网盘、迅雷云盘的分享链接');
@@ -116,7 +135,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
 
   Future<void> _enter(String id, String name, {int? cutTo}) async {
     final session = _session;
-    if (session == null) return;
+    if (session == null || _loading) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -146,11 +165,12 @@ class _NetdiskPageState extends State<NetdiskPage> {
   /// 选中的文件夹递归展开成文件（最多 2000 个）。
   Future<void> _download() async {
     final session = _session;
-    if (session == null) return;
+    if (session == null || _loading) return;
     final chosen = _files.where((f) => _checked.contains(f.id)).toList();
     if (chosen.isEmpty) return;
     setState(() => _loading = true);
     var count = 0;
+    final visited = <String>{};
     try {
       final provider = _dl.provider(session.platform);
       final base = NetdiskDownloader.defaultDir;
@@ -158,8 +178,9 @@ class _NetdiskPageState extends State<NetdiskPage> {
         for (final item in items) {
           if (count >= 2000) return;
           if (item.isDir) {
+            if (item.id.isEmpty || !visited.add(item.id)) continue;
             final children = await provider.list(session, item.id);
-            await addAll(children, '$dir${Platform.pathSeparator}${item.name}');
+            await addAll(children, '$dir${Platform.pathSeparator}${NetdiskDownloader.safeName(item.name)}');
           } else {
             _dl.add(session, item, dir: dir);
             count++;
@@ -170,7 +191,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
       await addAll(chosen, base);
       if (!mounted) return;
       setState(() => _checked.clear());
-      _toast('已加入 $count 个文件，保存到 $base');
+      _toast('已加入 $count 个文件，保存到 $base${count == 2000 ? '（达到单次上限）' : ''}');
     } catch (error) {
       _toast(_message(error));
     } finally {
@@ -221,6 +242,8 @@ class _NetdiskPageState extends State<NetdiskPage> {
               Expanded(
                 child: TextField(
                   controller: _link,
+                  enabled: !_loading,
+                  onChanged: (text) => _pwd.text = parseShareLink(text)?.pwd ?? '',
                   onSubmitted: (_) => _parse(),
                   decoration: InputDecoration(
                     isDense: true,
@@ -232,10 +255,10 @@ class _NetdiskPageState extends State<NetdiskPage> {
                       onPressed: () async {
                         final text =
                             (await Clipboard.getData('text/plain'))?.text ?? '';
-                        if (text.isEmpty) return;
+                        if (!mounted || text.isEmpty) return;
                         _link.text = text.trim();
                         final share = parseShareLink(text);
-                        if ((share?.pwd ?? '').isNotEmpty) _pwd.text = share!.pwd!;
+                        _pwd.text = share?.pwd ?? '';
                       },
                     ),
                   ),
@@ -262,8 +285,13 @@ class _NetdiskPageState extends State<NetdiskPage> {
         if (_error != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(30, 0, 28, 8),
-            child: Text(_error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            child: Row(children: [
+              Expanded(child: Text(_error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error))),
+              if (parseShareLink(_link.text)?.platform == NetdiskPlatform.baidu &&
+                  BaiduProvider.needsVerification(_error!))
+                _verifyButton(context, NetdiskPlatform.baidu),
+            ]),
           ),
         Expanded(
           flex: 5,
@@ -543,6 +571,9 @@ class _NetdiskPageState extends State<NetdiskPage> {
             ),
           ),
           const SizedBox(width: 8),
+          if (failed && task.session.platform == NetdiskPlatform.baidu &&
+              BaiduProvider.needsVerification(detail))
+            _verifyButton(context, NetdiskPlatform.baidu),
           if (running)
             IconButton(
               tooltip: '暂停',
@@ -642,7 +673,7 @@ class _AccountsDialogState extends State<_AccountsDialog> {
       if (name != null) {
         setState(() => _status[platform] = name);
         ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('${platform.label}登录成功，以后不用再登录')));
+            SnackBar(content: Text('${platform.label}登录成功')));
       }
     } catch (error) {
       if (!mounted) return;
@@ -653,7 +684,6 @@ class _AccountsDialogState extends State<_AccountsDialog> {
     }
   }
 
-  NetdiskDownloader get _dl => NetdiskDownloader.instance;
 
   @override
   void initState() {
@@ -669,108 +699,15 @@ class _AccountsDialogState extends State<_AccountsDialog> {
     if (mounted) setState(() {});
   }
 
-  static const _guides = {
-    NetdiskPlatform.baidu:
-        '1. 用浏览器打开 pan.baidu.com 并登录\n2. 按 F12 → “网络/Network”，刷新页面\n'
-            '3. 点任意一个 pan.baidu.com 的请求 → “请求标头”里找到 Cookie，整行复制\n（必须包含 BDUSS 和 STOKEN）',
-    NetdiskPlatform.quark:
-        '1. 用浏览器打开 pan.quark.cn 并登录\n2. 按 F12 → “网络/Network”，刷新页面\n'
-            '3. 点任意一个请求 → “请求标头”里找到 Cookie，整行复制\n（必须包含 __pus 和 __puus）',
-    NetdiskPlatform.xunlei:
-        '1. 用浏览器打开 pan.xunlei.com 并登录\n2. 按 F12 → “控制台/Console”，粘贴下面这行回车：\n'
-            "copy(localStorage.getItem('credentials_${XunleiProvider.clientId}'))\n"
-            '3. 回到这里直接粘贴（已经复制到剪贴板了）',
-  };
-
-  Future<void> _edit(NetdiskPlatform platform) async {
-    final controller = TextEditingController();
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        var busy = false;
-        String? error;
-        return StatefulBuilder(
-          builder: (context, setLocal) => AlertDialog(
-            title: Text('登录${platform.label}'),
-            content: SizedBox(
-              width: 480,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SelectableText(_guides[platform]!,
-                      style: TextStyle(
-                          fontSize: 13, height: 1.5, color: context.subtle)),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: controller,
-                    autofocus: true,
-                    minLines: 3,
-                    maxLines: 6,
-                    decoration: InputDecoration(
-                      hintText: platform == NetdiskPlatform.xunlei
-                          ? '粘贴登录数据'
-                          : '粘贴 Cookie',
-                      errorText: error,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: busy ? null : () => Navigator.pop(dialogContext),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: busy
-                    ? null
-                    : () async {
-                        setLocal(() {
-                          busy = true;
-                          error = null;
-                        });
-                        try {
-                          final name = await _verify(platform, controller.text);
-                          _status[platform] = name;
-                          if (dialogContext.mounted) {
-                            Navigator.pop(dialogContext, true);
-                          }
-                        } catch (e) {
-                          setLocal(() {
-                            busy = false;
-                            error = e is NetdiskException ? e.message : '$e';
-                          });
-                        }
-                      },
-                child: Text(busy ? '验证中…' : '保存'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-    if (saved == true && mounted) setState(() {});
-  }
-
-  Future<String> _verify(NetdiskPlatform platform, String raw) async {
-    switch (platform) {
-      case NetdiskPlatform.baidu:
-        final cookie = cleanCookie(raw);
-        final name = await (_dl.provider(platform) as BaiduProvider).verify(cookie);
-        await NetdiskAccounts.instance.set(platform, cookie);
-        return name;
-      case NetdiskPlatform.quark:
-        final cookie = cleanCookie(raw);
-        if (!cookie.contains('__pus=')) {
-          throw NetdiskException('Cookie 里没有 __pus，复制得不完整');
-        }
-        final name = await (_dl.provider(platform) as QuarkProvider).verify(cookie);
-        await NetdiskAccounts.instance.set(platform, cookie);
-        return name;
-      case NetdiskPlatform.xunlei:
-        final cred = XunleiProvider.parsePasted(raw);
-        return (_dl.provider(platform) as XunleiProvider).verifyAndSave(cred);
+  Future<void> _logout(NetdiskPlatform platform) async {
+    setState(() => _busy = platform);
+    try {
+      await NetdiskWebLogin.logout(platform);
+      if (mounted) setState(() => _status[platform] = null);
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+    } finally {
+      if (mounted) setState(() => _busy = null);
     }
   }
 
@@ -806,26 +743,13 @@ class _AccountsDialogState extends State<_AccountsDialog> {
                     ),
                     if (_status[platform] != null)
                       TextButton(
-                        onPressed: () async {
-                          await NetdiskAccounts.instance.set(platform, '');
-                          await NetdiskWebLogin.clearSession(platform);
-                          setState(() => _status[platform] = null);
-                        },
+                        onPressed: _busy == null ? () => _logout(platform) : null,
                         child: const Text('退出'),
                       ),
                     FilledButton(
                       onPressed: _busy != null || !NetdiskWebLogin.supported
                           ? null
-                          : () async {
-                              // 更换账号：先退出当前账号，登录窗口里也是全新的。
-                              if (_status[platform] != null) {
-                                await NetdiskAccounts.instance.set(platform, '');
-                                if (mounted) {
-                                  setState(() => _status[platform] = null);
-                                }
-                              }
-                              await _webLogin(platform);
-                            },
+                          : () => _webLogin(platform),
                       child: Text(_busy == platform
                           ? '登录中…'
                           : (_status[platform] == null ? '登录' : '更换')),
@@ -835,7 +759,7 @@ class _AccountsDialogState extends State<_AccountsDialog> {
               ),
             const SizedBox(height: 8),
             Text('点“登录”会打开网盘官网，扫码或输密码登录后自动保存并关闭窗口，'
-                '之后一直有效，不用再登录。登录信息只保存在这台电脑的加密存储里。'
+                '登录失效时可在这里重新登录。登录信息只保存在这台电脑的加密存储里。'
                 '夸克不登录也能下 50MB 以内的文件。',
                 style: TextStyle(fontSize: 12, color: context.subtle)),
           ],
@@ -884,7 +808,7 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
     unawaited(_openRoot());
   }
 
-  /// 根目录；如果有“原传临时转存”，直接进去。
+  /// 保留根目录上下文，只有临时目录确实有内容时才自动进入。
   Future<void> _openRoot() async {
     _path
       ..clear()
@@ -909,8 +833,11 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
             .where((f) => f.isDir && f.name == netdiskTempDir)
             .toList();
         if (temp.isNotEmpty) {
-          _path.add(_Crumb2(temp.first.id, netdiskTempDir));
-          files = await _provider.listTemp(temp.first.id);
+          final contents = await _provider.listTemp(temp.first.id);
+          if (contents.isNotEmpty) {
+            _path.add(_Crumb2(temp.first.id, netdiskTempDir));
+            files = contents;
+          }
         }
       }
       if (mounted) setState(() => _files = files);
@@ -933,7 +860,7 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text('删除 ${chosen.length} 项？'),
-        content: Text('会从你的${_platform.label}里删除（进回收站）：\n'
+        content: Text('将从${_platform.label}的“${_path.map((item) => item.name).join(' / ')}”删除以下内容，可能无法恢复。\n'
             '${chosen.take(5).map((f) => f.name).join('\n')}'
             '${chosen.length > 5 ? '\n…' : ''}'),
         actions: [
@@ -949,11 +876,11 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
     setState(() => _loading = true);
     try {
       await _provider.deleteTemp(chosen);
-      await _load();
+      if (mounted) await _load();
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -976,7 +903,7 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('下载时文件会先转存到“$netdiskTempDir”，默认打开这里；'
+            Text('下载时文件会先转存到“$netdiskTempDir”，这里有文件时自动进入；'
                 '点上面的路径可以回到网盘根目录，清理其他文件。',
                 style: TextStyle(fontSize: 12.5, color: context.subtle)),
             const SizedBox(height: 10),
@@ -1053,16 +980,22 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
-                  : _error != null
+                  : _error != null || files.isEmpty
                       ? Center(
-                          child: Text(_error!,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                  color: Theme.of(context).colorScheme.error)))
-                      : files.isEmpty
-                          ? Center(
-                              child: Text('这个文件夹是空的',
-                                  style: TextStyle(color: context.subtle)))
+                          child: SingleChildScrollView(
+                            child: Column(mainAxisSize: MainAxisSize.min, children: [
+                              Text(_error ?? (_path.length == 1 ? '网盘根目录未显示文件' : '这个文件夹是空的'),
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(color: _error == null ? context.subtle : Theme.of(context).colorScheme.error)),
+                              if (_path.length > 1)
+                                TextButton(onPressed: () {
+                                  _path.removeRange(1, _path.length);
+                                  unawaited(_load());
+                                }, child: const Text('返回我的网盘')),
+                              _verifyButton(context, _platform, verify: _platform == NetdiskPlatform.baidu && _error != null),
+                            ]),
+                          ),
+                        )
                           : ListView(
                               children: [
                                 for (final file in files)

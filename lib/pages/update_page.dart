@@ -6,7 +6,9 @@ import '../services/update_service.dart';
 
 /// 新版本提示与下载安装对话框。
 class UpdateDialog extends StatefulWidget {
-  const UpdateDialog({required this.release, super.key});
+  const UpdateDialog({required this.release, required this.beforeInstall, super.key});
+
+  final Future<void> Function() beforeInstall;
 
   final ReleaseInfo release;
 
@@ -32,6 +34,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           if (mounted) setState(() => _progress = value);
         },
       );
+      await widget.beforeInstall();
       await UpdateService.install(
         path,
         expectedSha256: widget.release.sha256,
