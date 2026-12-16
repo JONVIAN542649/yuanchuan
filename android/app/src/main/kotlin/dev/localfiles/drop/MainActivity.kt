@@ -79,6 +79,20 @@ class MainActivity : FlutterActivity() {
         sharedChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         sharedChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
+                "isPackageInstalled" -> result.success(isPackageInstalled(call.argument<String>("package") ?: ""))
+                "extractBundledAsset" -> extractBundledAsset(call, result)
+                "openUrl" -> {
+                    try {
+                        val i = Intent(Intent.ACTION_VIEW, Uri.parse(call.argument<String>("url"))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        call.argument<String>("package")?.let { i.setPackage(it) }
+                        startActivity(i)
+                        result.success(true)
+                    } catch (e: Throwable) { result.success(false) }
+                }
+                "launchPackage" -> {
+                    val i = packageManager.getLaunchIntentForPackage(call.argument<String>("package") ?: "")
+                    if (i == null) result.success(false) else { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); result.success(true) }
+                }
                 "pickFiles" -> pickFiles(result)
                 "pickImages" -> pickImages(result)
                 "pickFolder" -> pickFolder(result)
@@ -387,6 +401,25 @@ class MainActivity : FlutterActivity() {
                 respond { result.error("READ_FAILED", error.message, null) }
             }
         }
+    }
+
+    private fun isPackageInstalled(name: String): Boolean = try {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(name, 0); true
+    } catch (e: Throwable) { false }
+
+    // 把 assets 里打包的文件（如 artemis.apk）解到应用私有目录，返回路径。
+    private fun extractBundledAsset(call: MethodCall, result: MethodChannel.Result) {
+        val name = call.argument<String>("name") ?: return result.error("BAD", "缺少文件名", null)
+        Thread {
+            try {
+                val out = java.io.File(cacheDir, name)
+                assets.open(name).use { input -> java.io.FileOutputStream(out).use { input.copyTo(it) } }
+                runOnUiThread { result.success(out.absolutePath) }
+            } catch (e: Throwable) {
+                runOnUiThread { result.error("EXTRACT_FAILED", e.message, null) }
+            }
+        }.start()
     }
 
     private fun installApk(call: MethodCall, result: MethodChannel.Result) {

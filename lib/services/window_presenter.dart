@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:typed_data';
@@ -453,6 +454,22 @@ class WindowPresenter with WindowListener {
   static bool _overlayWasForeground = false;
   static bool _overlayTopmost = false;
 
+  /// 截图前在最前面的那个窗口（比如浏览器）。截完把它放回原传上面，
+  /// 原传不会被“顶”到最前。
+  static int _overlayPrevForeground = 0;
+
+  /// 关掉 Windows 的窗口动画（放大 / 淡入），全屏切换时就不会闪一下。
+  static void _noTransitions(int hwnd) {
+    final value = calloc<ffi.Int32>()..value = 1;
+    try {
+      // 3 = DWMWA_TRANSITIONS_FORCEDISABLED
+      win32.DwmSetWindowAttribute(hwnd, 3, value, ffi.sizeOf<ffi.Int32>());
+    } catch (_) {
+    } finally {
+      calloc.free(value);
+    }
+  }
+
   /// 截图前：只记下窗口状态。窗口保持原样（会和微信一样出现在截图里），
   /// 不隐藏、不挪动。
   static Future<void> hideForCapture() async {
@@ -460,7 +477,9 @@ class WindowPresenter with WindowListener {
     final hwnd = _findFlutterWindow();
     if (hwnd == 0) return;
     _overlayWasVisible = win32.IsWindowVisible(hwnd) != 0;
-    _overlayWasForeground = win32.GetForegroundWindow() == hwnd;
+    final foreground = win32.GetForegroundWindow();
+    _overlayWasForeground = foreground == hwnd;
+    _overlayPrevForeground = foreground == hwnd ? 0 : foreground;
     _overlayTopmost = _currentMode != DisplayMode.full;
     final placement = _placement ??= calloc<win32.WINDOWPLACEMENT>();
     placement.ref.length = ffi.sizeOf<win32.WINDOWPLACEMENT>();
@@ -483,14 +502,42 @@ class WindowPresenter with WindowListener {
   }
 
   /// 抓屏完成后：先变全透明，再铺满主屏当遮罩，画好一帧才显示。
+  static const _native = MethodChannel('yuanchuan/native');
+
+  /// 截图开始：先抓一张屏幕盖在最上面（定格幕布），后面的窗口切换全在它后面做。
+  static Future<void> freezeScreen() async {
+    if (!supported) return;
+    try {
+      await _native.invokeMethod('freezeCapture');
+      await _native.invokeMethod('freezeShow');
+    } catch (_) {}
+  }
+
+  /// 退出截图前：把截图那一刻的画面重新盖上。
+  static Future<void> showFreeze() async {
+    if (!supported) return;
+    try {
+      await _native.invokeMethod('freezeShow');
+    } catch (_) {}
+  }
+
+  static Future<void> _unfreeze({bool release = false}) async {
+    try {
+      await _native.invokeMethod('freezeHide', {'release': release ? 1 : 0});
+    } catch (_) {}
+  }
+
   static Future<void> enterOverlay() async {
     if (!supported) return;
     final hwnd = _findFlutterWindow();
     if (hwnd == 0) return;
+    _noTransitions(hwnd);
     win32.SetWindowLongPtr(hwnd, win32.GWL_EXSTYLE,
         _overlayPrevExStyle | win32.WS_EX_LAYERED);
     win32.SetLayeredWindowAttributes(hwnd, 0, 0, win32.LWA_ALPHA);
-    if (win32.IsIconic(hwnd) != 0) win32.ShowWindow(hwnd, win32.SW_RESTORE);
+    if (win32.IsIconic(hwnd) != 0) {
+      win32.ShowWindow(hwnd, win32.SW_SHOWNOACTIVATE);
+    }
     win32.SetWindowLongPtr(hwnd, win32.GWL_STYLE,
         win32.WS_POPUP | win32.WS_VISIBLE);
     final width = win32.GetSystemMetrics(win32.SM_CXSCREEN);
@@ -498,12 +545,24 @@ class WindowPresenter with WindowListener {
     win32.SetWindowPos(hwnd, win32.HWND_TOPMOST, 0, 0, width, height,
         win32.SWP_SHOWWINDOW | win32.SWP_FRAMECHANGED);
     win32.SetForegroundWindow(hwnd);
-    // 等 Flutter 按全屏尺寸真正画完两帧再显示：不会先看到拉伸的旧画面。
-    SchedulerBinding.instance.scheduleFrame();
-    await SchedulerBinding.instance.endOfFrame;
-    SchedulerBinding.instance.scheduleFrame();
-    await SchedulerBinding.instance.endOfFrame;
+    // 在幕布后面等 Flutter 按全屏画好，再显示、放到幕布上面，最后撤幕布：
+    // 屏幕上始终是同一张静止画面，没有中间帧。
+    await _settleFrames();
     revealOverlay();
+    try {
+      await _native.invokeMethod('raiseTop');
+    } catch (_) {}
+    await _unfreeze();
+  }
+
+  /// 窗口改了大小后，Flutter 要再画好几帧、并等系统把新尺寸的画面交上去，
+  /// 才能显示：只等两帧时会先露出一帧旧尺寸 / 旧界面的画面，就是那一下“闪”。
+  static Future<void> _settleFrames() async {
+    for (var i = 0; i < 4; i++) {
+      SchedulerBinding.instance.scheduleFrame();
+      await SchedulerBinding.instance.endOfFrame;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 34));
   }
 
   /// 结束截图：在透明状态下把样式、大小、位置、最小化/最大化/隐藏
@@ -514,7 +573,14 @@ class WindowPresenter with WindowListener {
     if (!supported) return;
     final hwnd = _findFlutterWindow();
     final placement = _placement;
-    if (hwnd == 0 || placement == null || _overlayPrevStyle == 0) return;
+    if (hwnd == 0 || placement == null || _overlayPrevStyle == 0) {
+      await _unfreeze(release: true);
+      return;
+    }
+    // 退出：先把截图那一刻的画面（定格幕布）重新盖上，窗口在它后面恢复原样。
+    try {
+      await _native.invokeMethod('freezeShow');
+    } catch (_) {}
     win32.SetLayeredWindowAttributes(hwnd, 0, 0, win32.LWA_ALPHA);
     final normal = placement.ref.rcNormalPosition;
     final left = normal.left, top = normal.top;
@@ -538,6 +604,12 @@ class WindowPresenter with WindowListener {
         width,
         height,
         win32.SWP_NOACTIVATE | win32.SWP_FRAMECHANGED);
+    // 截图前原传被别的窗口压着：放回那个窗口下面，不抢到最前。
+    final prev = _overlayPrevForeground;
+    if (!_overlayTopmost && prev != 0 && win32.IsWindow(prev) != 0) {
+      win32.SetWindowPos(hwnd, prev, 0, 0, 0, 0,
+          win32.SWP_NOMOVE | win32.SWP_NOSIZE | win32.SWP_NOACTIVATE);
+    }
     // 3. 原来的显示状态
     if (!_overlayWasVisible) {
       win32.ShowWindow(hwnd, win32.SW_HIDE);
@@ -546,7 +618,8 @@ class WindowPresenter with WindowListener {
     } else if (wasMaximized) {
       win32.ShowWindow(hwnd, win32.SW_MAXIMIZE);
     }
-    // 4. 不透明 + 原来的扩展样式
+    // 4. 等原界面按原来的大小画好，再恢复不透明（否则先露出一帧全屏大小的旧画面）。
+    if (_overlayWasVisible && !wasMinimized) await _settleFrames();
     win32.SetLayeredWindowAttributes(hwnd, 0, 255, win32.LWA_ALPHA);
     win32.SetWindowLongPtr(hwnd, win32.GWL_EXSTYLE, _overlayPrevExStyle);
     if (!_overlayWasVisible) {
@@ -554,7 +627,14 @@ class WindowPresenter with WindowListener {
     } else if (_overlayWasForeground && !wasMinimized) {
       win32.SetForegroundWindow(hwnd);
     }
+    if (!_overlayWasForeground && prev != 0 && win32.IsWindow(prev) != 0) {
+      win32.SetForegroundWindow(prev);
+    }
+    _overlayPrevForeground = 0;
     _overlayPrevStyle = 0;
+    // 一切摆好后再撤幕布。
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+    await _unfreeze(release: true);
   }
 
   /// 隐藏到托盘（窗口仍在，服务继续运行）。

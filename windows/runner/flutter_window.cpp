@@ -11,6 +11,7 @@
 
 #include <ole2.h>
 #include <shlobj.h>
+#include <dwmapi.h>
 #include <vector>
 
 namespace {
@@ -20,6 +21,84 @@ constexpr UINT kMouseHotkeyMessage = WM_APP + 2;
 constexpr int kHotkeyId = 0x5943;
 constexpr UINT_PTR kExitTimerId = 0x5945;
 constexpr UINT_PTR kTrayCheckTimerId = 0x5946;
+
+// ── 截图“定格幕布” ──
+// 截图进出时，原传窗口要在“原来大小”和“全屏”之间切换，切的那几帧画面不稳定，
+// 就是看到的闪动。做法和微信一样：先用一张和屏幕一模一样的截图盖住整个屏幕
+// （独立的置顶窗口，原生 GDI 直接画，不经过 Flutter），所有切换都在它后面完成，
+// 准备好了再把它拿掉。用户全程只看到一张静止的画面。
+HWND g_freeze = nullptr;
+HBITMAP g_freeze_bmp = nullptr;
+int g_freeze_w = 0;
+int g_freeze_h = 0;
+
+LRESULT CALLBACK FreezeProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  if (msg == WM_ERASEBKGND) return 1;
+  if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+  if (msg == WM_PAINT) {
+    PAINTSTRUCT ps;
+    HDC dc = ::BeginPaint(hwnd, &ps);
+    if (g_freeze_bmp != nullptr) {
+      HDC mem = ::CreateCompatibleDC(dc);
+      HGDIOBJ old = ::SelectObject(mem, g_freeze_bmp);
+      ::BitBlt(dc, 0, 0, g_freeze_w, g_freeze_h, mem, 0, 0, SRCCOPY);
+      ::SelectObject(mem, old);
+      ::DeleteDC(mem);
+    }
+    ::EndPaint(hwnd, &ps);
+    return 0;
+  }
+  return ::DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void FreezeCapture() {
+  if (g_freeze_bmp != nullptr) {
+    ::DeleteObject(g_freeze_bmp);
+    g_freeze_bmp = nullptr;
+  }
+  g_freeze_w = ::GetSystemMetrics(SM_CXSCREEN);
+  g_freeze_h = ::GetSystemMetrics(SM_CYSCREEN);
+  HDC screen = ::GetDC(nullptr);
+  HDC mem = ::CreateCompatibleDC(screen);
+  g_freeze_bmp = ::CreateCompatibleBitmap(screen, g_freeze_w, g_freeze_h);
+  HGDIOBJ old = ::SelectObject(mem, g_freeze_bmp);
+  ::BitBlt(mem, 0, 0, g_freeze_w, g_freeze_h, screen, 0, 0,
+           SRCCOPY | CAPTUREBLT);
+  ::SelectObject(mem, old);
+  ::DeleteDC(mem);
+  ::ReleaseDC(nullptr, screen);
+}
+
+void FreezeShow() {
+  if (g_freeze_bmp == nullptr) return;
+  if (g_freeze == nullptr) {
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = FreezeProc;
+    wc.hInstance = ::GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"YuanChuanFreeze";
+    ::RegisterClassW(&wc);
+    g_freeze = ::CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"YuanChuanFreeze",
+        L"", WS_POPUP, 0, 0, g_freeze_w, g_freeze_h, nullptr, nullptr,
+        ::GetModuleHandleW(nullptr), nullptr);
+    BOOL off = TRUE;
+    ::DwmSetWindowAttribute(g_freeze, DWMWA_TRANSITIONS_FORCEDISABLED, &off,
+                            sizeof(off));
+  }
+  ::SetWindowPos(g_freeze, HWND_TOPMOST, 0, 0, g_freeze_w, g_freeze_h,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  ::InvalidateRect(g_freeze, nullptr, FALSE);
+  ::UpdateWindow(g_freeze);
+  ::DwmFlush();  // 等这张图真的显示到屏幕上
+}
+
+void FreezeHide(bool release) {
+  if (g_freeze != nullptr) ::ShowWindow(g_freeze, SW_HIDE);
+  if (release && g_freeze_bmp != nullptr) {
+    ::DeleteObject(g_freeze_bmp);
+    g_freeze_bmp = nullptr;
+  }
+}
 
 HHOOK g_mouse_hook = nullptr;
 HWND g_hook_target = nullptr;
@@ -42,14 +121,36 @@ LRESULT CALLBACK LowLevelMouseProc(int code, WPARAM wparam, LPARAM lparam) {
   return ::CallNextHookEx(g_mouse_hook, code, wparam, lparam);
 }
 
-void SetMouseHook(int button) {
-  g_mouse_button = button;
-  if (button != 0 && g_mouse_hook == nullptr) {
-    g_mouse_hook = ::SetWindowsHookExW(WH_MOUSE_LL, LowLevelMouseProc,
-                                       ::GetModuleHandleW(nullptr), 0);
-  } else if (button == 0 && g_mouse_hook != nullptr) {
+// 低级鼠标钩子必须放在单独的线程里：钩子回调在“装钩子的线程”上执行，
+// 以前装在界面线程，截图时界面在忙着画全屏画面，每次鼠标移动都要排队等它，
+// 整个系统的鼠标都会变慢、发涩。独立线程只做钩子，永远及时响应。
+DWORD g_hook_thread_id = 0;
+HANDLE g_hook_thread = nullptr;
+
+DWORD WINAPI MouseHookThread(LPVOID) {
+  g_mouse_hook = ::SetWindowsHookExW(WH_MOUSE_LL, LowLevelMouseProc,
+                                     ::GetModuleHandleW(nullptr), 0);
+  MSG msg;
+  while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+  }
+  if (g_mouse_hook != nullptr) {
     ::UnhookWindowsHookEx(g_mouse_hook);
     g_mouse_hook = nullptr;
+  }
+  return 0;
+}
+
+void SetMouseHook(int button) {
+  g_mouse_button = button;
+  if (button != 0 && g_hook_thread == nullptr) {
+    g_hook_thread = ::CreateThread(nullptr, 0, MouseHookThread, nullptr, 0,
+                                   &g_hook_thread_id);
+  } else if (button == 0 && g_hook_thread != nullptr) {
+    ::PostThreadMessageW(g_hook_thread_id, WM_QUIT, 0, 0);
+    ::WaitForSingleObject(g_hook_thread, 2000);
+    ::CloseHandle(g_hook_thread);
+    g_hook_thread = nullptr;
+    g_hook_thread_id = 0;
   }
 }
 
@@ -244,6 +345,51 @@ void FlutterWindow::HandleNativeCall(
   const flutter::EncodableValue* args = call.arguments();
   HWND hwnd = GetHandle();
 
+  if (method == "freezeCapture") {
+    FreezeCapture();
+    result->Success();
+    return;
+  }
+  if (method == "freezeShow") {
+    FreezeShow();
+    result->Success();
+    return;
+  }
+  if (method == "freezeHide") {
+    FreezeHide(ArgInt(args, "release") != 0);
+    result->Success();
+    return;
+  }
+  if (method == "raiseTop") {
+    // 把原传（已画好的截图界面）放到幕布上面，再撤幕布。
+    ::SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    ::DwmFlush();
+    result->Success();
+    return;
+  }
+  if (method == "runElevated") {
+    // 只弹一次 UAC：直接以管理员身份运行脚本文件（不走 PowerShell 套娃）。
+    const std::wstring file = Utf8ToWide(ArgString(args, "file"));
+    const std::wstring params = Utf8ToWide(ArgString(args, "params"));
+    SHELLEXECUTEINFOW info = {};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.hwnd = hwnd;
+    info.lpVerb = L"runas";
+    info.lpFile = file.c_str();
+    info.lpParameters = params.c_str();
+    info.nShow = SW_HIDE;
+    if (!::ShellExecuteExW(&info)) {
+      const DWORD error = ::GetLastError();
+      result->Success(flutter::EncodableValue(
+          static_cast<int>(error == ERROR_CANCELLED ? 1223 : -2)));
+      return;
+    }
+    if (info.hProcess != nullptr) ::CloseHandle(info.hProcess);
+    result->Success(flutter::EncodableValue(0));
+    return;
+  }
   if (method == "trayShow") {
     HICON icon = LoadIconFile(ArgString(args, "icon"));
     if (icon != nullptr) {

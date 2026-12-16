@@ -5,6 +5,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import '../services/netdisk/common.dart' show parseShareLink;
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,6 +24,7 @@ import '../theme/app_theme.dart';
 import 'devices_page.dart' show showPairingDialog, firewallBanner;
 import 'image_viewer.dart';
 import 'media_util.dart';
+import 'netdisk_page.dart';
 import 'settings_page.dart';
 import 'update_page.dart';
 import 'window_mode_menu.dart';
@@ -43,7 +45,10 @@ Widget _stackLayout(Widget? current, List<Widget> previous) => Stack(
       children: [...previous, if (current != null) current],
     );
 
-enum _Pane { chats, favorites, settings }
+enum _Pane { chats, favorites, downloads, remote, settings }
+
+/// 聊天里点“用网盘下载”时，切到下载页并填好链接。
+void Function(String text)? openNetdiskLink;
 
 class DesktopShell extends StatefulWidget {
   const DesktopShell({required this.appState, super.key});
@@ -56,6 +61,8 @@ class DesktopShell extends StatefulWidget {
 
 class _DesktopShellState extends State<DesktopShell> {
   _Pane _pane = _Pane.chats;
+  String? _netdiskLink;
+  int _netdiskSeed = 0;
   String? _selectedId;
   bool _autoPicked = false;
 
@@ -99,6 +106,14 @@ class _DesktopShellState extends State<DesktopShell> {
   @override
   void initState() {
     super.initState();
+    openNetdiskLink = (text) {
+      if (!mounted) return;
+      setState(() {
+        _netdiskLink = text;
+        _netdiskSeed++;
+        _pane = _Pane.downloads;
+      });
+    };
     unawaited(_loadListWidth());
     final from = updatedFromVersion;
     if (from != null) {
@@ -141,6 +156,7 @@ class _DesktopShellState extends State<DesktopShell> {
   @override
   void dispose() {
     app.onUpdateAvailable = null;
+    openNetdiskLink = null;
     super.dispose();
   }
 
@@ -191,6 +207,32 @@ class _DesktopShellState extends State<DesktopShell> {
           content = KeyedSubtree(
             key: const ValueKey('settings'),
             child: _SettingsPane(appState: app),
+          );
+        } else if (_pane == _Pane.remote) {
+          content = KeyedSubtree(
+            key: const ValueKey('remote'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const _PaneHeader(title: '远程桌面'),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 780),
+                        child: RemoteDesktopPanel(appState: app),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        } else if (_pane == _Pane.downloads) {
+          content = KeyedSubtree(
+            key: ValueKey('downloads-$_netdiskSeed'),
+            child: NetdiskPage(initialLink: _netdiskLink),
           );
         } else if (_pane == _Pane.favorites) {
           content = KeyedSubtree(
@@ -320,7 +362,12 @@ class _DesktopShellState extends State<DesktopShell> {
               appState: app,
               pane: _pane,
               unread: app.chatStore.devicesWithUnread.isNotEmpty,
-              onSelect: (pane) => setState(() => _pane = pane),
+              onSelect: (pane) => setState(() {
+                if (pane == _Pane.downloads && _pane != _Pane.downloads) {
+                  _netdiskLink = null;
+                }
+                _pane = pane;
+              }),
               collapsedChats: !narrow && _pane == _Pane.chats && _collapsed
                   ? Column(
                       children: [
@@ -570,6 +617,24 @@ class _Rail extends StatelessWidget {
             selected: pane == _Pane.favorites,
             onTap: () => onSelect(_Pane.favorites),
           ),
+          if (Platform.isWindows) ...[
+            const SizedBox(height: 4),
+            _RailButton(
+              icon: Icons.cloud_download_outlined,
+              activeIcon: Icons.cloud_download_rounded,
+              tooltip: '网盘下载',
+              selected: pane == _Pane.downloads,
+              onTap: () => onSelect(_Pane.downloads),
+            ),
+            const SizedBox(height: 4),
+            _RailButton(
+              icon: Icons.desktop_windows_outlined,
+              activeIcon: Icons.desktop_windows_rounded,
+              tooltip: '远程桌面',
+              selected: pane == _Pane.remote,
+              onTap: () => onSelect(_Pane.remote),
+            ),
+          ],
           Expanded(
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 340),
@@ -626,11 +691,11 @@ class _Rail extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Tooltip(
-            message: appState.identityService.identity.name,
+            message: '${appState.identityService.identity.name}（点击修改个人资料）',
             waitDuration: const Duration(milliseconds: 400),
             child: Pressable(
               scale: 0.88,
-              onTap: () => onSelect(_Pane.settings),
+              onTap: () => showProfileDialog(context, appState),
               child: DeviceAvatar(
                 size: 34,
                 icon: Icons.computer,
@@ -1391,6 +1456,12 @@ class _DesktopChatState extends State<DesktopChat> {
 
   void _boxDown(PointerDownEvent event) {
     if (event.buttons != kPrimaryButton) return;
+    // 按在右边滚动条上：交给滚动条拖动，不开始框选。
+    // （以前拖滚动条也会触发框选，每动一下都把整个列表重建一遍，滑块跟不上鼠标。）
+    final list = _listKey.currentContext?.findRenderObject();
+    if (list is RenderBox && event.localPosition.dx > list.size.width - 24) {
+      return;
+    }
     // 点在消息文字/按钮上时交给它们（选字、点按钮），只有空白处才开始框选。
     final hit = _messageAt(event.position);
     if (hit != null && !HardwareKeyboard.instance.isShiftPressed) {
@@ -1640,6 +1711,9 @@ class _DesktopChatState extends State<DesktopChat> {
     return ListView.custom(
       controller: _scroll,
       reverse: true,
+      // 聊天记录最多几百条：全部提前排好版，总高度是准的，
+      // 拖滚动条时滑块就能一直跟着鼠标（以前边滚边量高度，滑块会乱跳）。
+      cacheExtent: 60000,
       padding: const EdgeInsets.fromLTRB(0, 12, 0, 20),
       childrenDelegate: SliverChildBuilderDelegate(
         (context, i) {
@@ -1991,7 +2065,7 @@ class _UnusedButton extends StatelessWidget {
                         child: Text('$count',
                             style: TextStyle(
                                 fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
+                                fontWeight: FontWeight.w600,
                                 color: context.ink)),
                       ),
               ),
@@ -2288,6 +2362,14 @@ class _MessageViewState extends State<_MessageView>
             onTap: () =>
                 unawaited(editMessageNote(context, widget.appState, m)),
           ),
+          if (m.kind == ChatKind.text &&
+              Platform.isWindows &&
+              parseShareLink(m.textContent ?? '') != null)
+            _MiniAction(
+              icon: Icons.cloud_download_outlined,
+              tooltip: '用网盘下载打开这个链接',
+              onTap: () => openNetdiskLink?.call(m.textContent ?? ''),
+            ),
           if (m.kind != ChatKind.text && localPathOf(m) != null)
             _MiniAction(
               icon: Icons.folder_open_rounded,
@@ -3035,7 +3117,7 @@ class _FolderTileState extends State<_FolderTile> {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                         fontSize: 13.5,
-                        fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                        fontWeight: on ? FontWeight.w600 : FontWeight.w500,
                         color: on ? context.ink : context.subtle)),
               ),
               Text('${widget.count}',
@@ -3379,7 +3461,7 @@ class _DropOverlay extends StatelessWidget {
             Text('松开发送给 $name',
                 style: TextStyle(
                     fontSize: 16,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w600,
                     color: context.ink)),
           ],
         ),
@@ -3459,11 +3541,41 @@ Future<void> _deviceMenu(
     ),
     items: const [
       PopupMenuItem(value: 'remark', child: Text('设置备注')),
+      PopupMenuItem(value: 'clear', child: Text('清空聊天记录')),
       PopupMenuItem(value: 'remove', child: Text('删除设备')),
     ],
   );
   if (!context.mounted || value == null) return;
   final id = device.device.id;
+  if (value == 'clear') {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('清空和「${device.device.name}」的聊天记录？'),
+        content: const Text('只删除本机上的聊天记录，已收到的文件不会被删除。清空后无法恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(dialogContext).colorScheme.error),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      app.chatStore.clearConversation(id);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('聊天记录已清空')));
+      }
+    }
+    return;
+  }
   if (value == 'remark') {
     final controller =
         TextEditingController(text: app.deviceStore.remarkOf(id) ?? '');
@@ -3512,3 +3624,5 @@ Future<void> _deviceMenu(
   );
   if (confirmed == true) await app.removeDevice(id);
 }
+
+

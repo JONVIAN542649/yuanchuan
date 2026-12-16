@@ -42,6 +42,11 @@ android {
         }
     }
 
+    androidResources {
+        // 内置的 Artemis 安装包不要再压缩。
+        noCompress += "apk"
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false

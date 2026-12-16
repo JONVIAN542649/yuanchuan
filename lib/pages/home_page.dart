@@ -314,7 +314,7 @@ class _NavItem extends StatelessWidget {
                     child: Text(dest.label,
                         style: TextStyle(
                             fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w600,
                             color: color)),
                   )
                 : const SizedBox.shrink(),
@@ -427,7 +427,7 @@ class _Sidebar extends StatelessWidget {
                       Text('原传',
                           style: TextStyle(
                               fontSize: 19,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.w600,
                               color: context.ink)),
                       const SizedBox(height: 2),
                       Text('局域网原文件互传',
@@ -471,7 +471,7 @@ class _Sidebar extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w600,
                             color: context.ink),
                       ),
                       Text('服务运行中',
@@ -546,7 +546,7 @@ class _SideItemState extends State<_SideItem> {
                     style: TextStyle(
                         fontSize: 14.5,
                         fontWeight:
-                            selected ? FontWeight.w700 : FontWeight.w500,
+                            selected ? FontWeight.w600 : FontWeight.w500,
                         color: selected ? context.ink : context.subtle)),
               ),
               if (widget.badge)

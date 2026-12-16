@@ -24,7 +24,8 @@ int _collectWindow(int hwnd, int lParam) {
     final rect = calloc<win32.RECT>();
     try {
       win32.GetWindowThreadProcessId(hwnd, pid);
-      if (pid.value == _enumSelfPid) return 1;
+      // 原传自己的窗口也要能吸附（和微信一样）；只跳过截图用的“定格幕布”。
+      if (pid.value == _enumSelfPid && _isFreezeWindow(hwnd)) return 1;
       // 被 DWM 隐藏的窗口（其他虚拟桌面、挂起的 UWP）不算。
       // 14 = DWMWA_CLOAKED，9 = DWMWA_EXTENDED_FRAME_BOUNDS（不含阴影的真实边框）。
       if (win32.DwmGetWindowAttribute(hwnd, 14, cloaked.cast(), 4) == 0 &&
@@ -47,6 +48,16 @@ int _collectWindow(int hwnd, int lParam) {
     }
   } catch (_) {}
   return 1;
+}
+
+bool _isFreezeWindow(int hwnd) {
+  final name = calloc<ffi.Uint16>(64).cast<Utf16>();
+  try {
+    win32.GetClassName(hwnd, name, 64);
+    return name.toDartString() == 'YuanChuanFreeze';
+  } finally {
+    calloc.free(name);
+  }
 }
 
 class ScreenshotService {

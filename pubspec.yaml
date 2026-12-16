@@ -1,13 +1,15 @@
 name: local_file_drop
 description: 原传 - 个人局域网原文件互传工具
 publish_to: none
-version: 0.9.4+37
+version: 0.13.0+42
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
   crypto: ^3.0.6
   convert: ^3.1.2
@@ -22,6 +24,7 @@ dependencies:
   window_manager: ^0.7.0
   desktop_drop: ^0.4.0
   win32: ^5.5.0
+  desktop_webview_window: ^0.4.3
   ffi: ^2.0.0
 
 dev_dependencies:
@@ -34,14 +37,34 @@ flutter:
   fonts:
     # 内置衬线字体：Claude（电脑）的正文 / Grok（手机）的标题都用它，
     # 不依赖系统装没装宋体，两端效果一致。
+    # 每个常用粗细都明确指到真实字体文件，Flutter 就不会自己“加粗”。
+    # （以前请求的粗细没有对应文件时会被程序硬加粗，“复”“处”这类字笔画会糊掉、缺一半。）
     - family: YuanSerif
       fonts:
         - asset: assets/fonts/NotoSerifSC-Regular.otf
+          weight: 300
+        - asset: assets/fonts/NotoSerifSC-Regular.otf
+          weight: 400
+        - asset: assets/fonts/NotoSerifSC-Regular.otf
+          weight: 500
         - asset: assets/fonts/NotoSerifSC-SemiBold.otf
           weight: 600
+        - asset: assets/fonts/NotoSerifSC-SemiBold.otf
+          weight: 700
+        - asset: assets/fonts/NotoSerifSC-SemiBold.otf
+          weight: 800
     # 内置 HarmonyOS Sans（华为官方免费商用字体），不用自己安装。
     - family: YuanHarmony
       fonts:
         - asset: assets/fonts/HarmonyOS_Sans_SC_Regular.ttf
+          weight: 300
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Regular.ttf
+          weight: 400
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Regular.ttf
+          weight: 500
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Bold.ttf
+          weight: 600
         - asset: assets/fonts/HarmonyOS_Sans_SC_Bold.ttf
           weight: 700
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Bold.ttf
+          weight: 800

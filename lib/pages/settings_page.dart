@@ -19,6 +19,7 @@ import '../theme/smooth_scroll.dart';
 import '../services/app_state.dart';
 import '../services/autostart_service.dart';
 import '../services/update_service.dart';
+import '../services/remote_desktop_service.dart';
 import 'devices_page.dart' show openScanner, showPairingDialog;
 import 'update_page.dart';
 
@@ -219,41 +220,14 @@ class _SettingsPageState extends State<SettingsPage>
     super.dispose();
   }
 
-  /// 选一张图，裁成正方形缩到 96×96 PNG 再保存（握手帧有大小上限）。
   Future<void> _pickAvatar() async {
-    try {
-      final picked = await FilePicker.platform
-          .pickFiles(type: FileType.image, withData: true);
-      final file = picked?.files.single;
-      if (file == null) return;
-      final bytes = file.bytes ??
-          (file.path == null ? null : await File(file.path!).readAsBytes());
-      if (bytes == null) return;
-      final codec = await ui.instantiateImageCodec(bytes);
-      final source = (await codec.getNextFrame()).image;
-      final side = source.width < source.height ? source.width : source.height;
-      final recorder = ui.PictureRecorder();
-      ui.Canvas(recorder).drawImageRect(
-        source,
-        ui.Rect.fromLTWH((source.width - side) / 2,
-            (source.height - side) / 2, side.toDouble(), side.toDouble()),
-        const ui.Rect.fromLTWH(0, 0, 96, 96),
-        ui.Paint()..filterQuality = ui.FilterQuality.high,
-      );
-      final small = await recorder.endRecording().toImage(96, 96);
-      final png = await small.toByteData(format: ui.ImageByteFormat.png);
-      source.dispose();
-      small.dispose();
-      if (png == null) return;
-      await widget.appState
-          .setSelfAvatar(base64Encode(png.buffer.asUint8List()));
-      if (mounted) setState(() {});
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('头像设置失败：$error')));
-      }
+    final error = await pickAndSetAvatar(widget.appState);
+    if (!mounted) return;
+    if (error != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error)));
     }
+    setState(() {});
   }
 
   Future<void> _recordHotkey() async {
@@ -395,7 +369,7 @@ class _SettingsPageState extends State<SettingsPage>
                     Text('${(scale * 100).round()}%',
                         style: TextStyle(
                             fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w600,
                             color: context.subtle)),
                   ],
                 ),
@@ -645,6 +619,7 @@ class _SettingsPageState extends State<SettingsPage>
             ],
           ),
         ),
+      // ── 远程桌面（电脑） ──
       // ── 窗口与启动（电脑） ──
       if (!android)
         _Section(
@@ -750,6 +725,334 @@ class _SettingsPageState extends State<SettingsPage>
           separatorBuilder: (_, __) => const SizedBox(height: 12),
           itemBuilder: (context, index) => sections[index],
         ),
+      ),
+    );
+  }
+}
+
+/// 远程桌面（内置 Apollo）：显示状态，一键安装 / 修复。
+/// 点左下角头像弹出的“个人资料”窗口：换头像、改昵称。
+Future<void> showProfileDialog(BuildContext context, AppState appState) =>
+    showDialog<void>(
+      context: context,
+      builder: (_) => _ProfileDialog(appState: appState),
+    );
+
+class _ProfileDialog extends StatefulWidget {
+  const _ProfileDialog({required this.appState});
+
+  final AppState appState;
+
+  @override
+  State<_ProfileDialog> createState() => _ProfileDialogState();
+}
+
+class _ProfileDialogState extends State<_ProfileDialog> {
+  late final _name =
+      TextEditingController(text: widget.appState.identityService.identity.name);
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pick() async {
+    final error = await pickAndSetAvatar(widget.appState);
+    if (!mounted) return;
+    if (error != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error)));
+    }
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.appState;
+    final android = state.gateway.isAndroid;
+    return AlertDialog(
+      title: const Text('个人资料'),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Tooltip(
+              message: '点击更换头像',
+              child: GestureDetector(
+                onTap: _pick,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: Stack(
+                    alignment: Alignment.bottomRight,
+                    children: [
+                      DeviceAvatar(
+                        size: 88,
+                        icon: android ? Icons.smartphone : Icons.computer,
+                        bytes: state.selfAvatarBytes,
+                      ),
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: context.accentFill,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: context.surface, width: 2),
+                        ),
+                        child: Icon(Icons.photo_camera_outlined,
+                            size: 15, color: context.onAccent),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                TextButton(onPressed: _pick, child: const Text('更换头像')),
+                if (state.selfAvatarBytes != null)
+                  TextButton(
+                    onPressed: () async {
+                      await state.setSelfAvatar(null);
+                      if (mounted) setState(() {});
+                    },
+                    child: const Text('恢复默认'),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _name,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: '昵称',
+                hintText: state.defaultDeviceName,
+                helperText: '对方看到的名字。留空时显示机型',
+              ),
+              onSubmitted: (_) => _save(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        FilledButton(
+          onPressed: _busy ? null : _save,
+          child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _save() async {
+    setState(() => _busy = true);
+    await widget.appState.renameDevice(_name.text);
+    if (!mounted) return;
+    Navigator.pop(context);
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('已保存')));
+  }
+}
+
+/// 选一张图，裁成正方形缩到 96×96 PNG 保存为本机头像。失败返回原因。
+Future<String?> pickAndSetAvatar(AppState appState) async {
+  try {
+    final picked =
+        await FilePicker.platform.pickFiles(type: FileType.image, withData: true);
+    final file = picked?.files.single;
+    if (file == null) return null;
+    final bytes = file.bytes ??
+        (file.path == null ? null : await File(file.path!).readAsBytes());
+    if (bytes == null) return null;
+    final codec = await ui.instantiateImageCodec(bytes);
+    final source = (await codec.getNextFrame()).image;
+    final side = source.width < source.height ? source.width : source.height;
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawImageRect(
+      source,
+      ui.Rect.fromLTWH((source.width - side) / 2, (source.height - side) / 2,
+          side.toDouble(), side.toDouble()),
+      const ui.Rect.fromLTWH(0, 0, 96, 96),
+      ui.Paint()..filterQuality = ui.FilterQuality.high,
+    );
+    final small = await recorder.endRecording().toImage(96, 96);
+    final png = await small.toByteData(format: ui.ImageByteFormat.png);
+    source.dispose();
+    small.dispose();
+    if (png == null) return '头像设置失败';
+    await appState.setSelfAvatar(base64Encode(png.buffer.asUint8List()));
+    return null;
+  } catch (error) {
+    return '头像设置失败：$error';
+  }
+}
+
+/// 电脑端“远程桌面”页的内容（左侧栏单独一页，不在设置里）。
+class RemoteDesktopPanel extends StatefulWidget {
+  const RemoteDesktopPanel({required this.appState, super.key});
+
+  final AppState appState;
+
+  @override
+  State<RemoteDesktopPanel> createState() => RemoteDesktopPanelState();
+}
+
+class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
+  /// 上次查到的状态，跨页面保留：再打开这一页直接显示上次的样子，不闪“检查中”。
+  static RemoteStatus? _lastStatus;
+
+  late RemoteStatus? _status = _lastStatus ?? _quickStatus();
+  bool _busy = false;
+
+  RemoteDesktopService get _service => RemoteDesktopService.instance;
+
+  /// 不联网、只看文件：先把“装没装”定下来，布局一开始就是最终的样子。
+  RemoteStatus? _quickStatus() {
+    if (!_service.supported) return RemoteStatus.unsupported;
+    if (!_service.installed) {
+      return _service.installerAvailable
+          ? RemoteStatus.notInstalled
+          : RemoteStatus.installerMissing;
+    }
+    return null; // 已安装：开没开要再探一下，按钮位置不变
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    final status = await _service.status();
+    _lastStatus = status;
+    if (mounted && status != _status) setState(() => _status = status);
+  }
+
+  Future<void> _run(Future<String?> Function() action, String done) async {
+    setState(() => _busy = true);
+    final error = await action();
+    await _refresh();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(error ?? done)));
+  }
+
+  Future<void> _enterPin() async {
+    final controller = TextEditingController();
+    final pin = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('输入 PIN'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 4,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(hintText: '手机上显示的 4 位数字'),
+          onSubmitted: (text) => Navigator.pop(dialogContext, text),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('配对'),
+          ),
+        ],
+      ),
+    );
+    if (pin == null || pin.trim().isEmpty) return;
+    await _run(() => _service.submitPin(pin.trim(), '手机'), '配对成功');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = _status;
+    // 装没装只看文件，不等网络探测：行数一开始就固定。
+    final installed = _service.installed;
+    final running = status == RemoteStatus.running;
+    return _Section(
+      title: '远程桌面',
+      help: '躺在床上用手机流畅操控这台电脑（最高 120 帧，只在局域网 / 热点里传，不耗流量）。'
+          '基于开源项目 Apollo（GPL-3.0）。第一次安装需要在 Windows 弹窗里点“是”，会顺带装一个虚拟显示器驱动。',
+      child: Column(
+        children: [
+          _Row(
+            icon: Icons.desktop_windows_outlined,
+            title: '状态',
+            trailing: Text(status?.label ?? '检查中…',
+                style: TextStyle(
+                    fontSize: 13,
+                    color: status == RemoteStatus.running
+                        ? AppColors.success
+                        : context.subtle)),
+          ),
+          if (installed)
+            _Row(
+              icon: Icons.power_settings_new_rounded,
+              title: status == null ? '服务' : (running ? '服务已开启' : '服务已关闭'),
+              help: '不会开机自动运行。要用手机远程控制时在这里开启，用完关闭，不占资源',
+              trailing: status == null
+                  ? const SizedBox(
+                      width: 64,
+                      height: 40,
+                      child: Center(
+                          child: SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2))))
+                  : running
+                  ? OutlinedButton(
+                      onPressed: _busy
+                          ? null
+                          : () => unawaited(_run(_service.stop, '已关闭')),
+                      child: const Text('关闭'),
+                    )
+                  : FilledButton(
+                      onPressed: _busy
+                          ? null
+                          : () => unawaited(_run(_service.start, '已开启，手机上可以连了')),
+                      child: Text(_busy ? '处理中…' : '开启'),
+                    ),
+            ),
+          if (installed && running)
+            _Row(
+              icon: Icons.pin_outlined,
+              title: '输入手机上的 PIN',
+              help: '手机远程桌面 App 第一次连这台电脑时会显示 4 位数字，在这里填进去就配对好了。'
+                  '（之后手机端原传会自动完成这一步）',
+              trailing: OutlinedButton(
+                onPressed: _busy ? null : () => unawaited(_enterPin()),
+                child: const Text('输入'),
+              ),
+            ),
+          _Row(
+            icon: installed ? Icons.build_outlined : Icons.download_rounded,
+            title: installed ? '重新配置' : '安装远程桌面组件',
+            help: installed
+                ? '连不上、开不了或者配对失败时点一下：重新写入设置（需要授权一次）'
+                : '约 17MB，安装包已随原传一起下载好，不用联网',
+            trailing: FilledButton(
+              onPressed: _busy ||
+                      status == null ||
+                      status == RemoteStatus.installerMissing ||
+                      status == RemoteStatus.unsupported
+                  ? null
+                  : () => unawaited(installed
+                      ? _run(_service.repair, '已重新配置')
+                      : _run(_service.install, '安装完成，点“开启”就能用了')),
+              child: Text(installed ? '修复' : (_busy ? '处理中…' : '安装')),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -898,6 +1201,12 @@ class HelpTip extends StatelessWidget {
   Widget build(BuildContext context) {
     return Tooltip(
       message: message,
+      // 长说明自动换行，并和窗口左右留出边距，不会被裁掉。
+      constraints: const BoxConstraints(maxWidth: 340),
+      margin: const EdgeInsets.symmetric(horizontal: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      textStyle: DefaultTextStyle.of(context).style.copyWith(
+          fontSize: 12.5, height: 1.45, color: Colors.white, fontWeight: FontWeight.w400),
       triggerMode: TooltipTriggerMode.tap,
       waitDuration: const Duration(milliseconds: 200),
       showDuration: const Duration(seconds: 6),
@@ -982,7 +1291,7 @@ class _HotkeyRecorderState extends State<_HotkeyRecorder> {
               ),
               child: Text(_preview,
                   style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.w700)),
+                      fontSize: 16, fontWeight: FontWeight.w600)),
             ),
             if (_error != null) ...[
               const SizedBox(height: 8),

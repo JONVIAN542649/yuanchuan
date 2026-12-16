@@ -10,6 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../models/transfer_models.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
+import '../services/remote_launcher.dart';
 import 'chat_page.dart';
 import 'scanner_page.dart';
 
@@ -81,14 +82,14 @@ class DevicesPage extends StatelessWidget {
                   ],
                   const Divider(height: 28),
                   const Text('扫不了码？改用设备码配对',
-                      style: TextStyle(fontWeight: FontWeight.w700)),
+                      style: TextStyle(fontWeight: FontWeight.w600)),
                   const SizedBox(height: 8),
                   Center(
                     child: SelectableText(
                       offer.deviceCode,
                       style: const TextStyle(
                           fontSize: 26,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
                           letterSpacing: 6),
                     ),
                   ),
@@ -205,7 +206,7 @@ class DevicesPage extends StatelessWidget {
                                       style: FilledButton.styleFrom(
                                         padding: const EdgeInsets.symmetric(
                                             horizontal: 16, vertical: 11),
-                                        textStyle: const TextStyle(
+                                        textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
                                             fontSize: 13.5,
                                             fontWeight: FontWeight.w600),
                                       ),
@@ -226,7 +227,7 @@ class DevicesPage extends StatelessWidget {
                                   style: FilledButton.styleFrom(
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 16, vertical: 11),
-                                    textStyle: const TextStyle(
+                                    textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
                                         fontSize: 13.5,
                                         fontWeight: FontWeight.w600),
                                   ),
@@ -646,7 +647,7 @@ class _DeviceCard extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                               fontSize: 16,
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w600,
                               height: 1.3),
                         ),
                         const SizedBox(height: 2),
@@ -825,7 +826,7 @@ class _ReverseCodeEntryState extends State<_ReverseCodeEntry> {
       children: [
         const Divider(height: 28),
         const Text('对方显示配对码？直接输入它的 6 位设备码',
-            style: TextStyle(fontWeight: FontWeight.w700)),
+            style: TextStyle(fontWeight: FontWeight.w600)),
         const SizedBox(height: 8),
         TextField(
           controller: controller,
@@ -951,7 +952,7 @@ class _ChatScreen extends StatelessWidget {
                   child: Text(device?.device.name ?? '聊天',
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                          fontSize: 16.5, fontWeight: FontWeight.w700)),
+                          fontSize: 16.5, fontWeight: FontWeight.w600)),
                 ),
                 if (device != null) ...[
                   const SizedBox(width: 7),
@@ -968,6 +969,24 @@ class _ChatScreen extends StatelessWidget {
                 ],
               ],
             ),
+            actions: [
+              if (Theme.of(context).platform == TargetPlatform.android)
+                GestureDetector(
+                  onLongPress: () async {
+                    await RemoteLauncher.forgetPairing(deviceId);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                          content: Text('已重置远程桌面配对，下次点击会重新配对')));
+                    }
+                  },
+                  child: IconButton(
+                    tooltip: '远程控制电脑（长按重新配对）',
+                    icon: const Icon(Icons.desktop_windows_outlined, size: 21),
+                    onPressed: () =>
+                        RemoteLauncher.open(context, appState, deviceId),
+                  ),
+                ),
+            ],
           ),
           body: ChatPage(appState: appState, deviceId: deviceId),
         );

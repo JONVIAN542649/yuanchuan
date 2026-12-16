@@ -60,7 +60,7 @@ class _TextComposeDialogState extends State<_TextComposeDialog> {
         mainAxisSize: MainAxisSize.min,
         children: [
           const Text('发送文字',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
           Text(
             '到 ${widget.deviceName} · 内容走加密分块通道',

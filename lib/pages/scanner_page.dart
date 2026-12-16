@@ -181,8 +181,8 @@ class _ManualPairPageState extends State<ManualPairPage> {
                 TextField(
                   controller: hostController,
                   decoration: const InputDecoration(
-                    labelText: '电脑 IP',
-                    hintText: '例如 192.168.1.5',
+                    labelText: '电脑 IP（可不填）',
+                    hintText: '留空会自动在当前网络里找电脑',
                   ),
                   keyboardType: TextInputType.number,
                 ),

@@ -78,6 +78,8 @@ class TransferManager extends ChangeNotifier {
     this.onSenderChannelOpened,
     this.authorizeOffer,
     this.onPeerAvatar,
+    this.onRemotePin,
+    this.onRemoteOtp,
     this.readTimeout = defaultReadTimeout,
     TransferHistoryStore? historyStore,
   }) : historyStore = historyStore ?? TransferHistoryStore();
@@ -98,6 +100,14 @@ class TransferManager extends ChangeNotifier {
   /// 接收前询问（Quick Share 精华）：每个新会话的首个 offer 回调一次，
   /// 返回 false 时对端收到 refused 并停止本批；60 秒内同设备免重复询问。
   final Future<bool> Function(IncomingOffer offer)? authorizeOffer;
+
+  /// 手机发来远程桌面的 4 位 PIN：电脑端自动填进 Apollo。返回 null = 成功，
+  /// 否则是失败原因（会原样回给手机显示）。
+  final Future<String?> Function(String pin, String deviceName)? onRemotePin;
+
+  /// 手机要远程桌面的一次性口令：电脑端向 Apollo 申请后回给手机。
+  final Future<({String? otp, String? passphrase, String? error})> Function(
+      String deviceName)? onRemoteOtp;
 
   /// 对方单独推送头像时回调（PNG base64；空字符串表示对方清除了头像）。
   final void Function(String deviceId, String avatar)? onPeerAvatar;
@@ -832,6 +842,30 @@ class TransferManager extends ChangeNotifier {
           case 'ping':
             await channel.sendJson('pong');
             break;
+          case 'remoteOtp':
+            final otpHandler = onRemoteOtp;
+            if (otpHandler == null) {
+              await channel.sendJson(
+                  'remoteOtpResult', {'error': '这台电脑不支持远程桌面'});
+              break;
+            }
+            final otp = await otpHandler(channel.peerName);
+            await channel.sendJson('remoteOtpResult', {
+              'otp': otp.otp,
+              'passphrase': otp.passphrase,
+              'error': otp.error,
+            });
+            break;
+          case 'remotePin':
+            // 只有已配对、握手通过的设备才能走到这里（加密通道），安全。
+            final handler = onRemotePin;
+            final error = handler == null
+                ? '这台电脑不支持远程桌面'
+                : await handler(message.header['pin'] as String? ?? '',
+                    channel.peerName);
+            await channel.sendJson(
+                'remotePinResult', {'ok': error == null, 'error': error});
+            break;
           case 'avatar':
             // 头像走独立加密帧（上限 3MB），不再受握手帧大小限制。
             onPeerAvatar?.call(channel.peerId,
@@ -1323,6 +1357,53 @@ class TransferManager extends ChangeNotifier {
     ];
     if (outbox.isNotEmpty) {
       Timer(const Duration(seconds: 3), () => unawaited(_sendQueue(outbox)));
+    }
+  }
+
+  /// 手机端：向电脑要远程桌面的一次性配对口令。
+  Future<({String? otp, String? passphrase, String? error})> requestRemoteOtp(
+      String deviceId) async {
+    SecureChannel? channel;
+    try {
+      channel = await _openSenderChannel(deviceId);
+      if (channel == null) {
+        return (otp: null, passphrase: null, error: '电脑不在线，或者连不上');
+      }
+      await channel.sendJson('remoteOtp', const {});
+      final reply = await channel.read(timeout: const Duration(seconds: 20));
+      if (reply.type != 'remoteOtpResult') {
+        return (otp: null, passphrase: null, error: '电脑上的原传版本太旧，请先更新电脑端');
+      }
+      return (
+        otp: reply.header['otp'] as String?,
+        passphrase: reply.header['passphrase'] as String?,
+        error: reply.header['error'] as String?,
+      );
+    } catch (error) {
+      return (otp: null, passphrase: null, error: '请求失败：$error');
+    } finally {
+      await _closeChannel(channel);
+    }
+  }
+
+  /// 手机端：把远程桌面的 PIN 发给电脑。返回 null = 电脑已自动配对成功。
+  Future<String?> sendRemotePin(String deviceId, String pin) async {
+    SecureChannel? channel;
+    try {
+      channel = await _openSenderChannel(deviceId);
+      if (channel == null) return '电脑不在线，或者连不上';
+      await channel.sendJson('remotePin', {'pin': pin});
+      final reply = await channel.read(timeout: const Duration(seconds: 20));
+      if (reply.type == 'remotePinResult') {
+        return reply.header['ok'] == true
+            ? null
+            : (reply.header['error'] as String? ?? '配对失败');
+      }
+      return '电脑上的原传版本太旧，不支持自动配对';
+    } catch (error) {
+      return '发送失败：$error';
+    } finally {
+      await _closeChannel(channel);
     }
   }
 

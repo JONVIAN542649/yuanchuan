@@ -158,7 +158,7 @@ class _FloatingBarState extends State<FloatingBar> {
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ),
@@ -181,7 +181,7 @@ class _FloatingBarState extends State<FloatingBar> {
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 9,
-                                  fontWeight: FontWeight.w700,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ),

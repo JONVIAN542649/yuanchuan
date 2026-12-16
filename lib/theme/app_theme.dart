@@ -221,11 +221,20 @@ ThemeData buildAppTheme(
         foregroundColor: scheme.onPrimary,
         shape: const StadiumBorder(),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-        textStyle: const TextStyle(fontWeight: FontWeight.w700),
+        textStyle: TextStyle(
+            fontFamily: font,
+            fontFamilyFallback: _fallbackFonts,
+            fontSize: 14,
+            fontWeight: FontWeight.w600),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
+        textStyle: TextStyle(
+            fontFamily: font,
+            fontFamilyFallback: _fallbackFonts,
+            fontSize: 14,
+            fontWeight: FontWeight.w500),
         foregroundColor: scheme.primary,
         side: BorderSide(color: line),
         shape: const StadiumBorder(),
@@ -234,6 +243,11 @@ ThemeData buildAppTheme(
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
+        textStyle: TextStyle(
+            fontFamily: font,
+            fontFamilyFallback: _fallbackFonts,
+            fontSize: 14,
+            fontWeight: FontWeight.w500),
         foregroundColor: scheme.primary,
         shape: RoundedRectangleBorder(borderRadius: radius12),
       ),
@@ -268,9 +282,16 @@ ThemeData buildAppTheme(
       checkmarkColor: scheme.primary,
       side: BorderSide(color: line),
       shape: const StadiumBorder(),
-      labelStyle: TextStyle(fontWeight: FontWeight.w600, color: ink),
-      secondaryLabelStyle:
-          TextStyle(fontWeight: FontWeight.w700, color: scheme.primary),
+      labelStyle: TextStyle(
+          fontFamily: font,
+          fontFamilyFallback: _fallbackFonts,
+          fontWeight: FontWeight.w600,
+          color: ink),
+      secondaryLabelStyle: TextStyle(
+          fontFamily: font,
+          fontFamilyFallback: _fallbackFonts,
+          fontWeight: FontWeight.w600,
+          color: scheme.primary),
     ),
     switchTheme: SwitchThemeData(
       thumbColor: WidgetStateProperty.resolveWith((states) =>
@@ -309,6 +330,7 @@ ThemeData buildAppTheme(
       shape: RoundedRectangleBorder(borderRadius: radius16),
       contentTextStyle: TextStyle(
         fontFamily: font,
+        fontFamilyFallback: _fallbackFonts,
         color: Colors.white,
         fontWeight: FontWeight.w600,
       ),
@@ -328,7 +350,20 @@ ThemeData buildAppTheme(
         color: dark ? const Color(0xFF2A2D33) : AppColors.ink,
         borderRadius: BorderRadius.circular(8),
       ),
-      textStyle: const TextStyle(color: Colors.white, fontSize: 12),
+      textStyle: TextStyle(
+          fontFamily: font,
+          fontFamilyFallback: _fallbackFonts,
+          color: Colors.white,
+          fontSize: 12),
+    ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: ButtonStyle(
+        textStyle: WidgetStatePropertyAll(TextStyle(
+            fontFamily: font,
+            fontFamilyFallback: _fallbackFonts,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500)),
+      ),
     ),
   );
 }

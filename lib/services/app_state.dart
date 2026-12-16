@@ -22,6 +22,7 @@ import 'hotkey.dart';
 import 'identity_service.dart';
 import 'platform_gateway.dart';
 import 'relay_service.dart';
+import 'remote_desktop_service.dart';
 import 'screenshot_service.dart';
 import 'secure_channel.dart';
 import 'transfer_manager.dart';
@@ -444,6 +445,8 @@ class AppState extends ChangeNotifier {
       await WindowPresenter.hideForCapture();
       // 窗口不再先隐藏，所以不用等它消失：按下快捷键立刻抓屏。
       screenshotWindows = ScreenshotService.visibleWindowRects();
+      // 先盖上“定格幕布”（和屏幕一模一样的截图），之后的切换用户都看不到。
+      await WindowPresenter.freezeScreen();
       final image = await ScreenshotService.captureScreen();
       if (image == null) {
         _capturing = false;
@@ -466,7 +469,8 @@ class AppState extends ChangeNotifier {
   /// 框选结束。[region] 为 null 表示取消；[send] 为 false 时只复制。
   Future<void> finishScreenshot(ui.Rect? region, {bool send = true}) async {
     final image = screenshotImage;
-    // 先让遮罩瞬间透明，再切回原来的界面——不然原界面会以全屏大小闪一下。
+    // 先盖上定格幕布，再让遮罩透明、切回原来的界面：中间过程全在幕布后面。
+    await WindowPresenter.showFreeze();
     WindowPresenter.concealOverlay();
     screenshotImage = null;
     screenshotWindows = const [];
@@ -622,6 +626,13 @@ class AppState extends ChangeNotifier {
         authorize: _authorize,
         authorizeOffer: _handleIncomingOffer,
         onPeerAvatar: (id, avatar) => unawaited(deviceStore.setAvatar(id, avatar)),
+        // 手机发来远程桌面 PIN：电脑端自动填进 Apollo。
+        onRemotePin: Platform.isWindows
+            ? (pin, name) => RemoteDesktopService.instance.submitPin(pin, name)
+            : null,
+        onRemoteOtp: Platform.isWindows
+            ? (name) => RemoteDesktopService.instance.requestOtp(name)
+            : null,
         onBackgroundMessage: (message) {
           unawaited(gateway.updateBackgroundService(message));
         },
@@ -679,7 +690,9 @@ class AppState extends ChangeNotifier {
         );
         await _loadHotkeys();
         TrayService.instance.watchClipboard();
-        _lifecycle = AppLifecycleListener(
+        // 远程桌面组件：装了就确保在运行（失败无感）。
+        RemoteDesktopService.instance.hostName = identity.name;
+          _lifecycle = AppLifecycleListener(
           onInactive: onAppBackground,
           onHide: onAppBackground,
         );
@@ -1273,20 +1286,62 @@ class AppState extends ChangeNotifier {
     }
     // 跨网配对时没有可达的局域网 IP：只要保留中继地址即可，允许 IP 留空。
     // 与界面提示“不在同一网络时保留下方中继地址即可走流量配对”保持一致。
-    if (trimmedHost.isEmpty && trimmedRelay.isEmpty) {
-      throw const FormatException('请填写电脑的局域网 IP，或保留中继地址用于跨网配对');
+    // IP 留空：自动找。先用广播里见过的设备，再把本机所在网段扫一遍端口。
+    final autoHosts = <String>[];
+    if (trimmedHost.isEmpty) {
+      for (final device in _unpairedSeen.values) {
+        if (device.host.isNotEmpty) autoHosts.add(device.host);
+      }
+      autoHosts.addAll(await _scanSubnetFor(port));
+    }
+    if (trimmedHost.isEmpty && autoHosts.isEmpty && trimmedRelay.isEmpty) {
+      throw const FormatException('当前网络里没找到电脑，请手动填写电脑 IP');
     }
     if (trimmedCode.length != 6 || int.tryParse(trimmedCode) == null) {
       throw const FormatException('设备码是 6 位数字');
     }
     await _establishPairing(
-      hosts: trimmedHost.isEmpty ? const <String>[] : [trimmedHost],
+      hosts: trimmedHost.isEmpty ? autoHosts.toSet().toList() : [trimmedHost],
       port: port,
       token: trimmedCode,
       expectedDeviceId: null,
       expectedPublicKey: null,
       relay: trimmedRelay.isEmpty ? null : trimmedRelay,
     );
+  }
+
+  /// 扫一遍本机所在的每个 /24 网段，找开着 [port] 的地址（热点、校园网都适用）。
+  /// 并发 64 个、每个等 350ms，一个网段大约 2 秒。
+  Future<List<String>> _scanSubnetFor(int port) async {
+    final found = <String>[];
+    List<String> mine;
+    try {
+      mine = await localIPv4Addresses();
+    } catch (_) {
+      return found;
+    }
+    for (final self in mine.take(3)) {
+      final parts = self.split('.');
+      if (parts.length != 4) continue;
+      final prefix = '${parts[0]}.${parts[1]}.${parts[2]}.';
+      final targets = [
+        for (var i = 1; i < 255; i++)
+          if ('$prefix$i' != self) '$prefix$i'
+      ];
+      for (var start = 0; start < targets.length; start += 64) {
+        final batch = targets.skip(start).take(64);
+        await Future.wait(batch.map((host) async {
+          try {
+            final socket = await Socket.connect(host, port,
+                timeout: const Duration(milliseconds: 350));
+            socket.destroy();
+            found.add(host);
+          } catch (_) {}
+        }));
+        if (found.isNotEmpty) return found;
+      }
+    }
+    return found;
   }
 
   Future<void> _pairFromPayload(String raw) async {
@@ -1385,10 +1440,27 @@ class AppState extends ChangeNotifier {
       onTimeout: () => false,
     );
     if (ok) return;
-    throw const SocketException(
-      '无法连接到电脑。请确认两端在同一个局域网（同一 Wi-Fi 或同一热点），'
-      '或电脑端已连接中继且配对码仍在有效期内。',
-    );
+    // 说清楚是哪一步不通，别让人白猜。
+    final reasons = <String>[];
+    if (uniqueHosts.isEmpty) {
+      reasons.add('没有填电脑的局域网 IP');
+    } else {
+      reasons.add('直连 ${uniqueHosts.join('、')}:$port 失败'
+          '（两边不在同一个 Wi-Fi / 热点，或电脑防火墙拦了）');
+    }
+    if (relay != null) {
+      final relayParts = relay.split(':');
+      final relayUp = await RelayService.reachable(
+        host: relayParts.first,
+        port: relayParts.length > 1
+            ? int.tryParse(relayParts[1]) ?? RelayService.defaultRelayPort
+            : RelayService.defaultRelayPort,
+      );
+      reasons.add(relayUp
+          ? '中继能连上，但电脑没有应答（配对码过期，或电脑没打开配对窗口）'
+          : '中继服务器 $relay 连不上（服务器停了）');
+    }
+    throw SocketException('配对失败：${reasons.join('；')}。');
   }
 
   /// 经中继配对：与电脑在配对房间桥接后走同一套安全握手。

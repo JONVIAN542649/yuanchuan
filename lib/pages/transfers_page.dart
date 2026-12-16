@@ -138,7 +138,7 @@ class _RecordCard extends StatelessWidget {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('取消这次传输？',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
         content: Text(
           receiving
               ? '取消后将删除已接收的不完整文件，不会在保存位置留下残缺文件。'
@@ -229,7 +229,7 @@ class _RecordCard extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                                 fontSize: 15,
-                                fontWeight: FontWeight.w700,
+                                fontWeight: FontWeight.w600,
                                 color: null)),
                         const SizedBox(height: 3),
                         Text(
@@ -246,7 +246,7 @@ class _RecordCard extends StatelessWidget {
                       style: TextStyle(
                           color: color,
                           fontSize: 13,
-                          fontWeight: FontWeight.w700)),
+                          fontWeight: FontWeight.w600)),
                 ],
               ),
               if (active || record.status == TransferStatus.paused) ...[

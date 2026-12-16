@@ -107,6 +107,12 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
 
+# 远程桌面组件（Apollo 0.4.6，GPL-3.0）官方安装包，随原传一起分发。
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/apollo/Apollo-0.4.6.exe"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/remote"
+  COMPONENT Runtime)
+
 # 托盘图标随程序一起放到 exe 同目录。
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/../assets/tray_icon.ico"

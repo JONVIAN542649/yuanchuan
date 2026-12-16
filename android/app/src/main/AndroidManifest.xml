@@ -16,6 +16,14 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <queries>
+        <package android:name="com.limelight" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="art" />
+        </intent>
+    </queries>
+
     <application
         android:label="原传"
         android:name="${applicationName}"

@@ -80,11 +80,25 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
     }
     _focus.dispose();
     _view.dispose();
+    _frameView.dispose();
     _cursorNotifier.dispose();
     super.dispose();
   }
 
+  final _frameView = ValueNotifier<_ViewState>(const _ViewState());
+
   void _publish(Offset? cursor) {
+    final frame = _ViewState(
+      selection: _selection,
+      snap: _selection == null ? _snap : null,
+      dragging: _drag != _Drag.none,
+    );
+    final old = _frameView.value;
+    if (old.selection != frame.selection ||
+        old.snap != frame.snap ||
+        old.dragging != frame.dragging) {
+      _frameView.value = frame;
+    }
     _view.value = _ViewState(
       selection: _selection,
       snap: _selection == null ? _snap : null,
@@ -333,10 +347,19 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
                           filterQuality: FilterQuality.none),
                     ),
                   ),
+                  // 遮罩和选框只在选区变化时重画；放大镜单独一层跟着鼠标走，
+                  // 鼠标移动时不再把整屏遮罩重画一遍。
                   Positioned.fill(
                     child: RepaintBoundary(
                       child: CustomPaint(
-                        painter: _OverlayPainter(_view, image, dpr),
+                        painter: _OverlayPainter(_frameView, image, dpr),
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        painter: _LoupePainter(_view, image, dpr),
                       ),
                     ),
                   ),
@@ -419,10 +442,6 @@ class _OverlayPainter extends CustomPainter {
             ..color = _frame);
       if (state.selection != null) _paintHandles(canvas, rect);
       _paintSizeLabel(canvas, rect, size);
-    }
-    final cursor = state.cursor;
-    if (cursor != null && (state.selection == null || state.dragging)) {
-      _paintMagnifier(canvas, cursor, size);
     }
   }
 
@@ -510,6 +529,28 @@ class _OverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_OverlayPainter old) =>
+      old.image != image || old.dpr != dpr || old.view != view;
+}
+
+/// 只画放大镜（跟着鼠标走的那一小块）。
+class _LoupePainter extends CustomPainter {
+  _LoupePainter(this.view, this.image, this.dpr) : super(repaint: view);
+
+  final ValueNotifier<_ViewState> view;
+  final ui.Image image;
+  final double dpr;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final state = view.value;
+    final cursor = state.cursor;
+    if (cursor != null && (state.selection == null || state.dragging)) {
+      _OverlayPainter(view, image, dpr)._paintMagnifier(canvas, cursor, size);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LoupePainter old) =>
       old.image != image || old.dpr != dpr || old.view != view;
 }
 

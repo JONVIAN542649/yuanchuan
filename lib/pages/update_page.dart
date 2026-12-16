@@ -68,7 +68,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           children: [
             Text('v${release.version}',
                 style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
             const SizedBox(height: 10),
             Text(
               release.notes.isEmpty ? '修复问题与体验优化' : release.notes,

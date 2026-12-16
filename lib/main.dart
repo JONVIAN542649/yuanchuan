@@ -4,6 +4,7 @@
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 // 桌面端给无边框的悬浮条/小窗补上 8px 透明缩放手柄。
 // ignore: deprecated_member_use
 import 'package:window_manager/legacy.dart' show DragToResizeArea;
@@ -86,9 +87,40 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
             data: media.copyWith(
               textScaler: TextScaler.linear(fontScale),
             ),
-            child: child!,
+            // 截图遮罩放在导航器（含所有弹窗）上面：有弹窗时截图，遮罩也在最前，
+            // 弹窗被暂时藏起，截完原样回来。
+            child: AnimatedBuilder(
+              animation: appState,
+              builder: (context, _) {
+                final shooting =
+                    appState.isDesktop && appState.screenshotImage != null;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Offstage(
+                      offstage: shooting,
+                      child: TickerMode(enabled: !shooting, child: child!),
+                    ),
+                    if (shooting)
+                      Overlay(initialEntries: [
+                        OverlayEntry(
+                            builder: (_) =>
+                                ScreenshotOverlay(appState: appState)),
+                      ]),
+                  ],
+                );
+              },
+            ),
           );
         },
+        // 固定中文：系统是日文时，汉字不会被换成日文字形（“复”“处”等字缺笔画、粗细不一）。
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN')],
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
         navigatorKey: navigatorKey,
         theme: buildAppTheme(Brightness.light, fontFamily),
         darkTheme: buildAppTheme(Brightness.dark, fontFamily),
@@ -144,29 +176,12 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
             // 截图时：遮罩盖在原界面上面，原界面不拆掉。以前是直接把整个界面
             // 换成遮罩，截完再重新建一遍——所以每次截图后都像“重新加载”了一次
             // （进场动画重播、列表滚动位置丢失）。
-            final shooting = appState.screenshotImage != null;
-            // 无边框窗口的原生命中测试在部分 Windows 环境下不包含缩放边框，
-            // 用 Flutter 层透明手柄显式调用系统缩放，边缘一拖就能改变大小。
-            // 系统标题栏的主窗口自己就能拉边缩放；Flutter 层再盖 8px 手柄会
-            // 抢走右侧滚动条（一碰滚动条就变成缩放箭头），所以主窗口只留 4px，
-            // 无边框的小窗 / 悬浮条仍保留 8px。
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                // 框选期间隐藏但保留原界面的状态；TickerMode 暂停它的动画省资源。
-                Offstage(
-                  offstage: shooting,
-                  child: TickerMode(
-                    enabled: !shooting,
-                    child: DragToResizeArea(
-                        resizeEdgeSize:
-                            appState.displayMode == DisplayMode.full ? 4 : 8,
-                        child: content),
-                  ),
-                ),
-                if (shooting) ScreenshotOverlay(appState: appState),
-              ],
-            );
+            // 截图遮罩已移到 MaterialApp.builder 里（盖在弹窗之上）。
+            // 无边框窗口：Flutter 层透明手柄显式调用系统缩放（主窗口 4px，小窗 / 悬浮条 8px）。
+            return DragToResizeArea(
+                resizeEdgeSize:
+                    appState.displayMode == DisplayMode.full ? 4 : 8,
+                child: content);
           },
         ),
       ),
