@@ -663,12 +663,9 @@ class AppState extends ChangeNotifier {
         authorize: _authorize,
         authorizeOffer: _handleIncomingOffer,
         onPeerAvatar: (id, avatar) => unawaited(deviceStore.setAvatar(id, avatar)),
-        // 手机发来远程桌面 PIN：电脑端自动填进 Apollo。
-        onRemotePin: Platform.isWindows
-            ? (pin, name) => RemoteDesktopService.instance.submitPin(pin, name)
-            : null,
+        // 只给本次授权的手机签发远控口令。
         onRemoteOtp: Platform.isWindows
-            ? (name) => RemoteDesktopService.instance.requestOtp(name)
+            ? RemoteDesktopService.instance.requestOtp
             : null,
         onBackgroundMessage: (message) {
           unawaited(gateway.updateBackgroundService(message));
@@ -999,6 +996,7 @@ class AppState extends ChangeNotifier {
   /// exit(0) 由操作系统回收全部监听端口与 UDP 套接字；此前任何一步
   /// 卡住（插件无响应、窗口销毁挂起）都不允许挡住退出。
   Future<void> exitApp() async {
+    RemoteDesktopService.instance.stop();
     // 保底：无论退出链路卡在哪一步，3 秒后强制结束进程；原生端再兜一层。
     TrayService.instance.armExitFallback();
     Timer(const Duration(seconds: 3), () => exit(0));
@@ -1675,6 +1673,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> removeDevice(String id) async {
+    if (RemoteDesktopService.instance.allowedDevice == id) {
+      RemoteDesktopService.instance.stop();
+    }
     await deviceStore.remove(id);
     _discovered.remove(id);
     notifyListeners();
@@ -1689,6 +1690,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    RemoteDesktopService.instance.stop();
     if (_disposed) return;
     _disposed = true;
     deviceStore.removeListener(notifyListeners);

@@ -51,18 +51,19 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: 写入固定签名（未配置时用临时签名）
+      - name: 写入固定签名（缺失时停止发布）
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.jks
             printf "storeFile=release.jks\nstorePassword=%s\nkeyAlias=yuanchuan\nkeyPassword=%s\n" \
               "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > android/key.properties
             echo "已使用固定签名"
           else
-            echo "::warning::未配置 KEYSTORE_BASE64，本次 APK 使用临时签名，无法覆盖安装"
+            echo "::error::缺少正式签名"
+            exit 1
           fi
       - run: flutter pub get
       # Maven 中央仓库会限流 GitHub 的构建机器（429 Too Many Requests）。
@@ -80,7 +81,7 @@ jobs:
           def MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2/'
           def addMirror = { RepositoryHandler repos ->
             if (repos.findByName('yuanMirror') == null) {
-              repos.addFirst(repos.maven { name = 'yuanMirror'; url = MIRROR })
+              repos.maven { name = 'yuanMirror'; url = MIRROR }
             }
           }
           beforeSettings { settings ->
@@ -104,6 +105,16 @@ jobs:
             sleep 180
           done
           exit 1
+      - name: 校验正式签名和内置串流库
+        shell: bash
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs "$APK" > cert.txt
+          if grep -qi 'Android Debug' cert.txt; then exit 1; fi
+          unzip -Z1 "$APK" > entries.txt
+          grep -Fx 'lib/arm64-v8a/libmoonlight-core.so' entries.txt
+          if grep -Fx 'assets/artemis.apk' entries.txt; then exit 1; fi
       - uses: actions/upload-artifact@v4
         with:
           name: 原传-Android
@@ -131,6 +142,13 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release
+      - name: 校验内置远控文件
+        shell: pwsh
+        run: |
+          $dir = "build/windows/x64/runner/Release/remote"
+          foreach ($file in "sunshine.exe","zlib1.dll","assets/desktop.png") {
+            if (!(Test-Path "$dir/$file")) { throw "缺少 $file" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: 原传-Windows

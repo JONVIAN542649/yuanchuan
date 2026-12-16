@@ -5,20 +5,16 @@
 - 来源：https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6
 - 源码：https://github.com/ClassicOldSong/Apollo/tree/v0.4.6
 - 许可证：GNU GPL v3.0（见仓库根目录 LICENSE）
-- 文件：`Apollo-0.4.6.exe`（官方安装包，未修改）
-- SHA-256：`42b2aefaacb3474511517a56b96ee9f0517f30ac38b5dd2fda9fd5b478f5021a`
+- `apollo/runtime` 仅提取官方安装包中的 sunshine.exe、zlib1.dll、assets，保留原版文件。未捆绑服务安装器、脚本和虚拟显示驱动。
+- 原安装包 SHA-256 为 `42b2aefaacb3474511517a56b96ee9f0517f30ac38b5dd2fda9fd5b478f5021a`。
+- sunshine.exe SHA-256 为 `42873835596CEEC3FE8BFE764AB06816D3EB90122569EB524AA34AFFC6B057EE`。
 
-原传在用户点击“安装远程桌面组件”后静默运行这个安装包，
-并通过 Apollo 自带的本地网页接口（127.0.0.1:47990）完成配置与配对。
+## Artemis v20.3.0-experimental.9（Android）
 
-## Artemis v20.3.0-experimental.9（远程桌面，手机端）
-
-- 来源：https://github.com/ClassicOldSong/moonlight-android/releases
-- 许可证：GNU GPL v3.0
-- 文件：`android/app/src/main/assets/artemis.apk`（官方 app-nonRoot_game-arm64-v8a-pre-release.apk，未修改）
-- SHA-256：`9610c06d…3843`
-
-原传手机端首次使用时安装它，之后通过 Apollo 一次性口令 + `art://` 链接自动配对并拉起。
+- [上游源码](https://github.com/ClassicOldSong/moonlight-android/tree/cac4b55ad8b118bdfa95fade6df1af7b9fa174fa)，GPL v3，许可证位于 `android/artemis/LICENSE.txt`。
+- 2026-12-16 将 Java 和资源改为 Android 库，增加原传的配对入口、局域网限制、触控板和显示配置，移除 AI 3D 渲染与独立应用入口。
+- 从同版本官方 app-nonRoot_game-arm64-v8a-pre-release.apk 提取 libmoonlight-core.so。SHA-256 为 `C585F9C20F34BCC4BBA7F4DF4DC1A635062BAEE3AEAE136AE182EFF52295B10F`。
+- [ShieldControllerExtensions 1.0.1](https://github.com/cgutman/ShieldControllerExtensions/tree/1.0.1) 保留 Java 源码和 `android/artemis/LICENSE-Shield`。
 
 ## 网盘下载（电脑端）
 

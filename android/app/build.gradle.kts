@@ -6,7 +6,7 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// 固定签名：CI 从仓库机密写入 android/key.properties；本地没有该文件时退回 debug 签名。
+// 固定签名：CI 从仓库机密写入 android/key.properties；本地没有该文件时仅生成未签名产物。
 val keyProperties = Properties().apply {
     val file = rootProject.file("key.properties")
     if (file.exists()) file.inputStream().use { load(it) }
@@ -42,10 +42,7 @@ android {
         }
     }
 
-    androidResources {
-        // 内置的 Artemis 安装包不要再压缩。
-        noCompress += "apk"
-    }
+    packaging.resources.pickFirsts += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
 
     buildTypes {
         release {
@@ -54,7 +51,7 @@ android {
             signingConfig = if (keyProperties.isNotEmpty())
                 signingConfigs.getByName("release")
             else
-                signingConfigs.getByName("debug")
+                null
         }
     }
 }
@@ -68,3 +65,5 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies { implementation(project(":artemis")) }

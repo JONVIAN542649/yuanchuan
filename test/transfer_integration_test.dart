@@ -159,6 +159,59 @@ void main() {
     await sender.start(port: 0);
   }
 
+  test('远控只接受私有 IPv4 地址', () {
+    for (final ip in [
+      '10.0.0.1',
+      '172.16.0.1',
+      '172.31.255.254',
+      '192.168.1.2',
+    ]) {
+      expect(isPrivateLan(InternetAddress(ip)), isTrue);
+    }
+    for (final ip in [
+      '127.0.0.1',
+      '8.8.8.8',
+      '172.15.1.2',
+      '172.32.1.2',
+      '::1',
+    ]) {
+      expect(isPrivateLan(InternetAddress(ip)), isFalse);
+    }
+  });
+
+  test('远控不向回环连接发送配对请求', () async {
+    final reply = await sender.requestRemoteOtp(receiverIdentity.id);
+    expect(reply.error, contains('局域网'));
+    expect(reply.otp, isNull);
+  });
+
+  test('远控没有直连地址时不会拨号中继', () async {
+    var dials = 0;
+    final store = DeviceStore();
+    final manager = TransferManager(
+      identity: senderIdentity,
+      gateway: senderGateway,
+      deviceStore: store,
+      endpointFor: (_) => DiscoveredDevice(
+        device: endpoint.device,
+        host: '',
+        port: 0,
+        lastSeen: DateTime.now(),
+      ),
+      authorize: (_) async => false,
+      relayDial: (_) async {
+        dials++;
+        return null;
+      },
+    );
+    try {
+      expect((await manager.requestRemoteOtp(receiverIdentity.id)).otp, isNull);
+      expect(dials, 0);
+    } finally {
+      await manager.close();
+    }
+  });
+
   test('任意二进制文件通过真实 socket 原样传输并通过 SHA-256', () async {
     final item = await makeFile('original.bin', 3 * 1024 * 1024 + 117);
     await sender.sendItems([item], endpoint);

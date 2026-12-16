@@ -78,7 +78,6 @@ class TransferManager extends ChangeNotifier {
     this.onSenderChannelOpened,
     this.authorizeOffer,
     this.onPeerAvatar,
-    this.onRemotePin,
     this.onRemoteOtp,
     this.readTimeout = defaultReadTimeout,
     TransferHistoryStore? historyStore,
@@ -101,13 +100,9 @@ class TransferManager extends ChangeNotifier {
   /// 返回 false 时对端收到 refused 并停止本批；60 秒内同设备免重复询问。
   final Future<bool> Function(IncomingOffer offer)? authorizeOffer;
 
-  /// 手机发来远程桌面的 4 位 PIN：电脑端自动填进 Apollo。返回 null = 成功，
-  /// 否则是失败原因（会原样回给手机显示）。
-  final Future<String?> Function(String pin, String deviceName)? onRemotePin;
-
   /// 手机要远程桌面的一次性口令：电脑端向 Apollo 申请后回给手机。
   final Future<({String? otp, String? passphrase, String? error})> Function(
-      String deviceName)? onRemoteOtp;
+      String deviceId, String deviceName)? onRemoteOtp;
 
   /// 对方单独推送头像时回调（PNG base64；空字符串表示对方清除了头像）。
   final void Function(String deviceId, String avatar)? onPeerAvatar;
@@ -551,7 +546,7 @@ class TransferManager extends ChangeNotifier {
   }
 
   /// 直连与中继并行竞速；记住该设备最近成功路径。
-  Future<SecureChannel?> _openSenderChannel(String deviceId) async {
+  Future<SecureChannel?> _openSenderChannel(String deviceId, {bool directOnly = false}) async {
     final endpoint = endpointFor(deviceId);
     final trusted = endpoint?.device ?? deviceStore.byId(deviceId);
     final memory = _pathMemory.putIfAbsent(deviceId, ConnectionPathMemory.new);
@@ -560,7 +555,7 @@ class TransferManager extends ChangeNotifier {
     HandshakeRejectedException? rejection;
     final canDirect =
         endpoint != null && endpoint.host.isNotEmpty && endpoint.port > 0;
-    final canRelay = relayDial != null && trusted != null;
+    final canRelay = !directOnly && relayDial != null && trusted != null;
 
     if (!canDirect && !canRelay) return null;
 
@@ -830,10 +825,10 @@ class TransferManager extends ChangeNotifier {
 
   /// 中继桥接进来的入站连接与本地 ServerSocket 走同一套握手与接收流程。
   Future<void> handleIncomingSocket(Socket socket) {
-    return _handleConnection(socket);
+    return _handleConnection(socket, fromRelay: true);
   }
 
-  Future<void> _handleConnection(Socket socket) async {
+  Future<void> _handleConnection(Socket socket, {bool fromRelay = false}) async {
     SecureChannel? channel;
     try {
       channel = await SecureChannel.accept(
@@ -852,27 +847,20 @@ class TransferManager extends ChangeNotifier {
             break;
           case 'remoteOtp':
             final otpHandler = onRemoteOtp;
-            if (otpHandler == null) {
+            if (otpHandler == null ||
+                fromRelay ||
+                !isPrivateLan(socket.remoteAddress) ||
+                deviceStore.byId(channel.peerId) == null) {
               await channel.sendJson(
-                  'remoteOtpResult', {'error': '这台电脑不支持远程桌面'});
+                  'remoteOtpResult', {'error': '仅允许已配对设备在局域网直连'});
               break;
             }
-            final otp = await otpHandler(channel.peerName);
+            final otp = await otpHandler(channel.peerId, channel.peerName);
             await channel.sendJson('remoteOtpResult', {
               'otp': otp.otp,
               'passphrase': otp.passphrase,
               'error': otp.error,
             });
-            break;
-          case 'remotePin':
-            // 只有已配对、握手通过的设备才能走到这里（加密通道），安全。
-            final handler = onRemotePin;
-            final error = handler == null
-                ? '这台电脑不支持远程桌面'
-                : await handler(message.header['pin'] as String? ?? '',
-                    channel.peerName);
-            await channel.sendJson(
-                'remotePinResult', {'ok': error == null, 'error': error});
             break;
           case 'avatar':
             // 头像走独立加密帧（上限 3MB），不再受握手帧大小限制。
@@ -1369,47 +1357,27 @@ class TransferManager extends ChangeNotifier {
   }
 
   /// 手机端：向电脑要远程桌面的一次性配对口令。
-  Future<({String? otp, String? passphrase, String? error})> requestRemoteOtp(
+  Future<({String? host, String? otp, String? passphrase, String? error})> requestRemoteOtp(
       String deviceId) async {
     SecureChannel? channel;
     try {
-      channel = await _openSenderChannel(deviceId);
-      if (channel == null) {
-        return (otp: null, passphrase: null, error: '电脑不在线，或者连不上');
+      channel = await _openSenderChannel(deviceId, directOnly: true);
+      if (channel == null || !isPrivateLan(channel.socket.remoteAddress)) {
+        return (host: null, otp: null, passphrase: null, error: '请让两台设备连接同一局域网或热点');
       }
       await channel.sendJson('remoteOtp', const {});
       final reply = await channel.read(timeout: const Duration(seconds: 20));
       if (reply.type != 'remoteOtpResult') {
-        return (otp: null, passphrase: null, error: '电脑上的原传版本太旧，请先更新电脑端');
+        return (host: null, otp: null, passphrase: null, error: '电脑上的原传版本太旧，请先更新电脑端');
       }
       return (
+        host: channel.socket.remoteAddress.address,
         otp: reply.header['otp'] as String?,
         passphrase: reply.header['passphrase'] as String?,
         error: reply.header['error'] as String?,
       );
     } catch (error) {
-      return (otp: null, passphrase: null, error: '请求失败：$error');
-    } finally {
-      await _closeChannel(channel);
-    }
-  }
-
-  /// 手机端：把远程桌面的 PIN 发给电脑。返回 null = 电脑已自动配对成功。
-  Future<String?> sendRemotePin(String deviceId, String pin) async {
-    SecureChannel? channel;
-    try {
-      channel = await _openSenderChannel(deviceId);
-      if (channel == null) return '电脑不在线，或者连不上';
-      await channel.sendJson('remotePin', {'pin': pin});
-      final reply = await channel.read(timeout: const Duration(seconds: 20));
-      if (reply.type == 'remotePinResult') {
-        return reply.header['ok'] == true
-            ? null
-            : (reply.header['error'] as String? ?? '配对失败');
-      }
-      return '电脑上的原传版本太旧，不支持自动配对';
-    } catch (error) {
-      return '发送失败：$error';
+      return (host: null, otp: null, passphrase: null, error: '请求失败：$error');
     } finally {
       await _closeChannel(channel);
     }
@@ -1503,4 +1471,11 @@ extension TransferRecordRevision on TransferRecord {
         isText: isText ?? this.isText,
         textContent: textContent ?? this.textContent,
       );
+}
+
+bool isPrivateLan(InternetAddress address) {
+  final bytes = address.rawAddress;
+  return bytes.length == 4 && (bytes[0] == 10 ||
+    (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+    (bytes[0] == 192 && bytes[1] == 168));
 }

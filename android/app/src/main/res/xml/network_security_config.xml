@@ -1,0 +1,7 @@
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Only GameStream discovery and pairing use HTTP. Resolved in NvHTTP. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">pair.yuanchuan.invalid</domain>
+    </domain-config>
+</network-security-config>
