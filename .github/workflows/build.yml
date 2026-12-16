@@ -66,45 +66,50 @@ jobs:
             exit 1
           fi
       - run: flutter pub get
-      # Maven 中央仓库会限流 GitHub 的构建机器（429 Too Many Requests）。
-      # 用 Gradle 初始化脚本把所有指向中央仓库的地址换成 Google 的官方镜像，
-      # 对 Flutter 自带的 Gradle 插件构建也生效。
+      # 只改已有 Maven Central 仓库的 URL，不新增仓库，保留各构建的仓库策略。
       - name: Maven 改走镜像
         shell: bash
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
-          // 上一版只替换了 repo.maven.apache.org，但 plugins.gradle.org（插件门户）
-          // 也会把下载转给 Maven 中央仓库，所以还是被 429 挡住。
-          // 这版：在每个仓库列表的最前面插入 Google 的中央仓库镜像，所有依赖和
-          // 插件都先从镜像拿，镜像里没有才去原来的地址。
-          def MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2/'
-          def addMirror = { RepositoryHandler repos ->
-            if (repos.findByName('yuanMirror') == null) {
-              repos.maven { name = 'yuanMirror'; url = MIRROR }
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def rewriteCentral = { repos ->
+            repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
+              def url = repo.url
+              if (url != null &&
+                  (url.scheme in ['http', 'https']) &&
+                  (url.host in ['repo.maven.apache.org', 'repo1.maven.org']) &&
+                  (url.path in ['/maven2', '/maven2/'])) {
+                repo.setUrl(mirror)
+              }
             }
           }
           beforeSettings { settings ->
-            addMirror(settings.pluginManagement.repositories)
-            addMirror(settings.dependencyResolutionManagement.repositories)
-            addMirror(settings.buildscript.repositories)
+            rewriteCentral(settings.pluginManagement.repositories)
+            rewriteCentral(settings.dependencyResolutionManagement.repositories)
+            rewriteCentral(settings.buildscript.repositories)
           }
           allprojects { project ->
-            addMirror(project.buildscript.repositories)
-            addMirror(project.repositories)
+            rewriteCentral(project.buildscript.repositories)
+            rewriteCentral(project.repositories)
           }
           EOF
-          echo "已切换到 Maven 镜像"
-      # 还失败就等一会儿自动重试，最多 3 次。
       - name: flutter build apk --release
         shell: bash
         run: |
+          set -o pipefail
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
           for i in 1 2 3; do
-            flutter build apk --release && exit 0
-            echo "::warning::第 $i 次打包失败（多半是下载依赖被限流），3 分钟后重试"
+            if flutter build apk --release 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if [ "$i" -eq 3 ] || ! grep -Eqi 'status code[: ]+429|HTTP(/[^[:space:]]+)?[[:space:]]+429|429[[:space:]]+Too Many Requests' "$log"; then
+              exit 1
+            fi
+            echo "::warning::第 $i 次打包遇到 HTTP 429，3 分钟后重试"
             sleep 180
           done
-          exit 1
       - name: 校验正式签名和内置串流库
         shell: bash
         run: |
