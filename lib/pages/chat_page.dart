@@ -3,6 +3,8 @@ import 'dart:io';
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
+import 'package:flutter/foundation.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -46,6 +48,9 @@ class _ChatPageState extends State<ChatPage> {
   });
   final _scrollController = SmoothScrollController();
   bool _sending = false;
+  final Set<String> _selectedIds = {};
+
+  bool get _selecting => _selectedIds.isNotEmpty;
 
   @override
   void initState() {
@@ -175,6 +180,87 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  void _startSelect(ChatMessage message) {
+    HapticFeedback.mediumImpact();
+    setState(() => _selectedIds.add(message.id));
+  }
+
+  void _toggleSelect(ChatMessage message) {
+    setState(() {
+      if (!_selectedIds.remove(message.id)) {
+        _selectedIds.add(message.id);
+      }
+    });
+  }
+
+  Future<void> _copySelected(List<ChatMessage> messages) async {
+    final picked =
+        messages.where((m) => _selectedIds.contains(m.id)).toList();
+    if (picked.isEmpty) return;
+    final files = [
+      for (final m in picked)
+        if (m.kind != ChatKind.text) localPathOf(m),
+    ].whereType<String>().toList();
+    final texts = [
+      for (final m in picked)
+        if (m.kind == ChatKind.text) m.textContent ?? '',
+    ];
+    try {
+      if (texts.isNotEmpty || !Platform.isWindows) {
+        final buffer = StringBuffer();
+        for (final m in picked) {
+          if (buffer.isNotEmpty) buffer.writeln();
+          buffer.write(m.kind == ChatKind.text
+              ? (m.textContent ?? '')
+              : '[${m.fileName ?? '文件'}]');
+        }
+        await Clipboard.setData(ClipboardData(text: buffer.toString()));
+      } else if (files.isNotEmpty) {
+        await WindowPresenter.copyFilesToClipboard(files);
+        widget.appState.markFilesUsed(files);
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('已复制 ${picked.length} 条'),
+            duration: const Duration(seconds: 2)));
+        setState(_selectedIds.clear);
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('复制失败：$error')));
+      }
+    }
+  }
+
+  Future<void> _saveSelected(List<ChatMessage> messages) async {
+    final picked = messages
+        .where((m) =>
+            _selectedIds.contains(m.id) &&
+            m.kind != ChatKind.text &&
+            localPathOf(m) != null)
+        .toList();
+    if (picked.isEmpty) return;
+    var savedCount = 0;
+    try {
+      for (final m in picked) {
+        final saved = await saveMessageToPhone(widget.appState, m);
+        if (saved != null) savedCount++;
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(savedCount > 0
+              ? '已保存 $savedCount 个文件到手机'
+              : '所选文件已在手机中')));
+      setState(_selectedIds.clear);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('保存失败：$error')));
+      }
+    }
+  }
+
   Future<void> _screenshot() async {
     final id = _selectedDeviceId;
     final device = id == null ? null : _deviceById(id);
@@ -206,44 +292,56 @@ class _ChatPageState extends State<ChatPage> {
     final selected = _selectedDeviceId;
     final messages =
         selected == null ? const <ChatMessage>[] : store.messagesOf(selected);
+    final liveIds = {for (final m in messages) m.id};
+    _selectedIds.removeWhere((id) => !liveIds.contains(id));
     final device = selected == null ? null : _deviceById(selected);
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 900),
-        child: Column(
-          children: [
-            if (widget.deviceId == null) ...[
-              _buildDeviceBar(devices, selected),
+    return PopScope(
+      canPop: !_selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selecting) {
+          setState(_selectedIds.clear);
+        }
+      },
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 900),
+          child: Column(
+            children: [
+              if (widget.deviceId == null) ...[
+                _buildDeviceBar(devices, selected),
+                const Divider(height: 1, color: Color(0x29808080)),
+              ],
+              Expanded(
+                child: messages.isEmpty
+                    ? _buildEmptyState(device)
+                    : ListView.builder(
+                        controller: _scrollController,
+                        reverse: true,
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                        itemCount: messages.length,
+                        // 只建屏幕上看得见的几条，打开会话不再卡。
+                        itemBuilder: (context, i) {
+                          final index = messages.length - 1 - i;
+                          return Entrance(
+                            key: ValueKey(messages[index].id),
+                            animate: DateTime.now()
+                                    .difference(messages[index].timestamp)
+                                    .inSeconds <
+                                4,
+                            child: _buildBubble(
+                              messages[index],
+                              deviceName: device?.device.name ?? '设备',
+                            ),
+                          );
+                        },
+                      ),
+              ),
               const Divider(height: 1, color: Color(0x29808080)),
+              _selecting
+                  ? _buildSelectionBar(messages)
+                  : _buildComposer(selected != null && device != null),
             ],
-            Expanded(
-              child: messages.isEmpty
-                  ? _buildEmptyState(device)
-                  : ListView.builder(
-                      controller: _scrollController,
-                      reverse: true,
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                      itemCount: messages.length,
-                      // 只建屏幕上看得见的几条，打开会话不再卡。
-                      itemBuilder: (context, i) {
-                        final index = messages.length - 1 - i;
-                        return Entrance(
-                          key: ValueKey(messages[index].id),
-                          animate: DateTime.now()
-                                  .difference(messages[index].timestamp)
-                                  .inSeconds <
-                              4,
-                          child: _buildBubble(
-                            messages[index],
-                            deviceName: device?.device.name ?? '设备',
-                          ),
-                        );
-                      },
-                    ),
-            ),
-            const Divider(height: 1, color: Color(0x29808080)),
-            _buildComposer(selected != null && device != null),
-          ],
+          ),
         ),
       ),
     );
@@ -287,7 +385,10 @@ class _ChatPageState extends State<ChatPage> {
                         ],
                       ),
                       onSelected: (_) {
-                        setState(() => _selectedDeviceId = device.device.id);
+                        setState(() {
+                          _selectedDeviceId = device.device.id;
+                          _selectedIds.clear();
+                        });
                         _markOpenedLater();
                         _scrollToBottom();
                       },
@@ -325,6 +426,70 @@ class _ChatPageState extends State<ChatPage> {
             style: const TextStyle(fontSize: 13, color: Color(0xFF71767B)),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildSelectionBar(List<ChatMessage> messages) {
+    final picked =
+        messages.where((m) => _selectedIds.contains(m.id)).toList();
+    final allSelected =
+        messages.isNotEmpty && _selectedIds.length == messages.length;
+    final canCopy = picked.any((m) =>
+        m.kind == ChatKind.text ||
+        (Platform.isWindows && localPathOf(m) != null));
+    final canSave = Platform.isAndroid &&
+        picked.any((m) => m.kind != ChatKind.text && localPathOf(m) != null);
+    return SafeArea(
+      top: false,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+        color: context.surface,
+        child: Row(
+          children: [
+            Text('已选 ${_selectedIds.length} 条',
+                style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: context.ink)),
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  if (allSelected) {
+                    _selectedIds.clear();
+                  } else {
+                    _selectedIds
+                      ..clear()
+                      ..addAll(messages.map((m) => m.id));
+                  }
+                });
+              },
+              child: Text(allSelected ? '取消全选' : '全选'),
+            ),
+            const Spacer(),
+            if (canSave)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: OutlinedButton.icon(
+                  onPressed: () => unawaited(_saveSelected(messages)),
+                  icon: const Icon(Icons.download_rounded, size: 16),
+                  label: const Text('保存'),
+                ),
+              ),
+            if (canCopy)
+              FilledButton.icon(
+                onPressed: () => unawaited(_copySelected(messages)),
+                icon: const Icon(Icons.copy_rounded, size: 16),
+                label: const Text('复制'),
+              ),
+            IconButton(
+              tooltip: '取消选择',
+              onPressed: () => setState(_selectedIds.clear),
+              icon: const Icon(Icons.close_rounded),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -510,46 +675,91 @@ class _ChatPageState extends State<ChatPage> {
         ],
       ),
     );
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Column(
-        crossAxisAlignment:
-            sending ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Flexible(child: bubble),
-            ],
-          ),
-          if (note.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 5),
-              child: Container(
-                constraints: BoxConstraints(maxWidth: maxWidth),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: context.chip,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.bookmark_rounded, size: 13, color: context.ink),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(note,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12.5, color: context.ink)),
+    final selected = _selectedIds.contains(message.id);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPress: () => _startSelect(message),
+      onTap: _selecting ? () => _toggleSelect(message) : null,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected
+              ? context.ink.withValues(alpha: context.isDark ? 0.14 : 0.07)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            if (_selecting)
+              Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: selected ? context.accentFill : Colors.transparent,
+                    border: Border.all(
+                      color: selected ? context.accentFill : context.subtle,
+                      width: 1.8,
                     ),
-                  ],
+                  ),
+                  child: selected
+                      ? Icon(Icons.check_rounded,
+                          size: 14, color: context.onAccent)
+                      : null,
                 ),
               ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment:
+                    sending ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Flexible(child: bubble),
+                    ],
+                  ),
+                  if (note.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Container(
+                        constraints: BoxConstraints(maxWidth: maxWidth),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: context.chip,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.bookmark_rounded,
+                                size: 13, color: context.ink),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(note,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 12.5, color: context.ink)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  IgnorePointer(ignoring: _selecting, child: meta),
+                ],
+              ),
             ),
-          meta,
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -637,10 +847,14 @@ class _ChatPageState extends State<ChatPage> {
     switch (message.kind) {
       case ChatKind.text:
         final text = message.textContent ?? message.fileName ?? '';
-        return SelectableText(
-          text,
-          style: TextStyle(fontSize: 15, height: 1.45, color: textColor),
-        );
+        final style = TextStyle(fontSize: 15, height: 1.45, color: textColor);
+        if (Platform.isAndroid ||
+            Platform.isIOS ||
+            defaultTargetPlatform == TargetPlatform.android ||
+            _selecting) {
+          return Text(text, style: style);
+        }
+        return SelectableText(text, style: style);
       case ChatKind.image:
       case ChatKind.file:
         final image = messageImage(message,
@@ -650,7 +864,8 @@ class _ChatPageState extends State<ChatPage> {
             onError: () => _fileRow(message, textColor));
         final content = image ?? _fileRow(message, textColor);
         return GestureDetector(
-          onTap: (message.finalized ||
+          onTap: !_selecting &&
+                  (message.finalized ||
                       message.direction == ChatDirection.send) &&
                   canOpenMessage(message)
               ? () => unawaited(_open(message))

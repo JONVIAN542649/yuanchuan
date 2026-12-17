@@ -1296,11 +1296,14 @@ class _DesktopChatState extends State<DesktopChat> {
 
   // 框选多选
   final Map<String, GlobalKey> _itemKeys = {};
+  final Map<String, GlobalKey> _contentKeys = {};
   final Set<String> _selected = {};
   final _listKey = GlobalKey();
   Set<String> _beforeBox = const {};
   Offset? _boxStart;
   Offset? _boxEnd;
+  double _boxStartScrollOffset = 0;
+  Timer? _autoScrollTimer;
 
   AppState get app => widget.appState;
   String get _id => widget.device.device.id;
@@ -1350,6 +1353,7 @@ class _DesktopChatState extends State<DesktopChat> {
 
   @override
   void dispose() {
+    _autoScrollTimer?.cancel();
     _jumpSub?.cancel();
     app.chatStore.removeListener(_onStore);
     _scroll.dispose();
@@ -1375,6 +1379,7 @@ class _DesktopChatState extends State<DesktopChat> {
   void _onScroll() {
     final show = _scroll.hasClients && _scroll.offset > 320;
     if (show != _showJump) setState(() => _showJump = show);
+    if (_boxStart != null) _updateBoxSelection();
   }
 
   /// 列表倒序（reverse），offset 0 就是最新消息：打开即在最底部。
@@ -1423,42 +1428,24 @@ class _DesktopChatState extends State<DesktopChat> {
 
   bool get _selecting => _selected.isNotEmpty || _boxStart != null;
 
-  void _boxDown(PointerDownEvent event) {
-    if (event.buttons != kPrimaryButton) return;
-    // 按在右边滚动条上：交给滚动条拖动，不开始框选。
-    // （以前拖滚动条也会触发框选，每动一下都把整个列表重建一遍，滑块跟不上鼠标。）
-    final list = _listKey.currentContext?.findRenderObject();
-    if (list is RenderBox && event.localPosition.dx > list.size.width - 24) {
-      return;
-    }
-    // 点在消息文字/按钮上时交给它们（选字、点按钮），只有空白处才开始框选。
-    final hit = _messageAt(event.position);
-    if (hit != null && !HardwareKeyboard.instance.isShiftPressed) {
-      // 保留选区，按住其中任一附件即可整批拖出。
-      if (_selected.isNotEmpty && !_selected.contains(hit)) {
-        setState(_selected.clear);
-      }
-      return;
-    }
-    _listFocus.requestFocus();
-    setState(() {
-      _beforeBox = HardwareKeyboard.instance.isControlPressed
-          ? Set.of(_selected)
-          : const {};
-      if (_beforeBox.isEmpty) _selected.clear();
-      _boxStart = event.localPosition;
-      _boxEnd = event.localPosition;
-    });
+  Offset? _effectiveBoxStart() {
+    final start = _boxStart;
+    if (start == null) return null;
+    final currentOffset = _scroll.hasClients ? _scroll.offset : 0.0;
+    return Offset(
+      start.dx,
+      marqueeEffectiveStartY(start.dy, _boxStartScrollOffset, currentOffset),
+    );
   }
 
-  void _boxMove(PointerMoveEvent event) {
-    final start = _boxStart;
-    if (start == null) return;
-    _boxEnd = event.localPosition;
+  void _updateBoxSelection() {
+    final start = _effectiveBoxStart();
+    final end = _boxEnd;
+    if (start == null || end == null) return;
     final box = _listKey.currentContext?.findRenderObject();
     if (box is! RenderBox) return;
     final rect = Rect.fromPoints(
-        box.localToGlobal(start), box.localToGlobal(event.localPosition));
+        box.localToGlobal(start), box.localToGlobal(end));
     final next = {..._beforeBox};
     _itemKeys.forEach((id, key) {
       final render = key.currentContext?.findRenderObject();
@@ -1473,9 +1460,100 @@ class _DesktopChatState extends State<DesktopChat> {
     });
   }
 
-  void _boxUp(PointerUpEvent event) {
+  void _tickAutoScroll(Timer timer) {
+    if (!mounted || _boxStart == null || _boxEnd == null || !_scroll.hasClients) {
+      timer.cancel();
+      _autoScrollTimer = null;
+      return;
+    }
+    final box = _listKey.currentContext?.findRenderObject();
+    if (box is! RenderBox) return;
+    const edge = 48.0;
+    final h = box.size.height;
+    final y = _boxEnd!.dy;
+    final pos = _scroll.position;
+    if (y < edge) {
+      final ratio = ((edge - y) / edge).clamp(0.0, 1.0);
+      final step = 4.0 + ratio * 16.0;
+      final target = (_scroll.offset + step).clamp(0.0, pos.maxScrollExtent);
+      if (target != _scroll.offset) {
+        _scroll.jumpTo(target);
+        _updateBoxSelection();
+      }
+    } else if (y > h - edge) {
+      final ratio = ((y - (h - edge)) / edge).clamp(0.0, 1.0);
+      final step = 4.0 + ratio * 16.0;
+      final target = (_scroll.offset - step).clamp(0.0, pos.maxScrollExtent);
+      if (target != _scroll.offset) {
+        _scroll.jumpTo(target);
+        _updateBoxSelection();
+      }
+    } else {
+      timer.cancel();
+      _autoScrollTimer = null;
+    }
+  }
+
+  void _boxDown(PointerDownEvent event) {
+    if (event.buttons != kPrimaryButton) return;
+    // 按在右边滚动条上：交给滚动条拖动，不开始框选。
+    // （以前拖滚动条也会触发框选，每动一下都把整个列表重建一遍，滑块跟不上鼠标。）
+    final list = _listKey.currentContext?.findRenderObject();
+    if (list is RenderBox && event.localPosition.dx > list.size.width - 24) {
+      return;
+    }
+    // 点在消息气泡/文字/按钮上时交给它们（选字、点按钮），只有空白处才开始框选。
+    final hit = _contentAt(event.position);
+    if (hit != null) {
+      if (HardwareKeyboard.instance.isControlPressed) {
+        setState(() {
+          if (!_selected.remove(hit)) _selected.add(hit);
+        });
+        return;
+      }
+      if (!HardwareKeyboard.instance.isShiftPressed) {
+        // 保留选区，按住其中任一附件即可整批拖出。
+        if (_selected.isNotEmpty && !_selected.contains(hit)) {
+          setState(_selected.clear);
+        }
+        return;
+      }
+    }
+    _listFocus.requestFocus();
+    _boxStartScrollOffset = _scroll.hasClients ? _scroll.offset : 0.0;
+    setState(() {
+      _beforeBox = HardwareKeyboard.instance.isControlPressed
+          ? Set.of(_selected)
+          : const {};
+      if (_beforeBox.isEmpty) _selected.clear();
+      _boxStart = event.localPosition;
+      _boxEnd = event.localPosition;
+    });
+  }
+
+  void _boxMove(PointerMoveEvent event) {
     if (_boxStart == null) return;
-    final moved = ((_boxEnd ?? _boxStart!) - _boxStart!).distance > 4;
+    _boxEnd = event.localPosition;
+    _updateBoxSelection();
+    final box = _listKey.currentContext?.findRenderObject();
+    if (box is RenderBox) {
+      final y = _boxEnd!.dy;
+      if (y < 48 || y > box.size.height - 48) {
+        _autoScrollTimer ??=
+            Timer.periodic(const Duration(milliseconds: 16), _tickAutoScroll);
+      } else {
+        _autoScrollTimer?.cancel();
+        _autoScrollTimer = null;
+      }
+    }
+  }
+
+  void _boxUp(PointerUpEvent event) {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+    if (_boxStart == null) return;
+    final effStart = _effectiveBoxStart() ?? _boxStart!;
+    final moved = ((_boxEnd ?? effStart) - effStart).distance > 4;
     setState(() {
       _boxStart = null;
       _boxEnd = null;
@@ -1484,8 +1562,19 @@ class _DesktopChatState extends State<DesktopChat> {
     });
   }
 
-  String? _messageAt(Offset global) {
-    for (final entry in _itemKeys.entries) {
+  void _boxCancel(PointerCancelEvent event) {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+    if (_boxStart == null) return;
+    setState(() {
+      _boxStart = null;
+      _boxEnd = null;
+      _beforeBox = const {};
+    });
+  }
+
+  String? _contentAt(Offset global) {
+    for (final entry in _contentKeys.entries) {
       final render = entry.value.currentContext?.findRenderObject();
       if (render is! RenderBox || !render.attached) continue;
       final rect = render.localToGlobal(Offset.zero) & render.size;
@@ -1654,8 +1743,10 @@ class _DesktopChatState extends State<DesktopChat> {
   }
 
   Widget _selectableList(List<ChatMessage> messages) {
-    final start = _boxStart;
+    final start = _effectiveBoxStart();
     final end = _boxEnd;
+    final listBox = _listKey.currentContext?.findRenderObject();
+    final maxH = listBox is RenderBox ? listBox.size.height : double.infinity;
     return Focus(
       focusNode: _listFocus,
       onKeyEvent: (node, event) {
@@ -1679,24 +1770,30 @@ class _DesktopChatState extends State<DesktopChat> {
         onPointerDown: _boxDown,
         onPointerMove: _boxMove,
         onPointerUp: _boxUp,
-        child: Stack(
-          children: [
-            Positioned.fill(child: _messageList(messages)),
-            if (start != null && end != null)
-              Positioned.fromRect(
-                rect: Rect.fromPoints(start, end),
-                child: IgnorePointer(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: context.ink.withValues(alpha: 0.06),
-                      border: Border.all(
-                          color: context.ink.withValues(alpha: 0.25)),
-                      borderRadius: BorderRadius.circular(4),
+        onPointerCancel: _boxCancel,
+        child: ClipRect(
+          child: Stack(
+            children: [
+              Positioned.fill(child: _messageList(messages)),
+              if (start != null && end != null)
+                Positioned.fromRect(
+                  rect: Rect.fromPoints(
+                    Offset(start.dx, start.dy.clamp(0.0, maxH)),
+                    Offset(end.dx, end.dy.clamp(0.0, maxH)),
+                  ),
+                  child: IgnorePointer(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: context.ink.withValues(alpha: 0.06),
+                        border: Border.all(
+                            color: context.ink.withValues(alpha: 0.25)),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1705,6 +1802,7 @@ class _DesktopChatState extends State<DesktopChat> {
   Widget _messageList(List<ChatMessage> messages) {
     final live = {for (final message in messages) message.id};
     _itemKeys.removeWhere((id, _) => !live.contains(id));
+    _contentKeys.removeWhere((id, _) => !live.contains(id));
     return ListView.custom(
       controller: _scroll,
       reverse: true,
@@ -1725,6 +1823,8 @@ class _DesktopChatState extends State<DesktopChat> {
               message.timestamp.difference(previous.timestamp).inMinutes < 3;
           final itemKey =
               _itemKeys.putIfAbsent(message.id, () => GlobalKey());
+          final contentKey =
+              _contentKeys.putIfAbsent(message.id, () => GlobalKey());
           return KeyedSubtree(
             key: ValueKey(message.id),
             child: Align(
@@ -1741,6 +1841,7 @@ class _DesktopChatState extends State<DesktopChat> {
                       _MessageView(
                         onDragOut: () => unawaited(_dragOut(message)),
                         key: itemKey,
+                        contentKey: contentKey,
                         appState: app,
                         message: message,
                         grouped: grouped,
@@ -1865,6 +1966,15 @@ class _DesktopChatState extends State<DesktopChat> {
     );
   }
 }
+
+/// Computes the effective marquee start Y in viewport coordinates for a
+/// `reverse: true` list when the scroll offset changes during dragging.
+double marqueeEffectiveStartY(
+  double startY,
+  double startScrollOffset,
+  double currentScrollOffset,
+) =>
+    startY + (currentScrollOffset - startScrollOffset);
 
 class _SelectionBar extends StatelessWidget {
   const _SelectionBar({
@@ -2272,6 +2382,7 @@ class _MessageView extends StatefulWidget {
 
   const _MessageView({
     required this.onDragOut,
+    required this.contentKey,
     required this.appState,
     required this.message,
     required this.grouped,
@@ -2280,6 +2391,7 @@ class _MessageView extends StatefulWidget {
     super.key,
   });
 
+  final GlobalKey contentKey;
   final AppState appState;
   final ChatMessage message;
   final bool grouped;
@@ -2465,22 +2577,23 @@ class _MessageViewState extends State<_MessageView>
               alignment:
                   sending ? Alignment.bottomRight : Alignment.bottomLeft,
               scale: Tween(begin: 0.94, end: 1.0).animate(spring),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: sending
-                          ? CrossAxisAlignment.end
-                          : CrossAxisAlignment.start,
-                      children: [
-                        body,
-                        if (noteChip != null) noteChip,
-                        meta,
-                      ],
-                    ),
+              child: Align(
+                alignment:
+                    sending ? Alignment.centerRight : Alignment.centerLeft,
+                child: KeyedSubtree(
+                  key: widget.contentKey,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: sending
+                        ? CrossAxisAlignment.end
+                        : CrossAxisAlignment.start,
+                    children: [
+                      body,
+                      if (noteChip != null) noteChip,
+                      meta,
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),

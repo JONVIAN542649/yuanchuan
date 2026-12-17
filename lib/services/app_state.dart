@@ -125,6 +125,15 @@ class AppState extends ChangeNotifier {
   TransferManager get transferManager => _transferManager!;
   ChatStore get chatStore => _chatStore!;
   AutoSyncService get autoSync => _autoSync!;
+
+  @visibleForTesting
+  void attachTestStores({
+    required TransferManager transferManager,
+    required ChatStore chatStore,
+  }) {
+    _transferManager = transferManager;
+    _chatStore = chatStore;
+  }
   bool _disposed = false;
   final bool _startInFloatingBar;
 
