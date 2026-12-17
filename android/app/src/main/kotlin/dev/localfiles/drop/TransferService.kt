@@ -1,5 +1,6 @@
 package dev.localfiles.drop
 
+import com.limelight.YuanStream
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -124,6 +125,15 @@ class TransferService : Service() {
     private val downloadObservers = mutableMapOf<String, FileObserver>()
     private var windowManager: WindowManager? = null
     private var floatingView: View? = null
+    private var hidingForScreenshot = false
+
+    private fun updateFloatingVisibility() {
+        floatingView?.visibility = if (hidingForScreenshot || YuanStream.isVisible()) {
+            View.INVISIBLE
+        } else {
+            View.VISIBLE
+        }
+    }
     private var statusDot: TextView? = null
     private var bubbleView: View? = null
     private var pulse: android.animation.ValueAnimator? = null
@@ -132,6 +142,7 @@ class TransferService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        YuanStream.setVisibilityListener { updateFloatingVisibility() }
         createChannel()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
     }
@@ -474,6 +485,7 @@ class TransferService : Service() {
         try {
             manager.addView(frame, params)
             floatingView = frame
+            updateFloatingVisibility()
         } catch (error: Throwable) {
             removeFloating()
         }
@@ -522,11 +534,15 @@ class TransferService : Service() {
         // 截屏：先把悬浮球藏一下，别把自己截进去。
         val view = floatingView
         if (mode == ScreenCapture.MODE_SHOT && view != null) {
-            view.visibility = View.INVISIBLE
+            hidingForScreenshot = true
+            updateFloatingVisibility()
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 ScreenCapture.start(this, code, data, mode)
                 android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed({ view.visibility = View.VISIBLE }, 400)
+                    .postDelayed({
+                        hidingForScreenshot = false
+                        updateFloatingVisibility()
+                    }, 400)
             }, 250)
         } else {
             ScreenCapture.start(this, code, data, mode)
@@ -597,6 +613,7 @@ class TransferService : Service() {
     }
 
     override fun onDestroy() {
+        YuanStream.setVisibilityListener(null)
         removeFloating()
         wakeLock?.let { if (it.isHeld) it.release() }
         multicastLock?.let { if (it.isHeld) it.release() }

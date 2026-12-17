@@ -220,7 +220,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     private boolean quitOnStop = false;
     private boolean isHidingOverlays;
-    private boolean floatingButtonShown;
     private boolean overlayToggleZoomButtonShown;
     private TextView notificationOverlayView;
     private int requestedNotificationOverlayVisibility = View.GONE;
@@ -297,12 +296,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     public boolean isInputOnly = true;
     public boolean allowChangeMouseMode = true;
     private boolean onExternelDisplay = false;
-    private ImageButton floatingMenuButton;
     private ImageButton overlayToggleButton;
-    private float floatingButtonDX, floatingButtonDY;
-    private boolean isButtonMoving = false;
     private static final float CLICK_ACTION_THRESHOLD = 5;
-    private float floatingButtonStartX, floatingButtonStartY;
 
     // Zoom button drag state
     private float zoomButtonDX, zoomButtonDY;
@@ -358,10 +353,15 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         prefConfig.fps = 90;
         prefConfig.bitrate = prefConfig.meteredBitrate = 24000;
         prefConfig.framePacing = PreferenceConfiguration.FRAME_PACING_BALANCED;
+        prefConfig.enforceDisplayMode = true;
+        prefConfig.reduceRefreshRate = false;
         prefConfig.enableMultiTouchScreen = prefConfig.absoluteMouseMode = false;
         prefConfig.touchscreenTrackpad = true;
         prefConfig.enablePerfOverlay = prefConfig.enablePerfOverlayLite = true;
         prefConfig.enablePip = false;
+        prefConfig.enableCommitText = true;
+        prefConfig.enableBackMenu = true;
+        prefConfig.showOverlayZoomToggleButton = false;
         prefConfig.renderMode = 0;
         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
 
@@ -891,10 +891,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
         gameMenuCallbacks = new GameMenu(this);
 
-        floatingMenuButton = findViewById(R.id.floatingMenuButton);
-        updateFloatingButtonVisibility(prefConfig.enableBackMenu && prefConfig.enableFloatingButton);
-        initFloatingButton();
-
         overlayToggleButton = findViewById(R.id.overlayToggleZoomButton);
         setupOverlayToggleButton();
 
@@ -912,35 +908,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 try { streamSurfaceView.setZOrderOnTop(false); } catch (Throwable ignored) {}
                 try { streamSurfaceView.setZOrderMediaOverlay(false); } catch (Throwable ignored) {}
 
-                // 2) setFrameRate via reflection (compat < 30)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    float displayHz = 60f;
-                    try {
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                            displayHz = currentDisplay.getMode().getRefreshRate();
-                        } else {
-                            displayHz = currentDisplay.getRefreshRate();
-                        }
-                    } catch (Throwable ignored) {}
-
-                    float targetFps = (prefConfig != null && prefConfig.fps > 0) ? prefConfig.fps : displayHz;
-
-                    boolean isMTKDevice;
-                    try {
-                        String sum = (android.os.Build.MANUFACTURER + " " + android.os.Build.HARDWARE + " " + android.os.Build.BOARD)
-                                .toLowerCase(java.util.Locale.US);
-                        isMTKDevice = sum.contains("mtk") || sum.contains("mediatek");
-                    } catch (Throwable t) { isMTKDevice = false; }
-
-                    int compat = isMTKDevice
-                            ? Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
-                            : Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE;
-
-                    try {
-                        java.lang.reflect.Method m = SurfaceView.class.getMethod("setFrameRate", float.class, int.class);
-                        m.invoke(streamSurfaceView, Math.min(targetFps, displayHz), compat);
-                    } catch (Throwable ignored) {}
-                }
             }
         } catch (Throwable ignored) {}
     }
@@ -1045,60 +1012,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         closeExternalDisplayControl();
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private void initFloatingButton() {
-        // Touch listener for drag and click
-        if (floatingMenuButton != null) {
-            floatingMenuButton.setOnTouchListener((view, event) -> {
-                switch (event.getAction()) {
-                    case MotionEvent.ACTION_DOWN:
-                        floatingButtonStartX = event.getRawX();
-                        floatingButtonStartY = event.getRawY();
-                        floatingButtonDX = view.getX() - event.getRawX();
-                        floatingButtonDY = view.getY() - event.getRawY();
-                        isButtonMoving = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE:
-                        float newX = event.getRawX() + floatingButtonDX;
-                        float newY = event.getRawY() + floatingButtonDY;
-
-                        // Check if it's a move or just a tap
-                        if (Math.abs(event.getRawX() - floatingButtonStartX) > CLICK_ACTION_THRESHOLD ||
-                                Math.abs(event.getRawY() - floatingButtonStartY) > CLICK_ACTION_THRESHOLD) {
-                            isButtonMoving = true;
-                        }
-
-                        // Ensure the button stays within screen bounds
-                        if (newX < 0) newX = 0;
-                        if (newY < 0) newY = 0;
-
-                        int maxOffsetX = getWindow().getDecorView().getWidth() - view.getWidth();
-                        if (newX > maxOffsetX) {
-                            newX = maxOffsetX;
-                        }
-
-                        int maxOffsetY = getWindow().getDecorView().getHeight() - view.getHeight();
-                        if (newY > maxOffsetY) {
-                            newY = maxOffsetY;
-                        }
-
-                        view.setX(newX);
-                        view.setY(newY);
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                        if (!isButtonMoving) {
-                            // It's a click event, show menu
-                            showGameMenu(null);
-                        }
-                        isButtonMoving = false;
-                        return true;
-                    default:
-                        return false;
-                }
-            });
-        }
-    }
-
     private void initKeyboardController(){
         keyBoardController = new KeyBoardController(conn,(FrameLayout)rootView, this);
         keyBoardController.refreshLayout();
@@ -1131,6 +1044,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     public void toggleFullKeyboard() {
+        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(streamContainer.getWindowToken(), 0);
         if (isOnExternalDisplay()) {
             ExternalDisplayControlActivity.toggleFullKeyboard();
             return;
@@ -1220,12 +1135,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             if (isInPictureInPictureMode()) {
                 isHidingOverlays = true;
 
-                floatingButtonShown = floatingMenuButton.isShown();
-
-                if (floatingButtonShown) {
-                    floatingMenuButton.setVisibility(View.GONE);
-                }
-
                 overlayToggleZoomButtonShown = overlayToggleButton != null && overlayToggleButton.isShown();
 
                 if (overlayToggleZoomButtonShown) {
@@ -1257,10 +1166,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             }
             else {
                 isHidingOverlays = false;
-
-                if (floatingButtonShown) {
-                    floatingMenuButton.setVisibility(View.VISIBLE);
-                }
 
                 if (overlayToggleZoomButtonShown) {
                     overlayToggleButton.setVisibility(View.VISIBLE);
@@ -1755,6 +1660,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     protected void onPause() {
+        for (TouchContext touch : touchContextMap) {
+            if (touch != null) touch.cancelTouch();
+        }
+        commitTextHandler.removeCallbacks(flushCommitTextQueue);
+        commitTextQueue.clear();
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
             if (controllerHandler != null) {
@@ -1769,7 +1679,14 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        YuanStream.activityVisible(true);
+    }
+
+    @Override
     protected void onStop() {
+        YuanStream.activityVisible(false);
         super.onStop();
 
         SpinnerDialog.closeDialogs(this);
@@ -2416,7 +2333,15 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         } else {
             LimeLog.info("Toggling keyboard overlay");
             InputMethodManager inputManager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            inputManager.toggleSoftInput(0, 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    streamContainer.getRootWindowInsets() != null &&
+                    streamContainer.getRootWindowInsets().isVisible(android.view.WindowInsets.Type.ime())) {
+                inputManager.hideSoftInputFromWindow(streamContainer.getWindowToken(), 0);
+                return;
+            }
+            if (isKeyboardLayoutVisible()) keyBoardLayoutController.hide();
+            streamContainer.requestFocus();
+            streamContainer.post(() -> inputManager.showSoftInput(streamContainer, 0));
         }
     }
 
@@ -3681,6 +3606,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
                 connected = true;
                 connecting = false;
+                if (gameMenuCallbacks instanceof GameMenu && !isFinishing()) {
+                    ((GameMenu) gameMenuCallbacks).attachToolbar((FrameLayout) rootView);
+                }
                 updatePipAutoEnter();
 
                 // Hide the mouse cursor now after a short delay.
@@ -4269,17 +4197,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         }
     }
 
-    private void updateFloatingButtonVisibility(boolean show) {
-        floatingMenuButton.setVisibility(show ? View.VISIBLE : View.GONE);
-    }
-
-    public void toggleFloatingButtonVisibility() {
-        if (floatingMenuButton != null) {
-            updateFloatingButtonVisibility(floatingMenuButton.getVisibility() == View.GONE);
-        }
-    }
-
-
     // 设置surfaceView的圆角 setSurfaceviewCorner(UiHelper.dpToPx(this,24));
     private void setSurfaceviewCorner(final float radius) {
 
@@ -4326,6 +4243,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         if (text == null || text.isEmpty()) {
             return;
         }
+        boolean wasEmpty = commitTextQueue.isEmpty();
         byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
         int offset = 0;
         while (offset < utf8.length) {
@@ -4339,7 +4257,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             offset = end;
         }
         // Kick off flushing if not already scheduled
-        if (commitTextQueue.size() == 1) {
+        if (wasEmpty) {
             commitTextHandler.post(flushCommitTextQueue);
         }
     }

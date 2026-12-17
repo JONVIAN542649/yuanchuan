@@ -15,6 +15,23 @@ import java.util.ArrayList;
 public final class YuanStream {
     private static boolean loaded;
 
+    // Activity and service callbacks run on the main thread, in the same process.
+    private static int visibleActivities;
+    private static Runnable visibilityListener;
+
+    public static void setVisibilityListener(Runnable listener) {
+        visibilityListener = listener;
+    }
+
+    public static boolean isVisible() {
+        return visibleActivities > 0;
+    }
+
+    static void activityVisible(boolean visible) {
+        visibleActivities += visible ? 1 : -1;
+        if (visibilityListener != null) visibilityListener.run();
+    }
+
     public static synchronized Intent connect(Context context, String device, String host,
                                               String otp, String passphrase) throws Exception {
         if (!loaded) loaded = ProfilesManager.getInstance().load(context);

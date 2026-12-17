@@ -277,4 +277,5 @@
     <string name="title_checkbox_gamepad_motion_fallback">模擬手把動態感測器支援</string>
     <string name="title_enable_commit_text">啟用 Commit-Text 輸入（滑動/語音）</string>
     <string name="summary_enable_commit_text">將虛擬鍵盤輸入的多字元文字（滑動輸入、字詞建議、語音輸入）轉發至電腦。可能會影響依賴逐鍵輸入的遊戲。</string>
+    <string name="yuan_stream_frame_rates">目標 %1$d · 接收 %2$d · 算繪 %3$d 幀 · 螢幕 %4$d Hz</string>
 </resources>

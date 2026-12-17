@@ -177,15 +177,37 @@ public class StreamContainer extends FrameLayout implements SurfaceHolder.Callba
             return super.onCreateInputConnection(outAttrs);
         }
         outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT;
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
-        return new BaseInputConnection(this, false) {
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_NONE
+                | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+        outAttrs.initialSelStart = outAttrs.initialSelEnd = 0;
+        return new BaseInputConnection(this, true) {
             @Override
             public boolean commitText(CharSequence text, int newCursorPosition) {
-                return mInputCallbacks != null && mInputCallbacks.handleCommitText(text) || super.commitText(text, newCursorPosition);
+                if (mInputCallbacks == null || !mInputCallbacks.handleCommitText(text)) {
+                    return super.commitText(text, newCursorPosition);
+                }
+                // Composing text belongs to the IME until it commits a candidate.
+                removeComposingSpans(getEditable());
+                getEditable().clear();
+                return true;
             }
             @Override
             public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-                return mInputCallbacks != null && mInputCallbacks.handleDeleteSurroundingText(beforeLength, afterLength) || super.deleteSurroundingText(beforeLength, afterLength);
+                if (getComposingSpanStart(getEditable()) >= 0) {
+                    return super.deleteSurroundingText(beforeLength, afterLength);
+                }
+                return mInputCallbacks != null && mInputCallbacks.handleDeleteSurroundingText(beforeLength, afterLength);
+            }
+
+            @Override
+            public boolean finishComposingText() {
+                String pending = getEditable().toString();
+                boolean handled = super.finishComposingText();
+                if (!pending.isEmpty() && mInputCallbacks != null) {
+                    getEditable().clear();
+                    mInputCallbacks.handleCommitText(pending);
+                }
+                return handled;
             }
         };
     }

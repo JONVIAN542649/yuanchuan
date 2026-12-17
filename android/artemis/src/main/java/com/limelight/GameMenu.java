@@ -242,35 +242,6 @@ public class GameMenu implements Game.GameMenuCallbacks {
         showMenuDialog(getString(R.string.game_menu_send_keys), options.toArray(new MenuOption[options.size()]));
     }
 
-    private void showAdvancedMenu(GameInputDevice device) {
-        List<MenuOption> options = new ArrayList<>();
-        if (game.allowChangeMouseMode) {
-            options.add(new MenuOption(getString(R.string.game_menu_select_mouse_mode), true, () -> game.selectMouseMode(dialogScreenContext)));
-        }
-        
-        options.add(new MenuOption(getString(R.string.game_menu_toggle_hud), true, game::toggleHUD));
-        options.add(new MenuOption(getString(R.string.game_menu_toggle_floating_button), true, game::toggleFloatingButtonVisibility));
-        options.add(new MenuOption(getString(R.string.game_menu_toggle_keyboard_model), true, game::toggleKeyboardController));
-        if (!game.isOnExternalDisplay()) {
-            options.add(new MenuOption(getString(R.string.game_menu_toggle_virtual_model), true, game::toggleVirtualController));
-        }
-        options.add(new MenuOption(getString(R.string.game_menu_toggle_virtual_keyboard_model), true, game::toggleFullKeyboard));
-        options.add(new MenuOption(getString(R.string.game_menu_task_manager), true, () -> sendKeys(new short[]{KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_LSHIFT, KeyboardTranslator.VK_ESCAPE})));
-
-        // **FIXED:** This is a UI navigation action, so it should not use withGameFocus.
-        options.add(new MenuOption(getString(R.string.game_menu_send_keys), () -> {
-            hideMenu();
-            showSpecialKeysMenu();
-        }));
-
-        options.add(new MenuOption(getString(R.string.game_menu_switch_touch_sensitivity_model), true, game::switchTouchSensitivity));
-        if (device != null) {
-            options.addAll(device.getGameMenuOptions());
-        }
-        options.add(new MenuOption(getString(R.string.game_menu_cancel), null));
-        showMenuDialog(getString(R.string.game_menu_advanced), options.toArray(new MenuOption[options.size()]));
-    }
-
     private void showServerCmd(ArrayList<String> serverCmds) {
         List<MenuOption> options = new ArrayList<>();
 
@@ -285,52 +256,66 @@ public class GameMenu implements Game.GameMenuCallbacks {
         showMenuDialog(getString(R.string.game_menu_server_cmd), options.toArray(new MenuOption[options.size()]));
     }
 
-    public void showMenu(GameInputDevice device) {
-        List<MenuOption> options = new ArrayList<>();
+    private StreamToolbar toolbar;
 
-        options.add(new MenuOption(getString(R.string.game_menu_disconnect), game::disconnect));
+    void attachToolbar(android.widget.FrameLayout parent) {
+        if (toolbar != null || game.isOnExternalDisplay()) return;
+        toolbar = new StreamToolbar(game, parent, this::actions);
+    }
 
-        options.add(new MenuOption(getString(R.string.game_menu_quit_session), game::quit));
-
-        options.add(new MenuOption(getString(R.string.game_menu_upload_clipboard), true,
-                () -> game.sendClipboard(true)));
-
-        options.add(new MenuOption(getString(R.string.game_menu_fetch_clipboard), true,
-                () -> game.getClipboard(0)));
-
-        options.add(new MenuOption(getString(R.string.game_menu_server_cmd), true,
-                () -> {
-                    ArrayList<String> serverCmds = game.getServerCmds();
-                    if (serverCmds.isEmpty()) {
-                        int themeResId = game.getApplicationInfo().theme;
-                        Context themedContext = new ContextThemeWrapper(dialogScreenContext, themeResId);
-                        new AlertDialog.Builder(themedContext)
-                                .setTitle(R.string.game_dialog_title_server_cmd_empty)
-                                .setMessage(R.string.game_dialog_message_server_cmd_empty)
-                                .show();
-                    } else {
-                        hideMenu();
-                        this.showServerCmd(serverCmds);
-                    }
-                }));
-
-        options.add(new MenuOption(getString(R.string.game_menu_toggle_keyboard), true,
-                game::toggleKeyboard));
-
-        options.add(new MenuOption(getString(game.isZoomModeEnabled() ? R.string.game_menu_disable_zoom_mode : R.string.game_menu_enable_zoom_mode), true,
-                game::toggleZoomMode));
-
-        if (dialogScreenContext == game) {
-            options.add(new MenuOption(getString(R.string.game_menu_rotate_screen), true,
-                    game::rotateScreen));
+    private void serverCommands() {
+        ArrayList<String> commands = game.getServerCmds();
+        if (commands == null || commands.isEmpty()) {
+            new AlertDialog.Builder(dialogScreenContext)
+                    .setTitle(R.string.game_dialog_title_server_cmd_empty)
+                    .setMessage(R.string.game_dialog_message_server_cmd_empty).show();
+        } else {
+            showServerCmd(commands);
         }
+    }
 
-        options.add(new MenuOption(getString(R.string.game_menu_advanced), true,
-                () -> showAdvancedMenu(device)));
+    private List<StreamToolbar.Action> actions() {
+        List<StreamToolbar.Action> items = new ArrayList<>();
+        items.add(new StreamToolbar.Action("ime", "软键盘", "先点电脑上的输入框，再打开手机输入法。长按此项可切换电脑全键盘。", game::toggleKeyboard));
+        items.add(new StreamToolbar.Action("zoom", game.isZoomModeEnabled() ? "返回操控" : "屏幕缩放",
+                "开启后双指缩放、单指平移画面。点返回操控可继续移动鼠标。", game::toggleZoomMode));
+        if (dialogScreenContext == game) {
+            items.add(new StreamToolbar.Action("rotate", "旋转屏幕", null, game::rotateScreen));
+        }
+        items.add(new StreamToolbar.Action("keyboard", "全键盘", "显示电脑键盘，可组合使用 Ctrl、Alt、Shift 等按键。", game::toggleFullKeyboard));
+        if (game.allowChangeMouseMode) {
+            items.add(new StreamToolbar.Action("mouse", "鼠标模式", "触控板按手指移动距离控制光标。绝对触控会把光标移到落指位置。", () -> game.selectMouseMode(dialogScreenContext)));
+        }
+        items.add(new StreamToolbar.Action("hud", "性能信息", "显示或隐藏接收帧率、渲染帧率、屏幕刷新率和网络延迟。", game::toggleHUD));
+        items.add(new StreamToolbar.Action("keys", "特殊按键", "在画面上显示或隐藏常用的电脑按键。", game::toggleKeyboardController));
+        items.add(new StreamToolbar.Action("shortcuts", "组合键", "选择一组快捷键发送给电脑，例如 Alt + F4。", this::showSpecialKeysMenu));
+        items.add(new StreamToolbar.Action("tasks", "任务管理器", null, () -> sendKeys(new short[]{
+                KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_LSHIFT, KeyboardTranslator.VK_ESCAPE})));
+        if (!game.isOnExternalDisplay()) {
+            items.add(new StreamToolbar.Action("pad", "虚拟手柄", "显示或隐藏触屏游戏手柄。", game::toggleVirtualController));
+        }
+        items.add(new StreamToolbar.Action("sensitivity", "触控灵敏度", "在默认和自定义触控灵敏度之间切换。两者相同时手感相同。", game::switchTouchSensitivity));
+        items.add(new StreamToolbar.Action("copyToPc", "发送剪贴板", "将手机剪贴板里的文字复制到电脑剪贴板。", () -> game.sendClipboard(true)));
+        items.add(new StreamToolbar.Action("copyToPhone", "获取剪贴板", "将电脑剪贴板里的文字复制到手机剪贴板。", () -> game.getClipboard(0)));
+        items.add(new StreamToolbar.Action("commands", "主机命令", "只列出电脑预先配置的命令。", this::serverCommands));
+        items.add(new StreamToolbar.Action("disconnect", "断开连接", "退出本次连接，电脑端会话可继续使用。", game::disconnect));
+        items.add(new StreamToolbar.Action("quit", "终止会话", "请求电脑结束当前串流会话，再次连接时重新启动。", game::quit));
+        return items;
+    }
 
+    public void showMenu(GameInputDevice device) {
+        if (toolbar != null && device == null) {
+            toolbar.toggleAll();
+            return;
+        }
+        // External displays and controllers retain their device-specific options.
+        List<MenuOption> options = new ArrayList<>();
+        for (StreamToolbar.Action item : actions()) {
+            options.add(new MenuOption(item.label, true, item.run));
+        }
+        if (device != null) options.addAll(device.getGameMenuOptions());
         options.add(new MenuOption(getString(R.string.game_menu_cancel), null));
-
-        showMenuDialog(getString(R.string.quick_menu_title), options.toArray(new MenuOption[options.size()]));
+        showMenuDialog(getString(R.string.quick_menu_title), options.toArray(new MenuOption[0]));
     }
 
     @Override
