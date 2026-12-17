@@ -8,6 +8,8 @@ import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionConfig
@@ -17,8 +19,12 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -43,10 +49,12 @@ object ScreenCapture {
     private var recorder: MediaRecorder? = null
     private var reader: ImageReader? = null
     private var recordFile: File? = null
+    private var recordPfd: ParcelFileDescriptor? = null
+    private var recordStartedAtMs = 0L
     private val main = Handler(Looper.getMainLooper())
 
-    /// 结果回调：路径为空表示失败 / 取消。由 TransferService 设置。
-    var onFinished: ((path: String?, isVideo: Boolean) -> Unit)? = null
+    /// 结果回调：路径为空表示失败 / 取消；error 非空表示失败原因。由 TransferService 设置。
+    var onFinished: ((path: String?, isVideo: Boolean, error: String?) -> Unit)? = null
     var onRecordingChanged: ((Boolean) -> Unit)? = null
 
     fun request(context: Context, mode: String) {
@@ -61,14 +69,26 @@ object ScreenCapture {
         )
     }
 
-    internal fun outputDir(): File {
-        val dir = File(
+    internal fun outputDir(context: Context? = null): File {
+        val publicDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             "YuanChuan/截屏录屏",
         )
-        dir.mkdirs()
-        return dir
+        val canWritePublic = if (Build.VERSION.SDK_INT >= 30) {
+            Environment.isExternalStorageManager() && (publicDir.exists() || publicDir.mkdirs())
+        } else {
+            (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()
+        }
+        if (canWritePublic) return publicDir
+        if (context != null) {
+            val fallbackBase = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.cacheDir
+            return File(fallbackBase, "captures").apply { mkdirs() }
+        }
+        publicDir.mkdirs()
+        return publicDir
     }
+
+    internal fun resolveOutputDir(context: Context): File = outputDir(context)
 
     internal fun stamp(): String =
         SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(Date())
@@ -91,7 +111,7 @@ object ScreenCapture {
             null
         }
         if (p == null) {
-            onFinished?.invoke(null, mode == MODE_RECORD)
+            onFinished?.invoke(null, mode == MODE_RECORD, "系统未授予屏幕录制权限")
             return
         }
         projection = p
@@ -125,7 +145,7 @@ object ScreenCapture {
                 )
                 wide.copyPixelsFromBuffer(plane.buffer)
                 val bitmap = Bitmap.createBitmap(wide, 0, 0, image.width, image.height)
-                val file = File(outputDir(), "截屏_${stamp()}.png")
+                val file = File(outputDir(context), "截屏_${stamp()}.png")
                 FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 file.absolutePath
             } catch (_: Throwable) {
@@ -134,37 +154,76 @@ object ScreenCapture {
                 image.close()
             }
             release()
-            onFinished?.invoke(path, false)
+            onFinished?.invoke(path, false, if (path == null) "截屏保存失败" else null)
         }, main)
         // 兜底：3 秒没拿到画面就放弃。
         main.postDelayed({
             if (!done) {
                 done = true
                 release()
-                onFinished?.invoke(null, false)
+                onFinished?.invoke(null, false, "截屏超时")
             }
         }, 3000)
     }
 
+    private fun pickSupportedVideoSize(rawWidth: Int, rawHeight: Int): Triple<Int, Int, Int> {
+        val caps: MediaCodecInfo.VideoCapabilities? = try {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .firstOrNull { it.isEncoder && it.supportedTypes.any { t -> t.equals("video/avc", ignoreCase = true) } }
+                ?.getCapabilitiesForType("video/avc")
+                ?.videoCapabilities
+        } catch (_: Throwable) {
+            null
+        }
+        val aspect = if (rawWidth > 0) rawHeight.toFloat() / rawWidth.toFloat() else (16f / 9f)
+        for (targetW in listOf(1080, 720, 540)) {
+            val scaledW = minOf(rawWidth.coerceAtLeast(320), targetW)
+            val w = ((scaledW / 16) * 16).coerceAtLeast(320)
+            val h = (((w * aspect).toInt() / 16) * 16).coerceAtLeast(320)
+            val supported = caps == null || caps.isSizeSupported(w, h) || caps.isSizeSupported(h, w)
+            if (supported) {
+                val bitrate = when {
+                    w >= 1080 -> 6_000_000
+                    w >= 720 -> 4_000_000
+                    else -> 2_500_000
+                }
+                return Triple(w, h, bitrate)
+            }
+        }
+        val fallbackW = 720
+        val fallbackH = (((fallbackW * aspect).toInt() / 16) * 16).coerceIn(320, 1920)
+        return Triple(fallbackW, fallbackH, 4_000_000)
+    }
+
     private fun record(context: Context, p: MediaProjection) {
         val m = metrics(context)
-        // 编码器要求偶数尺寸；分辨率封顶 1080p 宽，文件不至于太大。
-        val scale = if (m.widthPixels > 1080) 1080f / m.widthPixels else 1f
-        val width = ((m.widthPixels * scale).toInt() / 2) * 2
-        val height = ((m.heightPixels * scale).toInt() / 2) * 2
-        val file = File(outputDir(), "录屏_${stamp()}.mp4")
+        val (width, height, bitrate) = pickSupportedVideoSize(m.widthPixels, m.heightPixels)
+        val file = File(resolveOutputDir(context), "录屏_${stamp()}.mp4")
         val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else {
             @Suppress("DEPRECATION")
             MediaRecorder()
         }
+        var pfd: ParcelFileDescriptor? = null
         try {
+            pfd = ParcelFileDescriptor.open(
+                file,
+                ParcelFileDescriptor.MODE_CREATE or
+                    ParcelFileDescriptor.MODE_READ_WRITE or
+                    ParcelFileDescriptor.MODE_TRUNCATE,
+            )
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
             r.setVideoSize(width, height)
             r.setVideoFrameRate(30)
-            r.setVideoEncodingBitRate(6_000_000)
-            r.setOutputFile(file.absolutePath)
+            r.setVideoEncodingBitRate(bitrate)
+            r.setOutputFile(pfd.fileDescriptor)
+            r.setOnErrorListener { _, what, extra ->
+                Log.e("YuanChuanCapture", "MediaRecorder error $what/$extra")
+                main.post {
+                    if (recording) finishRecording("编码器错误($what)")
+                }
+            }
             r.prepare()
             display = p.createVirtualDisplay(
                 "YuanChuanRecord", width, height, m.densityDpi,
@@ -173,12 +232,17 @@ object ScreenCapture {
             r.start()
             recorder = r
             recordFile = file
+            recordPfd = pfd
+            recordStartedAtMs = SystemClock.elapsedRealtime()
             recording = true
             onRecordingChanged?.invoke(true)
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.e("YuanChuanCapture", "record start failed", e)
             try { r.release() } catch (_: Throwable) {}
+            try { pfd?.close() } catch (_: Throwable) {}
+            try { if (file.exists() && file.length() == 0L) file.delete() } catch (_: Throwable) {}
             release()
-            onFinished?.invoke(null, true)
+            onFinished?.invoke(null, true, e.localizedMessage ?: e.javaClass.simpleName)
         }
     }
 
@@ -187,18 +251,37 @@ object ScreenCapture {
         finishRecording()
     }
 
-    private fun finishRecording() {
+    private fun finishRecording(externalError: String? = null) {
+        if (!recording && recorder == null) return
         val r = recorder
         val file = recordFile
+        val pfd = recordPfd
         recording = false
-        onRecordingChanged?.invoke(false)
-        var ok = true
-        try { r?.stop() } catch (_: Throwable) { ok = false }
-        try { r?.release() } catch (_: Throwable) {}
         recorder = null
         recordFile = null
+        recordPfd = null
+        onRecordingChanged?.invoke(false)
+        // 先释放 VirtualDisplay 停止向 Surface 供帧，再 stop() 让 muxer 安全封装尾部。
+        try { display?.release() } catch (_: Throwable) {}
+        display = null
+        var ok = true
+        var stopErr: String? = null
+        try {
+            r?.stop()
+        } catch (e: Throwable) {
+            ok = false
+            stopErr = e.localizedMessage ?: e.javaClass.simpleName
+            Log.e("YuanChuanCapture", "stop failed", e)
+        }
+        try { r?.release() } catch (_: Throwable) {}
+        try { pfd?.close() } catch (_: Throwable) {}
         release()
-        onFinished?.invoke(if (ok && file != null && file.length() > 0) file.absolutePath else null, true)
+        if (!ok || file == null || !file.exists() || file.length() == 0L) {
+            try { if (file != null && file.exists()) file.delete() } catch (_: Throwable) {}
+            onFinished?.invoke(null, true, externalError ?: stopErr ?: "录屏时间过短或未采集到画面")
+        } else {
+            onFinished?.invoke(file.absolutePath, true, null)
+        }
     }
 
     private fun release() {
@@ -228,8 +311,13 @@ class CapturePermissionActivity : Activity() {
                 manager.createScreenCaptureIntent()
             }
             startActivityForResult(captureIntent, request)
-        } catch (_: Throwable) {
-            ScreenCapture.onFinished?.invoke(null, mode == ScreenCapture.MODE_RECORD)
+        } catch (e: Throwable) {
+            Log.e("YuanChuanCapture", "createScreenCaptureIntent failed", e)
+            ScreenCapture.onFinished?.invoke(
+                null,
+                mode == ScreenCapture.MODE_RECORD,
+                e.localizedMessage ?: "无法发起录屏授权",
+            )
             finish()
         }
     }
@@ -239,7 +327,8 @@ class CapturePermissionActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == request && resultCode == RESULT_OK && data != null) {
             // 交给前台服务（需先切到 mediaProjection 类型）再开始。
-            startService(
+            ContextCompat.startForegroundService(
+                this,
                 Intent(this, TransferService::class.java)
                     .setAction(TransferService.actionCapture)
                     .putExtra("mode", mode)
@@ -247,7 +336,7 @@ class CapturePermissionActivity : Activity() {
                     .putExtra("data", data),
             )
         } else {
-            ScreenCapture.onFinished?.invoke(null, mode == ScreenCapture.MODE_RECORD)
+            ScreenCapture.onFinished?.invoke(null, mode == ScreenCapture.MODE_RECORD, null)
         }
         finish()
         overridePendingTransition(0, 0)

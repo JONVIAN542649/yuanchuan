@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -126,6 +127,17 @@ class TransferService : Service() {
     private var windowManager: WindowManager? = null
     private var floatingView: View? = null
     private var hidingForScreenshot = false
+    @Volatile private var captureActive = false
+
+    private fun foregroundServiceTypes(): Int {
+        if (Build.VERSION.SDK_INT < 29) return 0
+        return if (captureActive || ScreenCapture.recording) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
+    }
 
     private fun updateFloatingVisibility() {
         floatingView?.visibility = if (hidingForScreenshot || YuanStream.isVisible()) {
@@ -161,13 +173,14 @@ class TransferService : Service() {
             preferences(this).edit().putBoolean(keyOverlay, true).apply()
         }
 
-        val text = intent?.getStringExtra("text") ?: "等待传输"
+        val baseText = intent?.getStringExtra("text") ?: "等待传输"
+        val text = if (ScreenCapture.recording) "正在录屏，点悬浮球结束" else baseText
         val notification = buildNotification(text)
         ServiceCompat.startForeground(
             this,
             notificationId,
             notification,
-            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
+            foregroundServiceTypes(),
         )
         acquireMulticastLock()
         acquireWifiLock()
@@ -504,7 +517,7 @@ class TransferService : Service() {
             updateFloatingVisibility()
         }
         handler.postDelayed({
-            service.captureToFile(ScreenCapture.outputDir(), "截屏_${ScreenCapture.stamp()}.png") { path ->
+            service.captureToFile(ScreenCapture.outputDir(this), "截屏_${ScreenCapture.stamp()}.png") { path ->
                 if (view != null) {
                     hidingForScreenshot = false
                     updateFloatingVisibility()
@@ -531,28 +544,15 @@ class TransferService : Service() {
             intent.getParcelableExtra("data", Intent::class.java)
         else intent.getParcelableExtra<Intent>("data")
         if (data == null) return
-        // Android 14 要求：开始截屏前，前台服务必须带 mediaProjection 类型。
-        try {
-            ServiceCompat.startForeground(
-                this,
-                notificationId,
-                buildNotification(if (mode == ScreenCapture.MODE_RECORD) "正在录屏，点悬浮球结束" else "正在截屏"),
-                if (Build.VERSION.SDK_INT >= 29)
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                else 0,
-            )
-        } catch (_: Throwable) {
-            ScreenCapture.onFinished?.invoke(null, mode == ScreenCapture.MODE_RECORD)
-            return
-        }
+        captureActive = true
         ScreenCapture.onRecordingChanged = { on -> setRecordingLook(on) }
-        ScreenCapture.onFinished = { path, video ->
+        ScreenCapture.onFinished = { path, video, error ->
+            captureActive = false
             // 回到普通的数据同步前台服务。
             try {
                 ServiceCompat.startForeground(
                     this, notificationId, buildNotification("等待传输"),
-                    if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
+                    foregroundServiceTypes(),
                 )
             } catch (_: Throwable) {}
             if (path != null) {
@@ -561,7 +561,29 @@ class TransferService : Service() {
                     this, if (video) "录屏已发送到电脑" else "截屏已发送到电脑",
                     android.widget.Toast.LENGTH_SHORT,
                 ).show()
+            } else if (error != null) {
+                android.widget.Toast.makeText(
+                    this, if (video) "录屏失败：$error" else "截屏失败：$error",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
             }
+        }
+        // Android 14 要求：开始截屏前，前台服务必须带 mediaProjection 类型。
+        try {
+            ServiceCompat.startForeground(
+                this,
+                notificationId,
+                buildNotification(if (mode == ScreenCapture.MODE_RECORD) "正在录屏，点悬浮球结束" else "正在截屏"),
+                foregroundServiceTypes(),
+            )
+        } catch (e: Throwable) {
+            Log.e("YuanChuanCapture", "startForeground failed", e)
+            ScreenCapture.onFinished?.invoke(
+                null,
+                mode == ScreenCapture.MODE_RECORD,
+                e.localizedMessage ?: "前台服务权限不足",
+            )
+            return
         }
         // 截屏：先把悬浮球藏一下，别把自己截进去。
         val view = floatingView
