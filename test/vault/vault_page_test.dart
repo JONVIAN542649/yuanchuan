@@ -89,9 +89,30 @@ void main() {
     await tester.pump();
     expect(find.text('my-vault-pw!'), findsOneWidget);
 
-    // Lock vault.
+    // Lock vault manually.
     await tester.tap(find.byTooltip('锁定'));
     await tester.pumpAndSettle();
+    expect(find.text('密码保险箱已锁定'), findsOneWidget);
+
+    // Unlock again, then simulate background -> foreground lifecycle transition.
+    await tester.enterText(
+      find.widgetWithText(TextField, '主密码'),
+      pwd,
+    );
+    await tester.tap(find.text('解锁'));
+    await tester.pumpAndSettle();
+    expect(ctrl.isUnlocked, isTrue);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+
+    expect(ctrl.isUnlocked, isFalse);
     expect(find.text('密码保险箱已锁定'), findsOneWidget);
   });
 }

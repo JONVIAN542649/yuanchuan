@@ -33,10 +33,11 @@ import java.util.Locale
 
 /// 悬浮球的截屏 / 录屏。
 ///
-/// Android 规定：每次开始截屏或录屏都必须由用户在系统弹窗里点“立即开始”
-/// （Android 14 起授权只能用一次），所以这里每次都通过一个透明 Activity
-/// 申请授权，拿到后在前台服务里完成截屏 / 录屏，文件写到
-/// Download/YuanChuan/截屏录屏/，再通知 Dart 层发给电脑。
+/// 夸克式“一次授权、多次截屏、空闲零回调省电”会话复用：
+/// 首次点击截屏弹系统授权框，拿到 MediaProjection 后创建单个 VirtualDisplay +
+/// ImageReader 并保持空闲（不挂载帧回调）；后续点击悬浮球直接清空旧缓冲、
+/// 挂载单次回调抓当前帧，写到 Download/YuanChuan/截屏录屏/ 后通知 Dart 发给电脑。
+/// 悬浮球关闭或系统回收会话时释放资源。
 object ScreenCapture {
     const val MODE_SHOT = "shot"
     const val MODE_RECORD = "record"
@@ -44,10 +45,18 @@ object ScreenCapture {
     @Volatile var recording = false
         private set
 
+    // 截屏长生命周期会话（一次授权、按需取帧）
+    private var shotProjection: MediaProjection? = null
+    private var shotDisplay: VirtualDisplay? = null
+    private var shotReader: ImageReader? = null
+    private var shotWidth = 0
+    private var shotHeight = 0
+    private var shotDensityDpi = 0
+
+    // 录屏会话
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var recorder: MediaRecorder? = null
-    private var reader: ImageReader? = null
     private var recordFile: File? = null
     private var recordPfd: ParcelFileDescriptor? = null
     private var recordStartedAtMs = 0L
@@ -57,10 +66,33 @@ object ScreenCapture {
     var onFinished: ((path: String?, isVideo: Boolean, error: String?) -> Unit)? = null
     var onRecordingChanged: ((Boolean) -> Unit)? = null
 
+    fun hasShotSession(): Boolean =
+        shotProjection != null && shotDisplay != null && shotReader != null
+
+    fun releaseShotSession() {
+        val r = shotReader
+        shotReader = null
+        try { r?.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
+        try { r?.close() } catch (_: Throwable) {}
+        try { shotDisplay?.release() } catch (_: Throwable) {}
+        shotDisplay = null
+        val p = shotProjection
+        shotProjection = null
+        shotWidth = 0
+        shotHeight = 0
+        shotDensityDpi = 0
+        try { p?.stop() } catch (_: Throwable) {}
+    }
+
     fun request(context: Context, mode: String) {
-        if (mode == MODE_RECORD && recording) {
-            stopRecording()
-            return
+        if (mode == MODE_RECORD) {
+            if (recording) {
+                stopRecording()
+                return
+            }
+            // Android 14+ 同一个 MediaProjection 不允许创建第二个 VirtualDisplay；
+            // 开始录屏前先释放截屏会话避免冲突。
+            releaseShotSession()
         }
         context.startActivity(
             Intent(context, CapturePermissionActivity::class.java)
@@ -114,56 +146,121 @@ object ScreenCapture {
             onFinished?.invoke(null, mode == MODE_RECORD, "系统未授予屏幕录制权限")
             return
         }
+        if (mode == MODE_SHOT) {
+            releaseShotSession()
+            val m = metrics(context)
+            val r = ImageReader.newInstance(m.widthPixels, m.heightPixels, PixelFormat.RGBA_8888, 2)
+            val vd = try {
+                p.createVirtualDisplay(
+                    "YuanChuanShot", m.widthPixels, m.heightPixels, m.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, main,
+                )
+            } catch (e: Throwable) {
+                try { r.close() } catch (_: Throwable) {}
+                try { p.stop() } catch (_: Throwable) {}
+                onFinished?.invoke(null, false, e.localizedMessage ?: "无法建立截屏通道")
+                return
+            }
+            shotProjection = p
+            shotDisplay = vd
+            shotReader = r
+            shotWidth = m.widthPixels
+            shotHeight = m.heightPixels
+            shotDensityDpi = m.densityDpi
+            p.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    main.post { releaseShotSession() }
+                }
+            }, main)
+            captureFromSession(context)
+            return
+        }
         projection = p
         p.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
                 if (recording) finishRecording()
             }
         }, main)
-        if (mode == MODE_SHOT) shoot(context, p) else record(context, p)
+        record(context, p)
     }
 
-    private fun shoot(context: Context, p: MediaProjection) {
+    /// 复用已有截屏会话抓取一帧；完成后立即撤掉回调，保持空闲零功耗。
+    fun captureFromSession(context: Context) {
+        val p = shotProjection
+        val vd = shotDisplay
+        var r = shotReader
+        if (p == null || vd == null || r == null) {
+            onFinished?.invoke(null, false, "截屏会话已失效，请重新点击授权")
+            return
+        }
         val m = metrics(context)
-        val r = ImageReader.newInstance(m.widthPixels, m.heightPixels, PixelFormat.RGBA_8888, 2)
-        reader = r
-        display = p.createVirtualDisplay(
-            "YuanChuanShot", m.widthPixels, m.heightPixels, m.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, main,
-        )
-        var done = false
-        r.setOnImageAvailableListener({ source ->
-            if (done) return@setOnImageAvailableListener
-            val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
-            done = true
-            val path = try {
-                val plane = image.planes[0]
-                val rowPadding = plane.rowStride - plane.pixelStride * image.width
-                val wide = Bitmap.createBitmap(
-                    image.width + rowPadding / plane.pixelStride, image.height,
-                    Bitmap.Config.ARGB_8888,
-                )
-                wide.copyPixelsFromBuffer(plane.buffer)
-                val bitmap = Bitmap.createBitmap(wide, 0, 0, image.width, image.height)
-                val file = File(outputDir(context), "截屏_${stamp()}.png")
-                FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                file.absolutePath
+        if (m.widthPixels != shotWidth || m.heightPixels != shotHeight || m.densityDpi != shotDensityDpi) {
+            try { r.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
+            val nextReader = ImageReader.newInstance(m.widthPixels, m.heightPixels, PixelFormat.RGBA_8888, 2)
+            try {
+                vd.resize(m.widthPixels, m.heightPixels, m.densityDpi)
+                vd.setSurface(nextReader.surface)
+                try { r.close() } catch (_: Throwable) {}
+                r = nextReader
+                shotReader = nextReader
+                shotWidth = m.widthPixels
+                shotHeight = m.heightPixels
+                shotDensityDpi = m.densityDpi
             } catch (_: Throwable) {
-                null
-            } finally {
-                image.close()
+                try { nextReader.close() } catch (_: Throwable) {}
             }
-            release()
+        }
+        val activeReader = r
+        // 先排空上次残留旧帧，避免取到隐藏悬浮球前的旧画面。
+        while (true) {
+            val stale = try { activeReader.acquireLatestImage() } catch (_: Throwable) { null } ?: break
+            stale.close()
+        }
+        var done = false
+        val listener = ImageReader.OnImageAvailableListener { source ->
+            if (done) return@OnImageAvailableListener
+            val image = try { source.acquireLatestImage() } catch (_: Throwable) { null }
+                ?: return@OnImageAvailableListener
+            done = true
+            try { source.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
+            val path = saveImage(context, image)
             onFinished?.invoke(path, false, if (path == null) "截屏保存失败" else null)
-        }, main)
-        // 兜底：3 秒没拿到画面就放弃。
+        }
+        activeReader.setOnImageAvailableListener(listener, main)
+        // 兜底：若屏幕完全静止或超时未产出新帧，尝试兜底取一次最新缓冲，否则超时收尾。
         main.postDelayed({
             if (!done) {
+                val fallback = try { activeReader.acquireLatestImage() } catch (_: Throwable) { null }
                 done = true
-                release()
-                onFinished?.invoke(null, false, "截屏超时")
+                try { activeReader.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
+                if (fallback != null) {
+                    val path = saveImage(context, fallback)
+                    onFinished?.invoke(path, false, if (path == null) "截屏保存失败" else null)
+                } else {
+                    onFinished?.invoke(null, false, "截屏超时")
+                }
             }
-        }, 3000)
+        }, 1800)
+    }
+
+    private fun saveImage(context: Context, image: android.media.Image): String? {
+        return try {
+            val plane = image.planes[0]
+            val rowPadding = plane.rowStride - plane.pixelStride * image.width
+            val wide = Bitmap.createBitmap(
+                image.width + rowPadding / plane.pixelStride, image.height,
+                Bitmap.Config.ARGB_8888,
+            )
+            wide.copyPixelsFromBuffer(plane.buffer)
+            val bitmap = Bitmap.createBitmap(wide, 0, 0, image.width, image.height)
+            val file = File(outputDir(context), "截屏_${stamp()}.png")
+            FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            file.absolutePath
+        } catch (_: Throwable) {
+            null
+        } finally {
+            image.close()
+        }
     }
 
     private fun pickSupportedVideoSize(rawWidth: Int, rawHeight: Int): Triple<Int, Int, Int> {
@@ -287,8 +384,6 @@ object ScreenCapture {
     private fun release() {
         try { display?.release() } catch (_: Throwable) {}
         display = null
-        try { reader?.close() } catch (_: Throwable) {}
-        reader = null
         val p = projection
         projection = null
         try { p?.stop() } catch (_: Throwable) {}

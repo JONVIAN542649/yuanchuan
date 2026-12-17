@@ -194,23 +194,6 @@ class MainActivity : FlutterActivity() {
                     stopService(Intent(this, TransferService::class.java))
                     result.success(null)
                 }
-                "hasAccessibilityScreenshot" -> result.success(ScreenshotAccessibilityService.isAvailable())
-                "requestAccessibilityScreenshot" -> {
-                    startActivity(
-                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                    result.success(null)
-                }
-                "openAppDetailsSettings" -> {
-                    startActivity(
-                        Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.parse("package:$packageName"),
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                    result.success(null)
-                }
                 "hasOverlayPermission" -> result.success(canDrawOverlay())
                 "requestOverlayPermission" -> {
                     requestOverlayPermission()

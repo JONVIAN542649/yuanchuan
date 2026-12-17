@@ -40,7 +40,6 @@ class _SettingsPageState extends State<SettingsPage>
   StartupMode _startupMode = StartupMode.silent;
   bool _checkingUpdate = false;
   bool _floatingEnabled = false;
-  bool _accessibilityShot = false;
   bool _bootAutostart = false;
   bool _hideRecents = false;
   final _scroll = SmoothScrollController();
@@ -64,7 +63,6 @@ class _SettingsPageState extends State<SettingsPage>
       widget.appState.gateway.isFloatingWindowEnabled(),
       widget.appState.gateway.isBootAutostartEnabled(),
       widget.appState.gateway.isHideFromRecents(),
-      widget.appState.gateway.hasAccessibilityScreenshot(),
     ]);
     var floating = results[0];
     if (_awaitingOverlayPermission &&
@@ -78,7 +76,6 @@ class _SettingsPageState extends State<SettingsPage>
         _floatingEnabled = floating;
         _bootAutostart = results[1];
         _hideRecents = results[2];
-        _accessibilityShot = results[3];
       });
     }
   }
@@ -99,9 +96,6 @@ class _SettingsPageState extends State<SettingsPage>
           return;
         }
         await gateway.setFloatingWindow(true);
-        if (mounted && !_accessibilityShot) {
-          unawaited(_promptAccessibilityShot());
-        }
       } else {
         await gateway.setFloatingWindow(false);
       }
@@ -111,48 +105,6 @@ class _SettingsPageState extends State<SettingsPage>
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('$error')));
       }
-    }
-  }
-
-  Future<void> _promptAccessibilityShot() async {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('开启免弹窗一键截屏'),
-        content: const Text(
-          '推荐开启无障碍「原传快捷截屏」：开启后点击悬浮球直接截图发给电脑，无需每次点系统「继续」，不截图时完全休眠不耗电。\n\n'
-          '若开关呈灰色提示「受限设置」：先点「应用信息」→ 右上角菜单「允许受限设置」，再回来「去开启」。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('稍后'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              unawaited(widget.appState.gateway.openAppDetailsSettings());
-            },
-            child: const Text('应用信息'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              unawaited(_openAccessibilitySettings());
-            },
-            child: const Text('去开启'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _openAccessibilitySettings() async {
-    await widget.appState.gateway.requestAccessibilityScreenshot();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('请在无障碍列表中找到“原传快捷截屏”并开启'),
-      ));
     }
   }
 
@@ -714,34 +666,9 @@ class _SettingsPageState extends State<SettingsPage>
               _SwitchRow(
                 icon: Icons.bubble_chart_outlined,
                 title: '桌面悬浮球',
-                help: '点一下：截屏发给电脑。双击：打开原传。长按：开始录屏，再点一下结束，录好自动发给电脑。拖动可以移位置',
+                help: '首次截屏授权一次，本次悬浮球开启期间再次单击直接截屏发给电脑，不占后台。双击：打开原传。长按：开始/结束录屏。拖动可移位置',
                 value: _floatingEnabled,
                 onChanged: _toggleFloatingWindow,
-              ),
-              _Row(
-                icon: Icons.screenshot_rounded,
-                title: '免弹窗一键截屏',
-                help: '在系统无障碍中开启“原传快捷截屏”后，单击悬浮球直接截屏发送，无需每次点系统“继续”。不截屏时完全休眠、不读取屏幕内容。若无障碍里开关呈灰色（受限设置）：先点“应用信息”→ 右上角“允许受限设置”，再点“去开启”。',
-                trailing: _accessibilityShot
-                    ? OutlinedButton(
-                        onPressed: _openAccessibilitySettings,
-                        child: const Text('已开启'),
-                      )
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          TextButton(
-                            onPressed: () => unawaited(
-                                widget.appState.gateway.openAppDetailsSettings()),
-                            child: const Text('应用信息'),
-                          ),
-                          const SizedBox(width: 4),
-                          FilledButton.tonal(
-                            onPressed: _openAccessibilitySettings,
-                            child: const Text('去开启'),
-                          ),
-                        ],
-                      ),
               ),
               if (state.recentAlwaysAllowedCount > 0)
                 _Row(

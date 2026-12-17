@@ -128,11 +128,10 @@ class TransferService : Service() {
     private var floatingView: View? = null
     private var hidingForScreenshot = false
     @Volatile private var captureActive = false
-    private var hintedAccessibilityShot = false
 
     private fun foregroundServiceTypes(): Int {
         if (Build.VERSION.SDK_INT < 29) return 0
-        return if (captureActive || ScreenCapture.recording) {
+        return if (captureActive || ScreenCapture.recording || ScreenCapture.hasShotSession()) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         } else {
@@ -169,6 +168,7 @@ class TransferService : Service() {
         }
         if (action == actionOverlayHide) {
             preferences(this).edit().putBoolean(keyOverlay, false).apply()
+            ScreenCapture.releaseShotSession()
             removeFloating()
         } else if (action == actionOverlayShow) {
             preferences(this).edit().putBoolean(keyOverlay, true).apply()
@@ -505,67 +505,12 @@ class TransferService : Service() {
         }
     }
 
-    private fun takeQuickScreenshot() {
-        val service = ScreenshotAccessibilityService.instance
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || service == null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hintedAccessibilityShot) {
-                hintedAccessibilityShot = true
-                android.widget.Toast.makeText(
-                    this,
-                    "提示：在原传设置开启「免弹窗一键截屏」后，点一下即可免弹窗截图",
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
-            }
-            ScreenCapture.request(this, ScreenCapture.MODE_SHOT)
-            return
-        }
-        val handler = android.os.Handler(android.os.Looper.getMainLooper())
-        val view = floatingView
-        if (view != null) {
-            hidingForScreenshot = true
-            updateFloatingVisibility()
-        }
-        handler.postDelayed({
-            service.captureToFile(ScreenCapture.outputDir(this), "截屏_${ScreenCapture.stamp()}.png") { path, errorCode ->
-                if (view != null) {
-                    hidingForScreenshot = false
-                    updateFloatingVisibility()
-                }
-                if (path != null) {
-                    MainActivity.notifyCaptured(path, false)
-                    android.widget.Toast.makeText(
-                        this,
-                        "截屏已发送到电脑",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                    errorCode == android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
-                ) {
-                    android.widget.Toast.makeText(
-                        this,
-                        "截屏太快，请 1 秒后再点",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
-                } else {
-                    ScreenCapture.request(this, ScreenCapture.MODE_SHOT)
-                }
-            }
-        }, 150)
-    }
-
-    private fun startCapture(intent: Intent) {
-        val mode = intent.getStringExtra("mode") ?: ScreenCapture.MODE_SHOT
-        val code = intent.getIntExtra("resultCode", 0)
-        @Suppress("DEPRECATION")
-        val data = if (Build.VERSION.SDK_INT >= 33)
-            intent.getParcelableExtra("data", Intent::class.java)
-        else intent.getParcelableExtra<Intent>("data")
-        if (data == null) return
-        captureActive = true
+    private fun ensureCaptureCallbacks() {
         ScreenCapture.onRecordingChanged = { on -> setRecordingLook(on) }
         ScreenCapture.onFinished = { path, video, error ->
             captureActive = false
-            // 回到普通的数据同步前台服务。
+            hidingForScreenshot = false
+            updateFloatingVisibility()
             try {
                 ServiceCompat.startForeground(
                     this, notificationId, buildNotification("等待传输"),
@@ -585,6 +530,34 @@ class TransferService : Service() {
                 ).show()
             }
         }
+    }
+
+    private fun takeQuickScreenshot() {
+        ensureCaptureCallbacks()
+        if (ScreenCapture.hasShotSession()) {
+            // 已有授权会话：先武装一次性帧监听器，再隐藏悬浮球，下一帧即无球画面。
+            captureActive = true
+            val view = floatingView
+            ScreenCapture.captureFromSession(this)
+            if (view != null) {
+                hidingForScreenshot = true
+                updateFloatingVisibility()
+            }
+            return
+        }
+        ScreenCapture.request(this, ScreenCapture.MODE_SHOT)
+    }
+
+    private fun startCapture(intent: Intent) {
+        val mode = intent.getStringExtra("mode") ?: ScreenCapture.MODE_SHOT
+        val code = intent.getIntExtra("resultCode", 0)
+        @Suppress("DEPRECATION")
+        val data = if (Build.VERSION.SDK_INT >= 33)
+            intent.getParcelableExtra("data", Intent::class.java)
+        else intent.getParcelableExtra<Intent>("data")
+        if (data == null) return
+        captureActive = true
+        ensureCaptureCallbacks()
         // Android 14 要求：开始截屏前，前台服务必须带 mediaProjection 类型。
         try {
             ServiceCompat.startForeground(
@@ -609,12 +582,7 @@ class TransferService : Service() {
             updateFloatingVisibility()
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 ScreenCapture.start(this, code, data, mode)
-                android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed({
-                        hidingForScreenshot = false
-                        updateFloatingVisibility()
-                    }, 400)
-            }, 250)
+            }, 180)
         } else {
             ScreenCapture.start(this, code, data, mode)
         }
@@ -685,6 +653,7 @@ class TransferService : Service() {
 
     override fun onDestroy() {
         YuanStream.setVisibilityListener(null)
+        ScreenCapture.releaseShotSession()
         removeFloating()
         wakeLock?.let { if (it.isHeld) it.release() }
         multicastLock?.let { if (it.isHeld) it.release() }

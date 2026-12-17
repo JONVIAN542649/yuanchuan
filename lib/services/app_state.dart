@@ -820,7 +820,11 @@ class AppState extends ChangeNotifier {
         onInactive: isDesktop ? onAppBackground : null,
         onHide: () {
           if (isDesktop) onAppBackground();
+          unawaited(vaultController.lock());
           unawaited(flushPending());
+        },
+        onPause: () {
+          unawaited(vaultController.lock());
         },
       );
       initialized = true;
