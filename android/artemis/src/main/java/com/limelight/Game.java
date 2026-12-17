@@ -58,9 +58,6 @@ import android.annotation.TargetApi;
 import android.app.AlertDialog;
 import android.app.PictureInPictureParams;
 import android.app.Service;
-import android.content.ClipData;
-import android.content.ClipDescription;
-import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -81,7 +78,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
-import android.os.PersistableBundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Rational;
@@ -102,7 +98,6 @@ import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.view.inputmethod.InputMethodManager;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.ImageButton;
@@ -224,10 +219,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private TextView notificationOverlayView;
     private int requestedNotificationOverlayVisibility = View.GONE;
     private View performanceOverlayView;
+    private boolean hudVisible;
+    private FloatingKeyboard floatingKeyboard;
 
     private TextView performanceOverlayLite;
-
-    private TextView performanceOverlayBig;
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean reportedCrash;
@@ -267,7 +262,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     public static final String EXTRA_SERVER_COMMANDS = "ServerCommands";
     public static final String EXTRA_DISPLAY_ID = "DisplayID";
 
-    public static final String CLIPBOARD_IDENTIFIER = "ArtemisStreaming";
 
     private String appUUID;
     private String host;
@@ -280,8 +274,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private ArrayList<String> serverCommands;
 
     private ViewParent rootView;
-    private ClipboardManager clipboardManager;
-    private boolean clipboardSyncRunning = false;
 
     private NvHTTP httpConn;
 
@@ -359,7 +351,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         prefConfig.touchscreenTrackpad = true;
         prefConfig.enablePerfOverlay = prefConfig.enablePerfOverlayLite = true;
         prefConfig.enablePip = false;
-        prefConfig.enableCommitText = true;
+        prefConfig.enableCommitText = false;
+        prefConfig.videoScaleMode = PreferenceConfiguration.ScaleMode.FIT;
+        hudVisible = getSharedPreferences("yuan_stream_toolbar", MODE_PRIVATE).getBoolean("hud", true);
         prefConfig.enableBackMenu = true;
         prefConfig.showOverlayZoomToggleButton = false;
         prefConfig.renderMode = 0;
@@ -388,7 +382,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         // Inflate the content
         setContentView(R.layout.activity_game);
 
-        clipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
 
         // Start the spinner
         spinner = SpinnerDialog.displayDialog(this, getResources().getString(R.string.conn_establishing_title),
@@ -532,7 +525,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
         performanceOverlayLite = findViewById(R.id.performanceOverlayLite);
 
-        performanceOverlayBig = findViewById(R.id.performanceOverlayBig);
 
         inputCaptureProvider = InputCaptureManager.getInputCaptureProvider(this, this);
 
@@ -641,24 +633,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             }
         }
 
-        // Check if the user has enabled performance stats overlay
-        if (prefConfig.enablePerfOverlay) {
-            performanceOverlayView.setVisibility(View.VISIBLE);
-            if (prefConfig.enablePerfOverlayLite) {
-                performanceOverlayLite.setVisibility(View.VISIBLE);
-                if(prefConfig.enablePerfOverlayLiteDialog){
-                    performanceOverlayLite.setOnClickListener(v -> showGameMenu(null));
-                }
-            } else {
-                performanceOverlayBig.setVisibility(View.VISIBLE);
-            }
-            if (prefConfig.enablePerfOverlayBottom) {
-                //performanceOverlayView.getLayoutParams().layout_gravity = Gravity.BOTTOM;
-                FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) performanceOverlayView.getLayoutParams();
-                params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                performanceOverlayView.setLayoutParams(params);
-            }
-        }
+        performanceOverlayLite.setVisibility(View.VISIBLE);
+        performanceOverlayView.setVisibility(hudVisible ? View.VISIBLE : View.GONE);
 
         decoderRenderer = new MediaCodecDecoderRenderer(
                 this,
@@ -1044,8 +1020,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     public void toggleFullKeyboard() {
-        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                .hideSoftInputFromWindow(streamContainer.getWindowToken(), 0);
+        if (floatingKeyboard != null) floatingKeyboard.setVisibility(View.GONE);
         if (isOnExternalDisplay()) {
             ExternalDisplayControlActivity.toggleFullKeyboard();
             return;
@@ -1185,7 +1160,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     keyBoardLayoutController.show();
                 }
 
-                if (prefConfig.enablePerfOverlay) {
+                if (hudVisible) {
                     performanceOverlayView.setVisibility(View.VISIBLE);
                 }
 
@@ -1318,7 +1293,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
         this.modifierFlags = 0;
@@ -2159,161 +2133,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     public boolean handleFocusChange(boolean hasFocus) {
-        if (connected && prefConfig.smartClipboardSync) {
-            if (hasFocus) {
-                return sendClipboard(false);
-            } else {
-                return getClipboard(0);
-            }
-        }
-
+        // Remote shortcuts operate exclusively on the host clipboard.
         return false;
-    }
-
-    // Method to get clipboard content
-    private String getClipboardContent(boolean force) {
-        // Check if there is any clipboard data
-        if (clipboardManager.hasPrimaryClip()) {
-            ClipDescription clipDescription = clipboardManager.getPrimaryClipDescription();
-            if (!force && clipDescription != null) {
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                    PersistableBundle extras = clipDescription.getExtras();
-                    if (extras != null && extras.getBoolean(CLIPBOARD_IDENTIFIER)) {
-                        // We're getting the clipboard data we just set/read a while ago
-                        return null;
-                    }
-                } else {
-                    CharSequence clipLabel = clipDescription.getLabel();
-                    if (clipLabel != null && clipLabel.equals(CLIPBOARD_IDENTIFIER)) {
-                        // We're getting the clipboard data we set a while ago
-                        return null;
-                    }
-                }
-            }
-
-            ClipData clipData = clipboardManager.getPrimaryClip();
-
-            if (clipData != null && clipData.getItemCount() > 0) {
-                // Get the first item from the clipboard data
-                ClipData.Item item = clipData.getItemAt(0);
-
-                // Mark the clip as visited
-                if (clipDescription != null) {
-                    ClipData clonedClip = cloneClipData(clipDescription, item);
-                    clipboardManager.setPrimaryClip(clonedClip);
-                }
-
-                // Get the text data from the clipboard item
-                CharSequence clipText = item.getText();
-                if (clipText == null) {
-                    return  null;
-                }
-                return clipText.toString();
-            }
-        }
-
-        return null;
-    }
-
-    private static @NonNull ClipData cloneClipData(ClipDescription clipDescription, ClipData.Item item) {
-        ClipDescription clonedDescription = new ClipDescription(clipDescription);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            PersistableBundle extras = clipDescription.getExtras();
-            if (extras == null) {
-                extras = new PersistableBundle();
-            }
-            extras.putBoolean(CLIPBOARD_IDENTIFIER, true);
-            clonedDescription.setExtras(extras);
-        }
-
-        return new ClipData(clonedDescription, item);
-    }
-
-    public boolean sendClipboard(boolean force) {
-        if (httpConn == null) {
-            LimeLog.warning("httpConn not ready, cannot send clipboard!");
-            return false;
-        }
-
-        String clipboardText = getClipboardContent(force);
-        if (clipboardText != null) {
-            new Thread() {
-                public void run() {
-                    try {
-                        if (!httpConn.sendClipboard(clipboardText)) {
-                            if (prefConfig.smartClipboardSyncToast) {
-                                Game.this.runOnUiThread(() -> Toast.makeText(Game.this, getString(R.string.clipboard_sync_unsupported), Toast.LENGTH_SHORT).show());
-                            }
-                        } else {
-                            if (prefConfig.smartClipboardSyncToast) {
-                                Game.this.runOnUiThread(() -> Toast.makeText(Game.this, getString(R.string.send_clipboard_success), Toast.LENGTH_SHORT).show());
-                            }
-                        }
-                    } catch (Exception e) {
-                        e.printStackTrace();
-                        if (prefConfig.smartClipboardSyncToast) {
-                            Game.this.runOnUiThread(() -> Toast.makeText(Game.this, getString(R.string.send_clipboard_failed) + e.getMessage(), Toast.LENGTH_SHORT).show());
-                        }
-                    }
-                }
-            }.start();
-
-            return true;
-        }
-
-        return false;
-    }
-
-    public boolean getClipboard(int delay) {
-        if (httpConn == null) {
-            LimeLog.warning("httpConn not ready, cannot get clipboard!");
-            return false;
-        }
-
-        if (delay == 0 && gameMenuCallbacks != null && gameMenuCallbacks.isMenuOpen()) {
-            return false;
-        }
-
-        new Thread() {
-            public void run() {
-                if (clipboardSyncRunning) {
-                    return;
-                }
-
-                clipboardSyncRunning = true;
-                try {
-                    if (delay > 0) {
-                        sleep(delay);
-                    }
-                    String clipboardContent = httpConn.getClipboard();
-                    ClipData clipData = ClipData.newPlainText(CLIPBOARD_IDENTIFIER, clipboardContent);
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        ClipDescription clipDescription = clipData.getDescription();
-                        PersistableBundle newExtras = new PersistableBundle();
-                        newExtras.putBoolean(CLIPBOARD_IDENTIFIER, true);
-                        if (prefConfig.hideClipboardContent) {
-                            // We don't know if the message is sensitive or not, to be safe mark them all as sensitive.
-                            newExtras.putBoolean("android.content.extra.IS_SENSITIVE", true);
-                        }
-                        clipDescription.setExtras(newExtras);
-                    }
-
-                    clipboardManager.setPrimaryClip(clipData);
-                    if (prefConfig.smartClipboardSyncToast) {
-                        Game.this.runOnUiThread(() -> Toast.makeText(Game.this, getString(R.string.get_clipboard_success), Toast.LENGTH_SHORT).show());
-                    }
-                } catch (Exception e) {
-                    e.printStackTrace();
-                    if (prefConfig.smartClipboardSyncToast) {
-                        Game.this.runOnUiThread(() -> Toast.makeText(Game.this, getString(R.string.get_clipboard_failed) + e.getMessage(), Toast.LENGTH_SHORT).show());
-                    }
-                }
-                clipboardSyncRunning = false;
-            }
-        }.start();
-
-        return true;
     }
 
     private TouchContext getTouchContext(int actionIndex, TouchContext[] inputContextMap)
@@ -2328,21 +2149,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void toggleKeyboard() {
-        if (isOnExternalDisplay()) {
-            ExternalDisplayControlActivity.toggleKeyboard();
-        } else {
-            LimeLog.info("Toggling keyboard overlay");
-            InputMethodManager inputManager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                    streamContainer.getRootWindowInsets() != null &&
-                    streamContainer.getRootWindowInsets().isVisible(android.view.WindowInsets.Type.ime())) {
-                inputManager.hideSoftInputFromWindow(streamContainer.getWindowToken(), 0);
-                return;
-            }
-            if (isKeyboardLayoutVisible()) keyBoardLayoutController.hide();
-            streamContainer.requestFocus();
-            streamContainer.post(() -> inputManager.showSoftInput(streamContainer, 0));
+        if (isKeyboardLayoutVisible()) keyBoardLayoutController.hide();
+        if (floatingKeyboard == null) {
+            floatingKeyboard = new FloatingKeyboard(this, (FrameLayout) rootView);
         }
+        floatingKeyboard.toggle();
     }
 
     private byte getLiTouchTypeFromEvent(MotionEvent event) {
@@ -3629,8 +3440,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 // Update GameManager state to indicate we're in game
                 UiHelper.notifyStreamConnected(Game.this);
 
-                // Sync local clipboard to host
-                handleFocusChange(true);
 
                 // Ensure overlay toggle button visibility is properly set
                 setupOverlayToggleButton();
@@ -3868,16 +3677,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void onPerfUpdate(final String text) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if(prefConfig.enablePerfOverlayLite){
-                    performanceOverlayLite.setText(text);
-                }else{
-                    performanceOverlayBig.setText(text);
-                }
-            }
-        });
+        runOnUiThread(() -> performanceOverlayLite.setText(text));
     }
 
     @Override
@@ -3910,6 +3710,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void onBackPressed() {
+        if (floatingKeyboard != null && floatingKeyboard.isShown()) {
+            floatingKeyboard.toggle();
+            return;
+        }
         if(prefConfig.enableBackMenu){
             showGameMenu(null);
             return;
@@ -4131,29 +3935,21 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         updateZoomButtonAppearance();
     }
 
-    public void toggleHUD() {
-        prefConfig.enablePerfOverlay = !prefConfig.enablePerfOverlay;
-        if (prefConfig.enablePerfOverlay) {
-            performanceOverlayView.setVisibility(View.VISIBLE);
-            if(prefConfig.enablePerfOverlayLite){
-                performanceOverlayLite.setVisibility(View.VISIBLE);
-            }else{
-                performanceOverlayBig.setVisibility(View.VISIBLE);
-            }
-        } else {
-            performanceOverlayView.setVisibility(View.GONE);
-        }
+    boolean isHudVisible() {
+        return hudVisible;
     }
 
-    //切换触控灵敏度开关
+    public void toggleHUD() {
+        hudVisible = !hudVisible;
+        getSharedPreferences("yuan_stream_toolbar", MODE_PRIVATE).edit().putBoolean("hud", hudVisible).apply();
+        performanceOverlayView.setVisibility(hudVisible ? View.VISIBLE : View.GONE);
+    }
+
     public void switchTouchSensitivity(){
         prefConfig.enableTouchSensitivity = !prefConfig.enableTouchSensitivity;
     }
 
     public void disconnect() {
-        if (prefConfig.smartClipboardSync) {
-            getClipboard(-1);
-        }
         finish();
     }
 

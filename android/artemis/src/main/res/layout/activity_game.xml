@@ -57,25 +57,13 @@
         android:layout_height="wrap_content">
 
         <TextView
-            android:id="@+id/performanceOverlayBig"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="10dp"
-            android:layout_marginStart="10dp"
-            android:layout_marginTop="10dp"
-            android:layout_gravity="left"
-            android:textAppearance="?android:attr/textAppearanceSmall"
-            android:gravity="left"
-            android:background="#80000000"
-            android:preferKeepClear="true"
-            android:visibility="gone" />
-
-        <TextView
             android:id="@+id/performanceOverlayLite"
-            tools:text="延迟/解码：109ms/7ms 丢包率：69% FPS：60"
+            tools:text="75 FPS · 8 ms"
+            android:textColor="#FFFFFF"
+            android:includeFontPadding="false"
             android:textSize="10sp"
             android:layout_marginTop="4dp"
-            android:background="@drawable/ic_hud_bg"
+            android:background="#B319212E"
             android:paddingLeft="5dp"
             android:paddingRight="5dp"
             android:paddingTop="2dp"

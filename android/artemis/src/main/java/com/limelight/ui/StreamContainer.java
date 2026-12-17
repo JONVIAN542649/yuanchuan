@@ -89,6 +89,12 @@ public class StreamContainer extends FrameLayout implements SurfaceHolder.Callba
     }
 
     // --- Aspect Ratio and Scaling Logic ---
+    /** Uses the full parent bounds, before any toolbar margin is applied. */
+    public boolean fitsBesideToolbar(int width, int height, int railWidth) {
+        return desiredAspectRatio > 0 && !fillDisplay &&
+                width - (int) (height * desiredAspectRatio) >= 2 * railWidth;
+    }
+
     public void setDesiredAspectRatio(double aspectRatio) {
         this.desiredAspectRatio = aspectRatio;
         requestLayout();

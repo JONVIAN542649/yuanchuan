@@ -901,7 +901,51 @@ class RemoteDesktopPanel extends StatefulWidget {
 }
 
 class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
+  static const _native = MethodChannel('yuanchuan/native');
   String? _selection;
+  bool? _elevated;
+  bool _restarting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isWindows) _checkPrivileges();
+  }
+
+  Future<void> _checkPrivileges() async {
+    try {
+      final elevated = await _native.invokeMethod<bool>('isElevated');
+      if (mounted) setState(() => _elevated = elevated);
+    } on PlatformException {
+      // Remote control remains available with the current privileges.
+    }
+  }
+
+  Future<void> _restartElevated() async {
+    final app = widget.appState;
+    final messenger = ScaffoldMessenger.of(context);
+    if (app.transferManager.activeTransferring > 0) {
+      messenger.showSnackBar(const SnackBar(content: Text('请等文件传输完成后再重启')));
+      return;
+    }
+    setState(() => _restarting = true);
+    try {
+      final code = await _native.invokeMethod<int>('runElevated', {
+        'file': Platform.resolvedExecutable,
+        'params': '--wait-pid=$pid',
+        'visible': 1,
+      });
+      if (code == 0) {
+        await app.exitApp();
+      } else if (code != 1223 && mounted) {
+        messenger.showSnackBar(const SnackBar(content: Text('管理员重启失败，请退出原传后右键选择以管理员身份运行')));
+      }
+    } on PlatformException catch (error) {
+      if (mounted) messenger.showSnackBar(SnackBar(content: Text(error.message ?? '重启失败')));
+    } finally {
+      if (mounted) setState(() => _restarting = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -947,8 +991,22 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
                   '局域网直连 · 1080p · 目标 90 帧/秒\n默认相对触控板，手指落下时保持光标位置。请保持电脑唤醒、显示器开启。',
                 ),
                 const SizedBox(height: 16),
+                if (_elevated == true)
+                  const Text('原传正以管理员身份运行，可控制同一桌面的管理员窗口。')
+                else if (_elevated == false) ...[
+                  const Text('控制任务管理器等管理员窗口时，请在电脑上确认重启，再开启远控。管理员权限持续到退出原传。'),
+                  TextButton.icon(
+                    icon: const Icon(Icons.admin_panel_settings_outlined),
+                    label: const Text('以管理员身份重启原传'),
+                    onPressed: host.busy || host.running || _restarting
+                        ? null
+                        : _restartElevated,
+                  ),
+                  if (host.running) const Text('请先关闭远程桌面再重启。'),
+                ],
+                const SizedBox(height: 8),
                 FilledButton.icon(
-                  onPressed: host.busy
+                  onPressed: host.busy || _restarting
                       ? null
                       : host.running
                       ? host.stop

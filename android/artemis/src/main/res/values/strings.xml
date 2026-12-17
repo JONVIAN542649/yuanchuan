@@ -729,5 +729,4 @@
 
     <string name="title_checkbox_full_screen">Enable Full Screen</string>
     <string name="summary_checkbox_full_screen">Hide system bars with immersive mode</string>
-    <string name="yuan_stream_frame_rates">Target %1$d · Received %2$d · Rendered %3$d FPS · Display %4$d Hz</string>
 </resources>

@@ -1302,6 +1302,7 @@ class _DesktopChatState extends State<DesktopChat> {
   final Map<String, GlobalKey> _itemKeys = {};
   final Set<String> _selected = {};
   final _listKey = GlobalKey();
+  Set<String> _beforeBox = const {};
   Offset? _boxStart;
   Offset? _boxEnd;
 
@@ -1437,12 +1438,18 @@ class _DesktopChatState extends State<DesktopChat> {
     // 点在消息文字/按钮上时交给它们（选字、点按钮），只有空白处才开始框选。
     final hit = _messageAt(event.position);
     if (hit != null && !HardwareKeyboard.instance.isShiftPressed) {
-      if (_selected.isNotEmpty) setState(_selected.clear);
+      // 保留选区，按住其中任一附件即可整批拖出。
+      if (_selected.isNotEmpty && !_selected.contains(hit)) {
+        setState(_selected.clear);
+      }
       return;
     }
     _listFocus.requestFocus();
     setState(() {
-      if (!HardwareKeyboard.instance.isControlPressed) _selected.clear();
+      _beforeBox = HardwareKeyboard.instance.isControlPressed
+          ? Set.of(_selected)
+          : const {};
+      if (_beforeBox.isEmpty) _selected.clear();
       _boxStart = event.localPosition;
       _boxEnd = event.localPosition;
     });
@@ -1456,7 +1463,7 @@ class _DesktopChatState extends State<DesktopChat> {
     if (box is! RenderBox) return;
     final rect = Rect.fromPoints(
         box.localToGlobal(start), box.localToGlobal(event.localPosition));
-    final next = <String>{};
+    final next = {..._beforeBox};
     _itemKeys.forEach((id, key) {
       final render = key.currentContext?.findRenderObject();
       if (render is! RenderBox || !render.attached) return;
@@ -1476,7 +1483,8 @@ class _DesktopChatState extends State<DesktopChat> {
     setState(() {
       _boxStart = null;
       _boxEnd = null;
-      if (!moved) _selected.clear();
+      if (!moved && _beforeBox.isEmpty) _selected.clear();
+      _beforeBox = const {};
     });
   }
 
@@ -1488,6 +1496,27 @@ class _DesktopChatState extends State<DesktopChat> {
       if (rect.contains(global)) return entry.key;
     }
     return null;
+  }
+
+  bool _draggingOut = false;
+
+  Future<void> _dragOut(ChatMessage anchor) async {
+    if (_draggingOut || !Platform.isWindows) return;
+    final batch = _selected.contains(anchor.id);
+    final paths =
+        desktopDragPaths(app.chatStore.messagesOf(_id), _selected, anchor);
+    if (paths.isEmpty) return;
+    final state = app;
+    final device = _id;
+    _draggingOut = true;
+    try {
+      final dropped = await TrayService.instance.dragFiles(paths);
+      if (!dropped) return;
+      state.markFilesUsed(paths);
+      if (mounted && batch && _id == device) setState(_selected.clear);
+    } finally {
+      _draggingOut = false;
+    }
   }
 
   Future<void> _copySelected() async {
@@ -1714,6 +1743,7 @@ class _DesktopChatState extends State<DesktopChat> {
                     children: [
                       if (newDay) _DateDivider(time: message.timestamp),
                       _MessageView(
+                        onDragOut: () => unawaited(_dragOut(message)),
                         key: itemKey,
                         appState: app,
                         message: message,
@@ -2213,9 +2243,30 @@ class _DateDivider extends StatelessWidget {
   }
 }
 
+/// 按聊天顺序收集可拖出的附件，保留不同目录的同名文件。
+List<String> desktopDragPaths(
+  Iterable<ChatMessage> messages,
+  Set<String> selected,
+  ChatMessage anchor,
+) {
+  final batch = selected.contains(anchor.id);
+  final candidates = batch ? messages : [anchor];
+  return <String>{
+    for (final message in candidates)
+      if ((!batch || selected.contains(message.id)) &&
+          message.kind != ChatKind.text &&
+          (message.direction == ChatDirection.send ||
+              message.status == ChatStatus.received))
+        if (localPathOf(message) case final String path) path,
+  }.toList();
+}
+
 /// 一条消息：内容 + 下面一行（时间 · 复制 · 备注 [· 打开文件夹]），一直显示。
 class _MessageView extends StatefulWidget {
+  final VoidCallback onDragOut;
+
   const _MessageView({
+    required this.onDragOut,
     required this.appState,
     required this.message,
     required this.grouped,
@@ -2580,36 +2631,27 @@ class _MessageViewState extends State<_MessageView>
     ];
   }
 
-  bool _draggingOut = false;
-
-  /// 按住图片 / 文件拖出窗口：拖到桌面、微信、资源管理器都行。
-  Future<void> _dragOut() async {
-    final path = localPathOf(m);
-    if (path == null || _draggingOut || !Platform.isWindows) return;
-    _draggingOut = true;
-    try {
-      final dropped = await TrayService.instance.dragFiles([path]);
-      if (dropped) widget.appState.markFilesUsed([path]);
-    } finally {
-      _draggingOut = false;
-    }
-  }
-
   Widget _attachment() {
     // 自己发出的文件本来就在本机：还没送达（对方离线）也能打开、拖出。
     final ready = m.finalized || m.direction == ChatDirection.send;
     final clickable = ready && canOpenMessage(m);
-    final draggable = ready && localPathOf(m) != null;
+    final draggable = (m.direction == ChatDirection.send ||
+            m.status == ChatStatus.received) &&
+        localPathOf(m) != null;
     final image = messageImage(m, onError: _fileCard);
     final child = image ?? _fileCard();
     return _HoverLift(
       hover: _hover && clickable,
       child: Tooltip(
-        message: draggable ? '点击打开 · 按住拖出' : '',
+        message: !draggable
+            ? ''
+            : widget.selected && widget.selecting
+                ? '按住拖出所有已选文件和图片'
+                : '点击打开 · 按住拖出',
         waitDuration: const Duration(milliseconds: 800),
         child: GestureDetector(
           onTap: clickable ? () => unawaited(_open()) : null,
-          onPanStart: draggable ? (_) => unawaited(_dragOut()) : null,
+          onPanStart: draggable ? (_) => widget.onDragOut() : null,
           child: MouseRegion(
             cursor: draggable
                 ? SystemMouseCursors.grab

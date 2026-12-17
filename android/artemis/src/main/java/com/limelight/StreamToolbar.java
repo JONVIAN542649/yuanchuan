@@ -1,11 +1,16 @@
 package com.limelight;
 
+import com.limelight.ui.StreamContainer;
+
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
-import android.graphics.Typeface;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import androidx.core.graphics.PathParser;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -42,7 +47,7 @@ final class StreamToolbar extends LinearLayout {
     private enum Page { COMMON, ALL, EDIT, CLOSED }
     private static final int ACCENT = 0xff9be5ff;
     private static final int PANEL = 0xed19212e;
-    private static final int ROW = 44;
+    private static final int ROW = 38;
     private static final String PINNED = "pinned";
     private final Game game;
     private final FrameLayout parent;
@@ -51,7 +56,7 @@ final class StreamToolbar extends LinearLayout {
     private final Set<String> pinned;
     private final ScrollView scroll;
     private final LinearLayout rows;
-    private final TextView handle;
+    private final Icon handle;
     private final LinearLayout footer;
     private Page page = Page.COMMON;
     private float xRatio = 0, yRatio = 0.5f;
@@ -66,13 +71,14 @@ final class StreamToolbar extends LinearLayout {
         this.actions = actions;
         settings = game.getSharedPreferences("yuan_stream_toolbar", Context.MODE_PRIVATE);
         pinned = new HashSet<>(settings.getStringSet(PINNED,
-                new HashSet<>(Arrays.asList("ime", "zoom", "rotate", "keyboard"))));
+                new HashSet<>(Arrays.asList("ime", "zoom", "rotate", "copy", "paste", "hud"))));
+        if (pinned.removeAll(Arrays.asList("selectionToPhone", "copyToPhone"))) pinned.add("copy");
+        if (pinned.removeAll(Arrays.asList("pasteToPc", "copyToPc"))) pinned.add("paste");
         setOrientation(VERTICAL);
-        setBackground(shape(PANEL, 16));
-        setElevation(dp(12));
+        setBackground(shape(PANEL, 8));
+        setElevation(dp(3));
         setClickable(true);
-        handle = text("", 15, ACCENT);
-        handle.setTypeface(Typeface.DEFAULT_BOLD);
+        handle = new Icon("menu", "菜单");
         handle.setOnClickListener(v -> show(page == Page.CLOSED ? Page.COMMON : Page.CLOSED));
         handle.setOnTouchListener(this::drag);
         addView(handle, new LayoutParams(LayoutParams.MATCH_PARENT, dp(ROW)));
@@ -95,7 +101,7 @@ final class StreamToolbar extends LinearLayout {
             }
             return insets;
         });
-        parent.addView(this, new FrameLayout.LayoutParams(dp(154), LayoutParams.WRAP_CONTENT,
+        parent.addView(this, new FrameLayout.LayoutParams(dp(ROW), LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.LEFT));
         parent.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l != or - ol || b - t != ob - ot) resize();
@@ -125,10 +131,60 @@ final class StreamToolbar extends LinearLayout {
         return label;
     }
 
-    private void addFooter(String label, Page next) {
-        TextView button = text(label, 14, ACCENT);
-        button.setOnClickListener(v -> show(next));
-        footer.addView(button, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
+    private final class Icon extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private Path path;
+
+        Icon(String id, String label) {
+            super(game);
+            setContentDescription(label);
+            setBackgroundResource(android.R.drawable.list_selector_background);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeWidth(1.8f);
+            setIcon(id, false);
+        }
+
+        void setIcon(String id, boolean active) {
+            path = PathParser.createPathFromPathData(iconPath(id));
+            paint.setColor(active ? ACCENT : Color.WHITE);
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int side = dp(21);
+            canvas.translate((getWidth() - side) / 2f, (getHeight() - side) / 2f);
+            canvas.scale(side / 24f, side / 24f);
+            canvas.drawPath(path, paint);
+        }
+    }
+
+    private static String iconPath(String id) {
+        switch (id) {
+            case "menu": return "M4 6H20M4 12H20M4 18H20";
+            case "collapse": return "M10 6L4 12L10 18M19 6L13 12L19 18";
+            case "ime": return "M2 5H22V19H2ZM6 9h.2M10 9h.2M14 9h.2M18 9h.2M6 12h.2M10 12h.2M14 12h.2M18 12h.2M8 15H16";
+            case "keyboard": return "M2 3H22V16H2ZM8 21H16M12 16V21M6 8H7M11 8H12M16 8H17M8 12H16";
+            case "zoom": return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21M7 10H13M10 7V13";
+            case "rotate": return "M3 9V4H8M3 4L6 7M21 15V20H16M21 20L18 17M4 14L14 4L20 10L10 20Z";
+            case "copy": return "M8 8H21V21H8ZM16 5V3H3V16H5";
+            case "paste": return "M8 5H4V21H20V5H16M8 3H16V7H8ZM8 12H16M8 16H14";
+            case "hud": return "M3 18A10 10 0 1 1 21 18ZM12 15L17 9M6 12H7M12 7V8";
+            case "mouse": return "M5 9A7 7 0 0 1 19 9V15A7 7 0 0 1 5 15ZM12 6V10";
+            case "keys": return "M3 5H21V19H3ZM8 14L12 10L16 14";
+            case "shortcuts": return "M8 8H5A3 3 0 1 1 8 5V19A3 3 0 1 1 5 16H19A3 3 0 1 1 16 19V5A3 3 0 1 1 19 8Z";
+            case "tasks": return "M3 3H21V21H3ZM7 16V11M12 16V7M17 16V13";
+            case "pad": return "M7 6H17Q21 6 22 17Q22 22 16 16H8Q2 22 2 17Q3 6 7 6ZM5 11H9M7 9V13M15 12h.3M18 10h.3";
+            case "sensitivity": return "M3 7H8M12 7H21M3 17H13M17 17H21M8 5H12V9H8ZM13 15H17V19H13Z";
+            case "commands": return "M3 4H21V20H3ZM7 9L10 12L7 15M13 15H17";
+            case "disconnect": return "M10 3H4V21H10M10 12H21M16 7L21 12L16 17";
+            case "quit": return "M12 2V12M6 6A9 9 0 1 0 18 6";
+            case "edit": return "M4 16L17 3L21 7L8 20L3 21ZM14 6L18 10";
+            case "back": return "M10 5L3 12L10 19M3 12H21";
+            default: return "M4 12H5M11 12H12M18 12H19";
+        }
     }
 
     void toggleAll() {
@@ -142,10 +198,12 @@ final class StreamToolbar extends LinearLayout {
         boolean closed = page == Page.CLOSED;
         scroll.setVisibility(closed ? GONE : VISIBLE);
         footer.setVisibility(closed ? GONE : VISIBLE);
-        handle.setText(closed ? "☰" : page == Page.EDIT ? "⠿  选择常用项  ‹" :
-                page == Page.ALL ? "⠿  全部功能  ‹" : "⠿  常用  ‹");
+        handle.setIcon(closed ? "menu" : "collapse", true);
         handle.setContentDescription(closed ? "展开远控菜单，可拖动" : "收起远控菜单，可拖动");
         if (!closed) {
+            if (page == Page.ALL) {
+                addAction(new Action("edit", "自定义常用项", "选择默认展开的图标。", () -> show(Page.EDIT)));
+            }
             for (Action action : actions.get()) {
                 if (page != Page.COMMON || pinned.contains(action.id) ||
                         (action.id.equals("zoom") && game.isZoomModeEnabled())) {
@@ -153,11 +211,15 @@ final class StreamToolbar extends LinearLayout {
                 }
             }
             if (page == Page.EDIT) {
-                addFooter("完成", Page.COMMON);
+                TextView done = text("完成", 14, ACCENT);
+                done.setOnClickListener(v -> show(Page.COMMON));
+                footer.addView(done, new LayoutParams(LayoutParams.MATCH_PARENT, dp(ROW)));
             } else {
-                if (page == Page.COMMON) addFooter("全部", Page.ALL);
-                else addFooter("常用", Page.COMMON);
-                addFooter("自定义", Page.EDIT);
+                boolean common = page == Page.COMMON;
+                Icon more = new Icon(common ? "more" : "back", common ? "全部功能，长按自定义" : "返回常用");
+                more.setOnClickListener(v -> toggleAll());
+                more.setOnLongClickListener(v -> { show(Page.EDIT); return true; });
+                footer.addView(more, new LayoutParams(LayoutParams.MATCH_PARENT, dp(ROW)));
             }
         }
         resize();
@@ -165,40 +227,39 @@ final class StreamToolbar extends LinearLayout {
     }
 
     private void addAction(Action action) {
+        if (page != Page.EDIT) {
+            Icon icon = new Icon(action.id, action.label);
+            boolean zoom = action.id.equals("zoom");
+            boolean hud = action.id.equals("hud");
+            icon.setIcon(action.id, (zoom && game.isZoomModeEnabled()) || (hud && game.isHudVisible()));
+            icon.setOnClickListener(v -> {
+                action.run.run();
+                if (zoom) show(Page.COMMON);
+                if (hud) icon.setIcon(action.id, game.isHudVisible());
+            });
+            icon.setOnLongClickListener(v -> {
+                new AlertDialog.Builder(game).setTitle(action.label).setMessage(action.help)
+                        .setPositiveButton(android.R.string.ok, null).show();
+                return true;
+            });
+            rows.addView(icon, new LayoutParams(LayoutParams.MATCH_PARENT, dp(ROW)));
+            return;
+        }
         LinearLayout row = new LinearLayout(game);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(4), 0, dp(4), 0);
-        TextView button;
-        if (page == Page.EDIT) {
-            CheckBox check = new CheckBox(game);
-            check.setText(action.label);
-            check.setTextSize(13);
-            check.setTextColor(Color.WHITE);
-            check.setButtonTintList(android.content.res.ColorStateList.valueOf(ACCENT));
-            check.setChecked(pinned.contains(action.id));
-            check.setOnCheckedChangeListener((view, checked) -> {
-                if (checked) pinned.add(action.id);
-                else pinned.remove(action.id);
-                settings.edit().putStringSet(PINNED, new HashSet<>(pinned)).apply();
-            });
-            button = check;
-        } else {
-            button = text(action.label, 14, Color.WHITE);
-            button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            button.setPadding(dp(12), 0, 0, 0);
-            if (action.id.equals("zoom") && game.isZoomModeEnabled()) button.setTextColor(ACCENT);
-            button.setOnClickListener(v -> {
-                action.run.run();
-                if (action.id.equals("zoom")) show(Page.COMMON);
-            });
-            if (action.id.equals("ime")) {
-                button.setOnLongClickListener(v -> {
-                    game.toggleFullKeyboard();
-                    return true;
-                });
-            }
-        }
-        row.addView(button, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
+        CheckBox check = new CheckBox(game);
+        check.setText(action.label);
+        check.setTextSize(13);
+        check.setTextColor(Color.WHITE);
+        check.setButtonTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        check.setChecked(pinned.contains(action.id));
+        check.setOnCheckedChangeListener((view, checked) -> {
+            if (checked) pinned.add(action.id);
+            else pinned.remove(action.id);
+            settings.edit().putStringSet(PINNED, new HashSet<>(pinned)).apply();
+        });
+        row.addView(check, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
         if (action.help != null) {
             TextView help = text("?", 13, ACCENT);
             GradientDrawable circle = shape(Color.TRANSPARENT, 11);
@@ -216,13 +277,26 @@ final class StreamToolbar extends LinearLayout {
     }
 
     private void resize() {
+        // Reuse the natural side bar. On narrower displays, fit the desktop beside the rail.
+        if (parent.getWidth() > 0 && parent.getHeight() > 0) {
+            StreamContainer stream = parent.findViewById(R.id.streamContainer);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) stream.getLayoutParams();
+            int reserve = safeLeft + dp(ROW);
+            int inset = stream.fitsBesideToolbar(parent.getWidth(), parent.getHeight(), reserve)
+                    ? 0 : reserve;
+            if (lp.leftMargin != inset) {
+                lp.leftMargin = inset;
+                lp.gravity = inset == 0 ? Gravity.CENTER : Gravity.LEFT | Gravity.CENTER_VERTICAL;
+                stream.setLayoutParams(lp);
+            }
+        }
         int height = Math.max(0, parent.getHeight() - safeTop - safeBottom - dp(16 + ROW * 2));
         int listHeight = Math.min(height, rows.getChildCount() * dp(ROW));
         if (scroll.getLayoutParams().height != listHeight) {
             scroll.getLayoutParams().height = listHeight;
             scroll.requestLayout();
         }
-        int width = dp(page == Page.CLOSED ? 46 : page == Page.EDIT ? 194 : 154);
+        int width = dp(page == Page.EDIT ? 194 : ROW);
         if (getLayoutParams().width != width) {
             getLayoutParams().width = width;
             requestLayout();
@@ -240,7 +314,7 @@ final class StreamToolbar extends LinearLayout {
     }
 
     private void position() {
-        setTranslationX(safeLeft + dp(8) + xRatio * travelX());
+        setTranslationX(safeLeft + xRatio * travelX());
         setTranslationY(safeTop + dp(8) + yRatio * travelY());
     }
 
@@ -259,7 +333,7 @@ final class StreamToolbar extends LinearLayout {
                 float dy = event.getRawY() - startY;
                 if (!moving && Math.hypot(dx, dy) < ViewConfiguration.get(game).getScaledTouchSlop()) return true;
                 moving = true;
-                if (travelX() > 0) xRatio = Math.min(1, Math.max(0, (originalX + dx - safeLeft - dp(8)) / travelX()));
+                if (travelX() > 0) xRatio = Math.min(1, Math.max(0, (originalX + dx - safeLeft) / travelX()));
                 if (travelY() > 0) yRatio = Math.min(1, Math.max(0, (originalY + dy - safeTop - dp(8)) / travelY()));
                 position();
                 return true;

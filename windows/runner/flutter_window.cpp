@@ -11,6 +11,7 @@
 
 #include <ole2.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <dwmapi.h>
 #include <vector>
 
@@ -226,32 +227,31 @@ class DropSource : public IDropSource {
 // 用 Shell 生成文件的 IDataObject（和在资源管理器里拖文件完全一样）。
 bool DragFilesOut(const std::vector<std::wstring>& paths) {
   if (paths.empty()) return false;
-  std::vector<PIDLIST_ABSOLUTE> absolute;
+  // Each item keeps its own absolute path, including selections across folders.
+  std::vector<PCIDLIST_ABSOLUTE> absolute;
   for (const auto& path : paths) {
     PIDLIST_ABSOLUTE pidl = ::ILCreateFromPathW(path.c_str());
-    if (pidl != nullptr) absolute.push_back(pidl);
+    if (!pidl) break;
+    absolute.push_back(pidl);
   }
-  bool ok = false;
-  if (!absolute.empty()) {
-    // 同一文件夹下的文件：父目录 + 子项。
-    PIDLIST_ABSOLUTE parent = ::ILClone(absolute[0]);
-    ::ILRemoveLastID(parent);
-    std::vector<PCUITEMID_CHILD> children;
-    for (auto* pidl : absolute) children.push_back(::ILFindLastID(pidl));
-    IDataObject* data = nullptr;
-    if (SUCCEEDED(::SHCreateDataObject(parent, static_cast<UINT>(children.size()),
-                                       children.data(), nullptr, IID_PPV_ARGS(&data))) &&
-        data != nullptr) {
-      auto* source = new DropSource();
-      DWORD effect = 0;
-      const HRESULT hr = ::DoDragDrop(data, source, DROPEFFECT_COPY, &effect);
-      ok = hr == DRAGDROP_S_DROP;
-      source->Release();
-      data->Release();
-    }
-    ::ILFree(parent);
-  }
-  for (auto* pidl : absolute) ::ILFree(pidl);
+  IShellItemArray* items = nullptr;
+  HRESULT hr = absolute.size() == paths.size()
+      ? ::SHCreateShellItemArrayFromIDLists(static_cast<UINT>(absolute.size()),
+                                           absolute.data(), &items)
+      : E_FAIL;
+  for (auto* pidl : absolute) ::ILFree(const_cast<PIDLIST_ABSOLUTE>(pidl));
+  if (FAILED(hr) || !items) return false;
+
+  IDataObject* data = nullptr;
+  hr = items->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&data));
+  items->Release();
+  if (FAILED(hr) || !data) return false;
+  auto* source = new DropSource();
+  DWORD effect = DROPEFFECT_NONE;
+  hr = ::DoDragDrop(data, source, DROPEFFECT_COPY, &effect);
+  const bool ok = hr == DRAGDROP_S_DROP && (effect & DROPEFFECT_COPY) != 0;
+  source->Release();
+  data->Release();
   return ok;
 }
 
@@ -368,6 +368,10 @@ void FlutterWindow::HandleNativeCall(
     result->Success();
     return;
   }
+  if (method == "isElevated") {
+    result->Success(flutter::EncodableValue(::IsUserAnAdmin() != FALSE));
+    return;
+  }
   if (method == "runElevated") {
     // 只弹一次 UAC：直接以管理员身份运行脚本文件（不走 PowerShell 套娃）。
     const std::wstring file = Utf8ToWide(ArgString(args, "file"));
@@ -379,7 +383,7 @@ void FlutterWindow::HandleNativeCall(
     info.lpVerb = L"runas";
     info.lpFile = file.c_str();
     info.lpParameters = params.c_str();
-    info.nShow = SW_HIDE;
+    info.nShow = ArgInt(args, "visible") ? SW_SHOWNORMAL : SW_HIDE;
     if (!::ShellExecuteExW(&info)) {
       const DWORD error = ::GetLastError();
       result->Success(flutter::EncodableValue(

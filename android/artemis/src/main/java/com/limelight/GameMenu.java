@@ -276,17 +276,21 @@ public class GameMenu implements Game.GameMenuCallbacks {
 
     private List<StreamToolbar.Action> actions() {
         List<StreamToolbar.Action> items = new ArrayList<>();
-        items.add(new StreamToolbar.Action("ime", "软键盘", "先点电脑上的输入框，再打开手机输入法。长按此项可切换电脑全键盘。", game::toggleKeyboard));
+        items.add(new StreamToolbar.Action("ime", "悬浮键盘", "拖动顶部移动键盘。用电脑输入法打字，按 Win + 空格切换输入法。", game::toggleKeyboard));
         items.add(new StreamToolbar.Action("zoom", game.isZoomModeEnabled() ? "返回操控" : "屏幕缩放",
                 "开启后双指缩放、单指平移画面。点返回操控可继续移动鼠标。", game::toggleZoomMode));
         if (dialogScreenContext == game) {
             items.add(new StreamToolbar.Action("rotate", "旋转屏幕", null, game::rotateScreen));
         }
         items.add(new StreamToolbar.Action("keyboard", "全键盘", "显示电脑键盘，可组合使用 Ctrl、Alt、Shift 等按键。", game::toggleFullKeyboard));
+        items.add(new StreamToolbar.Action("copy", "复制", "Ctrl + C，复制电脑上选中的内容。",
+                () -> sendKeys(new short[]{KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_C})));
+        items.add(new StreamToolbar.Action("paste", "粘贴", "Ctrl + V，粘贴电脑剪贴板的内容。",
+                () -> sendKeys(new short[]{KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_V})));
         if (game.allowChangeMouseMode) {
             items.add(new StreamToolbar.Action("mouse", "鼠标模式", "触控板按手指移动距离控制光标。绝对触控会把光标移到落指位置。", () -> game.selectMouseMode(dialogScreenContext)));
         }
-        items.add(new StreamToolbar.Action("hud", "性能信息", "显示或隐藏接收帧率、渲染帧率、屏幕刷新率和网络延迟。", game::toggleHUD));
+        items.add(new StreamToolbar.Action("hud", "性能信息", "显示或隐藏实际渲染帧率和网络往返延迟。", game::toggleHUD));
         items.add(new StreamToolbar.Action("keys", "特殊按键", "在画面上显示或隐藏常用的电脑按键。", game::toggleKeyboardController));
         items.add(new StreamToolbar.Action("shortcuts", "组合键", "选择一组快捷键发送给电脑，例如 Alt + F4。", this::showSpecialKeysMenu));
         items.add(new StreamToolbar.Action("tasks", "任务管理器", null, () -> sendKeys(new short[]{
@@ -295,8 +299,6 @@ public class GameMenu implements Game.GameMenuCallbacks {
             items.add(new StreamToolbar.Action("pad", "虚拟手柄", "显示或隐藏触屏游戏手柄。", game::toggleVirtualController));
         }
         items.add(new StreamToolbar.Action("sensitivity", "触控灵敏度", "在默认和自定义触控灵敏度之间切换。两者相同时手感相同。", game::switchTouchSensitivity));
-        items.add(new StreamToolbar.Action("copyToPc", "发送剪贴板", "将手机剪贴板里的文字复制到电脑剪贴板。", () -> game.sendClipboard(true)));
-        items.add(new StreamToolbar.Action("copyToPhone", "获取剪贴板", "将电脑剪贴板里的文字复制到手机剪贴板。", () -> game.getClipboard(0)));
         items.add(new StreamToolbar.Action("commands", "主机命令", "只列出电脑预先配置的命令。", this::serverCommands));
         items.add(new StreamToolbar.Action("disconnect", "断开连接", "退出本次连接，电脑端会话可继续使用。", game::disconnect));
         items.add(new StreamToolbar.Action("quit", "终止会话", "请求电脑结束当前串流会话，再次连接时重新启动。", game::quit));
