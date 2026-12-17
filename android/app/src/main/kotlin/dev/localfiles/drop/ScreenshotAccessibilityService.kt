@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import androidx.annotation.RequiresApi
@@ -47,7 +48,7 @@ class ScreenshotAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     @RequiresApi(Build.VERSION_CODES.R)
-    fun captureToFile(outputDir: File, fileName: String, onResult: (String?) -> Unit) {
+    fun captureToFile(outputDir: File, fileName: String, onResult: (String?, Int?) -> Unit) {
         try {
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
@@ -59,7 +60,7 @@ class ScreenshotAccessibilityService : AccessibilityService() {
                         var softBitmap: Bitmap? = null
                         val path = try {
                             hwBitmap = Bitmap.wrapHardwareBuffer(buffer, screenshotResult.colorSpace)
-                                ?: return main.post { onResult(null) }.let { null }
+                                ?: return main.post { onResult(null, null) }.let { null }
                             softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
                             outputDir.mkdirs()
                             val file = File(outputDir, fileName)
@@ -67,7 +68,8 @@ class ScreenshotAccessibilityService : AccessibilityService() {
                                 softBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                             }
                             file.absolutePath
-                        } catch (_: Throwable) {
+                        } catch (e: Throwable) {
+                            Log.e("YuanChuanShot", "takeScreenshot save failed", e)
                             null
                         } finally {
                             softBitmap?.recycle()
@@ -76,16 +78,18 @@ class ScreenshotAccessibilityService : AccessibilityService() {
                                 buffer.close()
                             } catch (_: Throwable) {}
                         }
-                        main.post { onResult(path) }
+                        main.post { onResult(path, null) }
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        main.post { onResult(null) }
+                        Log.e("YuanChuanShot", "takeScreenshot failed: $errorCode")
+                        main.post { onResult(null, errorCode) }
                     }
                 },
             )
-        } catch (_: Throwable) {
-            main.post { onResult(null) }
+        } catch (e: Throwable) {
+            Log.e("YuanChuanShot", "takeScreenshot threw", e)
+            main.post { onResult(null, null) }
         }
     }
 }

@@ -99,6 +99,9 @@ class _SettingsPageState extends State<SettingsPage>
           return;
         }
         await gateway.setFloatingWindow(true);
+        if (mounted && !_accessibilityShot) {
+          unawaited(_promptAccessibilityShot());
+        }
       } else {
         await gateway.setFloatingWindow(false);
       }
@@ -109,6 +112,39 @@ class _SettingsPageState extends State<SettingsPage>
             .showSnackBar(SnackBar(content: Text('$error')));
       }
     }
+  }
+
+  Future<void> _promptAccessibilityShot() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('开启免弹窗一键截屏'),
+        content: const Text(
+          '推荐开启无障碍「原传快捷截屏」：开启后点击悬浮球直接截图发给电脑，无需每次点系统「继续」，不截图时完全休眠不耗电。\n\n'
+          '若开关呈灰色提示「受限设置」：先点「应用信息」→ 右上角菜单「允许受限设置」，再回来「去开启」。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('稍后'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              unawaited(widget.appState.gateway.openAppDetailsSettings());
+            },
+            child: const Text('应用信息'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              unawaited(_openAccessibilitySettings());
+            },
+            child: const Text('去开启'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _openAccessibilitySettings() async {
@@ -615,15 +651,26 @@ class _SettingsPageState extends State<SettingsPage>
               _Row(
                 icon: Icons.screenshot_rounded,
                 title: '免弹窗一键截屏',
-                help: '在系统无障碍中开启“原传快捷截屏”后，单击悬浮球直接截屏发送，无需每次点系统“继续”。不截屏时完全休眠、不读取屏幕内容。录屏受 Android 系统限制仍需每次确认。',
+                help: '在系统无障碍中开启“原传快捷截屏”后，单击悬浮球直接截屏发送，无需每次点系统“继续”。不截屏时完全休眠、不读取屏幕内容。若无障碍里开关呈灰色（受限设置）：先点“应用信息”→ 右上角“允许受限设置”，再点“去开启”。',
                 trailing: _accessibilityShot
                     ? OutlinedButton(
                         onPressed: _openAccessibilitySettings,
                         child: const Text('已开启'),
                       )
-                    : FilledButton.tonal(
-                        onPressed: _openAccessibilitySettings,
-                        child: const Text('去开启'),
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(
+                            onPressed: () => unawaited(
+                                widget.appState.gateway.openAppDetailsSettings()),
+                            child: const Text('应用信息'),
+                          ),
+                          const SizedBox(width: 4),
+                          FilledButton.tonal(
+                            onPressed: _openAccessibilitySettings,
+                            child: const Text('去开启'),
+                          ),
+                        ],
                       ),
               ),
               if (state.recentAlwaysAllowedCount > 0)

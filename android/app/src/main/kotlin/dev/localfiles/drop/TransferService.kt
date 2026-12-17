@@ -128,6 +128,7 @@ class TransferService : Service() {
     private var floatingView: View? = null
     private var hidingForScreenshot = false
     @Volatile private var captureActive = false
+    private var hintedAccessibilityShot = false
 
     private fun foregroundServiceTypes(): Int {
         if (Build.VERSION.SDK_INT < 29) return 0
@@ -507,6 +508,14 @@ class TransferService : Service() {
     private fun takeQuickScreenshot() {
         val service = ScreenshotAccessibilityService.instance
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || service == null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hintedAccessibilityShot) {
+                hintedAccessibilityShot = true
+                android.widget.Toast.makeText(
+                    this,
+                    "提示：在原传设置开启「免弹窗一键截屏」后，点一下即可免弹窗截图",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
             ScreenCapture.request(this, ScreenCapture.MODE_SHOT)
             return
         }
@@ -517,7 +526,7 @@ class TransferService : Service() {
             updateFloatingVisibility()
         }
         handler.postDelayed({
-            service.captureToFile(ScreenCapture.outputDir(this), "截屏_${ScreenCapture.stamp()}.png") { path ->
+            service.captureToFile(ScreenCapture.outputDir(this), "截屏_${ScreenCapture.stamp()}.png") { path, errorCode ->
                 if (view != null) {
                     hidingForScreenshot = false
                     updateFloatingVisibility()
@@ -527,6 +536,14 @@ class TransferService : Service() {
                     android.widget.Toast.makeText(
                         this,
                         "截屏已发送到电脑",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    errorCode == android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
+                ) {
+                    android.widget.Toast.makeText(
+                        this,
+                        "截屏太快，请 1 秒后再点",
                         android.widget.Toast.LENGTH_SHORT,
                     ).show()
                 } else {

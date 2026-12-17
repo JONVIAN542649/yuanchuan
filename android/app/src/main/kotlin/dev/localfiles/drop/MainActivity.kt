@@ -202,6 +202,15 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(null)
                 }
+                "openAppDetailsSettings" -> {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName"),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                    result.success(null)
+                }
                 "hasOverlayPermission" -> result.success(canDrawOverlay())
                 "requestOverlayPermission" -> {
                     requestOverlayPermission()
