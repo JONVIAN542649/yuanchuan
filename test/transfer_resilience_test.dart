@@ -16,12 +16,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// 0.4.2 稳定性修复回归：断线保留断点、读超时、握手被拒快速失败。
 class _Gateway extends PlatformGateway {
-  _Gateway(this.root, {this.readDelay = Duration.zero});
+  _Gateway(this.root, {this.readDelay = Duration.zero, this.onReadChunk});
   final Directory root;
   final Duration readDelay;
+  final void Function(int offset)? onReadChunk;
 
   @override
   Future<Uint8List> readChunk(TransferItem item, int offset, int length) async {
+    onReadChunk?.call(offset);
     if (readDelay > Duration.zero) await Future<void>.delayed(readDelay);
     return super.readChunk(item, offset, length);
   }
@@ -93,11 +95,12 @@ void main() {
   Future<TransferManager> newSender(
     DeviceIdentity identity, {
     Duration readDelay = Duration.zero,
+    void Function(int offset)? onReadChunk,
   }) async {
     final manager = TransferManager(
       identity: identity,
       gateway: _Gateway(Directory(p.join(temp.path, 'sender')),
-          readDelay: readDelay),
+          readDelay: readDelay, onReadChunk: onReadChunk),
       deviceStore: DeviceStore(),
       endpointFor: (_) => endpoint,
       authorize: (_) async => false,
@@ -139,32 +142,52 @@ void main() {
       File(p.join(receiverGateway.root.path, '.incoming', '$id.part'));
 
   test('传输中途断线：接收端保留 .part，重连后从断点续传完成', () async {
-    final first = await newSender(senderIdentity,
-        readDelay: const Duration(milliseconds: 80));
-    final item = await makeFile('drop.bin', 6 * 1024 * 1024 + 5);
-    final sending = first.sendItems([item], endpoint);
-    await waitUntil(() =>
-        receiver.records.isNotEmpty &&
-        receiver.records.single.bytesTransferred >= 2 * 1024 * 1024);
-    // 模拟手机切网/锁屏：发送端直接拆连接，不发 cancel。
-    managers.remove(first);
-    await first.close();
-    await sending.timeout(const Duration(seconds: 10), onTimeout: () {});
+    const chunkSize = 1024 * 1024;
+    final item = await makeFile('drop.bin', 6 * chunkSize + 5);
+    final bytes = await File(item.path!).readAsBytes();
+    final socket = await Socket.connect(endpoint.host, endpoint.port);
+    addTearDown(socket.destroy);
+    final channel = await SecureChannel.connect(
+      socket,
+      identity: senderIdentity,
+      expectedDeviceId: receiverIdentity.id,
+      expectedPublicKey: base64Decode(receiverIdentity.publicKeyBase64),
+    );
+    await channel.sendJson('offer', {
+      'id': item.id,
+      'name': item.name,
+      'relativePath': item.relativePath,
+      'size': item.size,
+      'sha256': sha256.convert(bytes).toString(),
+      'kind': 'file',
+      'pipeline': 1,
+    });
+    expect((await channel.read()).type, 'accept');
+    await channel.sendMessage('chunk', {'id': item.id, 'offset': 0},
+        Uint8List.sublistView(bytes, 0, chunkSize));
+    final ack = await channel.read();
+    expect(ack.type, 'chunkAck');
+    expect(ack.header['offset'], chunkSize);
+    // Cut the connection after one acknowledged chunk, without sending cancel.
+    socket.destroy();
 
     await waitUntil(
         () => receiver.records.single.status == TransferStatus.failed);
-    final kept = receiver.records.single.bytesTransferred;
-    expect(kept, greaterThan(0));
+    expect(receiver.records.single.bytesTransferred, chunkSize);
     expect(await partOf(item.id).exists(), isTrue,
         reason: '断线不应删除半截文件');
-    expect(await partOf(item.id).length(), kept);
+    expect(await partOf(item.id).length(), chunkSize);
 
-    // 重连续传：同一传输编号重新 offer，应只补剩余部分。
-    final second = await newSender(senderIdentity);
+    // Reconnect with the same transfer id and verify the actual resumed read.
+    int? firstOffset;
+    final second = await newSender(senderIdentity, onReadChunk: (offset) {
+      firstOffset ??= offset;
+    });
     await second
         .sendItems([item], endpoint)
         .timeout(const Duration(seconds: 30));
     expect(second.records.single.status, TransferStatus.completed);
+    expect(firstOffset, chunkSize);
     final received = File(p.join(receiverGateway.root.path, item.name));
     expect(sha256.convert(await received.readAsBytes()),
         sha256.convert(await File(item.path!).readAsBytes()));
