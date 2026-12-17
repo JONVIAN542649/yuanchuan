@@ -1,6 +1,9 @@
+import 'dart:async';
+
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 // 桌面端给无边框的小窗补上 8px 透明缩放手柄。
 // ignore: deprecated_member_use
@@ -12,6 +15,7 @@ import 'pages/quick_panel.dart';
 import 'pages/screenshot_overlay.dart';
 import 'services/app_state.dart';
 import 'services/update_service.dart';
+import 'services/window_presenter.dart';
 import 'theme/app_theme.dart';
 
 void main(List<String> args) {
@@ -71,36 +75,106 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
         title: '原传',
         debugShowCheckedModeBanner: false,
         builder: (context, child) {
-          // 应用内字号覆盖系统超大字号，保证布局稳定；设置页可随时调整。
+          // 截图遮罩放在导航器（含所有弹窗）上面：有弹窗时截图，遮罩也在最前，
+          // 弹窗被暂时藏起，截完原样回来。截图遮罩始终保持 1:1 物理像素。
           final media = MediaQuery.of(context);
-          return MediaQuery(
-            data: media.copyWith(
-              textScaler: TextScaler.linear(fontScale),
-            ),
-            // 截图遮罩放在导航器（含所有弹窗）上面：有弹窗时截图，遮罩也在最前，
-            // 弹窗被暂时藏起，截完原样回来。
-            child: AnimatedBuilder(
-              animation: appState,
-              builder: (context, _) {
-                final shooting =
-                    appState.isDesktop && appState.screenshotImage != null;
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Offstage(
-                      offstage: shooting,
-                      child: TickerMode(enabled: !shooting, child: child!),
-                    ),
-                    if (shooting)
-                      Overlay(initialEntries: [
+          return AnimatedBuilder(
+            animation: Listenable.merge([
+              appState,
+              appState.uiScaleNotifier,
+              appState.autoZoomOnMaximizeNotifier,
+              WindowPresenter.maximizedNotifier,
+            ]),
+            builder: (context, _) {
+              final shooting =
+                  appState.isDesktop && appState.screenshotImage != null;
+              final zoom = appState.isDesktop
+                  ? effectiveDesktopUiScale(
+                      baseScale: appState.uiScale,
+                      autoZoomOnMaximize: appState.autoZoomOnMaximize,
+                      maximized: WindowPresenter.maximizedNotifier.value,
+                      mode: appState.displayMode,
+                      windowSize: media.size,
+                    )
+                  : 1.0;
+
+              Widget appView;
+              if ((zoom - 1.0).abs() < 0.001) {
+                appView = MediaQuery(
+                  data: media.copyWith(
+                    textScaler: TextScaler.linear(fontScale),
+                  ),
+                  child: child!,
+                );
+              } else {
+                appView = LayoutBuilder(
+                  builder: (context, constraints) {
+                    final logicalW = constraints.maxWidth / zoom;
+                    final logicalH = constraints.maxHeight / zoom;
+                    return MediaQuery(
+                      data: media.copyWith(
+                        size: Size(logicalW, logicalH),
+                        devicePixelRatio: media.devicePixelRatio * zoom,
+                        padding: media.padding / zoom,
+                        viewPadding: media.viewPadding / zoom,
+                        viewInsets: media.viewInsets / zoom,
+                        textScaler: TextScaler.linear(fontScale),
+                      ),
+                      child: FittedBox(
+                        fit: BoxFit.fill,
+                        alignment: Alignment.topLeft,
+                        child: SizedBox(
+                          width: logicalW,
+                          height: logicalH,
+                          child: child!,
+                        ),
+                      ),
+                    );
+                  },
+                );
+              }
+
+              if (appState.isDesktop) {
+                appView = CallbackShortcuts(
+                  bindings: {
+                    const SingleActivator(LogicalKeyboardKey.equal,
+                        control: true): () => unawaited(appState.stepUiScale(0.05)),
+                    const SingleActivator(LogicalKeyboardKey.numpadAdd,
+                        control: true): () => unawaited(appState.stepUiScale(0.05)),
+                    const SingleActivator(LogicalKeyboardKey.minus,
+                        control: true): () => unawaited(appState.stepUiScale(-0.05)),
+                    const SingleActivator(LogicalKeyboardKey.numpadSubtract,
+                        control: true): () => unawaited(appState.stepUiScale(-0.05)),
+                    const SingleActivator(LogicalKeyboardKey.digit0,
+                        control: true): () => unawaited(
+                        appState.setUiScale(AppState.defaultUiScale)),
+                    const SingleActivator(LogicalKeyboardKey.numpad0,
+                        control: true): () => unawaited(
+                        appState.setUiScale(AppState.defaultUiScale)),
+                  },
+                  child: appView,
+                );
+              }
+
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  Offstage(
+                    offstage: shooting,
+                    child: TickerMode(enabled: !shooting, child: appView),
+                  ),
+                  if (shooting)
+                    MediaQuery(
+                      data: media,
+                      child: Overlay(initialEntries: [
                         OverlayEntry(
                             builder: (_) =>
                                 ScreenshotOverlay(appState: appState)),
                       ]),
-                  ],
-                );
-              },
-            ),
+                    ),
+                ],
+              );
+            },
           );
         },
         // 固定中文：系统是日文时，汉字不会被换成日文字形（“复”“处”等字缺笔画、粗细不一）。

@@ -477,6 +477,19 @@ class _CaptionBarState extends State<_CaptionBar> {
               ),
             ),
           ),
+          AnimatedBuilder(
+            animation: widget.appState,
+            builder: (context, _) {
+              final pinned = widget.appState.desktopPinned;
+              return _CaptionButton(
+                icon: pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                iconSize: 15,
+                active: pinned,
+                tooltip: pinned ? '取消置顶' : '窗口置顶',
+                onTap: () => unawaited(widget.appState.toggleDesktopPinned()),
+              );
+            },
+          ),
           Builder(
             builder: (buttonContext) => _CaptionButton(
               icon: Icons.picture_in_picture_alt_outlined,
@@ -524,6 +537,7 @@ class _CaptionButton extends StatefulWidget {
     required this.tooltip,
     required this.onTap,
     this.danger = false,
+    this.active = false,
     this.iconSize = 16,
   });
 
@@ -531,6 +545,7 @@ class _CaptionButton extends StatefulWidget {
   final String tooltip;
   final VoidCallback onTap;
   final bool danger;
+  final bool active;
   final double iconSize;
 
   @override
@@ -545,6 +560,9 @@ class _CaptionButtonState extends State<_CaptionButton> {
     final hoverColor = widget.danger
         ? const Color(0xFFE81123)
         : context.ink.withValues(alpha: context.isDark ? 0.08 : 0.06);
+    final idleColor = !widget.danger && widget.active
+        ? context.accent.withValues(alpha: 0.12)
+        : Colors.transparent;
     return Tooltip(
       message: widget.tooltip,
       waitDuration: const Duration(milliseconds: 600),
@@ -557,10 +575,14 @@ class _CaptionButtonState extends State<_CaptionButton> {
             duration: const Duration(milliseconds: 120),
             width: 46,
             height: 34,
-            color: _hover ? hoverColor : Colors.transparent,
+            color: _hover ? hoverColor : idleColor,
             child: Icon(widget.icon,
                 size: widget.iconSize,
-                color: _hover && widget.danger ? Colors.white : context.subtle),
+                color: _hover && widget.danger
+                    ? Colors.white
+                    : (widget.active && !widget.danger
+                        ? context.accent
+                        : context.subtle)),
           ),
         ),
       ),
@@ -1444,13 +1466,13 @@ class _DesktopChatState extends State<DesktopChat> {
     if (start == null || end == null) return;
     final box = _listKey.currentContext?.findRenderObject();
     if (box is! RenderBox) return;
-    final rect = Rect.fromPoints(
-        box.localToGlobal(start), box.localToGlobal(end));
+    final rect = Rect.fromPoints(start, end);
     final next = {..._beforeBox};
     _itemKeys.forEach((id, key) {
       final render = key.currentContext?.findRenderObject();
       if (render is! RenderBox || !render.attached) return;
-      final itemRect = render.localToGlobal(Offset.zero) & render.size;
+      final itemRect =
+          render.localToGlobal(Offset.zero, ancestor: box) & render.size;
       if (itemRect.overlaps(rect)) next.add(id);
     });
     setState(() {
@@ -1577,8 +1599,8 @@ class _DesktopChatState extends State<DesktopChat> {
     for (final entry in _contentKeys.entries) {
       final render = entry.value.currentContext?.findRenderObject();
       if (render is! RenderBox || !render.attached) continue;
-      final rect = render.localToGlobal(Offset.zero) & render.size;
-      if (rect.contains(global)) return entry.key;
+      final local = render.globalToLocal(global);
+      if ((Offset.zero & render.size).contains(local)) return entry.key;
     }
     return null;
   }
@@ -1830,7 +1852,7 @@ class _DesktopChatState extends State<DesktopChat> {
             child: Align(
               alignment: Alignment.topCenter,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 820),
+                constraints: const BoxConstraints(maxWidth: 1680),
                 child: Padding(
                   padding: EdgeInsets.symmetric(
                       horizontal: widget.compact ? 8 : 28),
@@ -1877,7 +1899,7 @@ class _DesktopChatState extends State<DesktopChat> {
       child: Align(
         alignment: Alignment.bottomCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 772),
+          constraints: const BoxConstraints(maxWidth: 1680),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 240),
             curve: _ease,
@@ -2604,27 +2626,31 @@ class _MessageViewState extends State<_MessageView>
 
   Widget _sentBody(TransferRecord? record) {
     if (m.kind == ChatKind.text) {
-      return Container(
-        constraints: const BoxConstraints(maxWidth: 560),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-        decoration: BoxDecoration(
-          color: context.bubbleSend,
-          borderRadius: BorderRadius.circular(18),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SelectableText(
-              m.textContent ?? m.fileName ?? '',
-              style: TextStyle(
-                  fontFamily: context.bodyFont,
-                  fontSize: 15.5,
-                  height: 1.6,
-                  color: context.ink),
-            ),
-            ..._status(record),
-          ],
+      return LayoutBuilder(
+        builder: (context, constraints) => Container(
+          constraints: BoxConstraints(
+            maxWidth: (constraints.maxWidth * 0.72).clamp(320.0, 960.0),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+          decoration: BoxDecoration(
+            color: context.bubbleSend,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SelectableText(
+                m.textContent ?? m.fileName ?? '',
+                style: TextStyle(
+                    fontFamily: context.bodyFont,
+                    fontSize: 15.5,
+                    height: 1.6,
+                    color: context.ink),
+              ),
+              ..._status(record),
+            ],
+          ),
         ),
       );
     }
@@ -2641,13 +2667,20 @@ class _MessageViewState extends State<_MessageView>
       mainAxisSize: MainAxisSize.min,
       children: [
         if (m.kind == ChatKind.text)
-          SelectableText(
-            m.textContent ?? m.fileName ?? '',
-            style: TextStyle(
-                fontFamily: context.bodyFont,
-                fontSize: 15.5,
-                height: 1.75,
-                color: context.ink),
+          LayoutBuilder(
+            builder: (context, constraints) => ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: (constraints.maxWidth * 0.82).clamp(320.0, 1120.0),
+              ),
+              child: SelectableText(
+                m.textContent ?? m.fileName ?? '',
+                style: TextStyle(
+                    fontFamily: context.bodyFont,
+                    fontSize: 15.5,
+                    height: 1.75,
+                    color: context.ink),
+              ),
+            ),
           )
         else
           _attachment(),
@@ -2988,10 +3021,11 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
   Future<void> _folderMenu(String name, Offset position) async {
     final overlay = Overlay.of(context).context.findRenderObject();
     if (overlay is! RenderBox) return;
+    final local = overlay.globalToLocal(position);
     final action = await showMenu<String>(
       context: context,
       position: RelativeRect.fromRect(
-          Rect.fromPoints(position, position), Offset.zero & overlay.size),
+          Rect.fromPoints(local, local), Offset.zero & overlay.size),
       items: const [
         PopupMenuItem(value: 'up', child: Text('上移')),
         PopupMenuItem(value: 'down', child: Text('下移')),
@@ -3690,10 +3724,11 @@ Future<void> _deviceMenu(
 ) async {
   final overlay = Overlay.of(context).context.findRenderObject();
   if (overlay is! RenderBox) return;
+  final local = overlay.globalToLocal(position);
   final value = await showMenu<String>(
     context: context,
     position: RelativeRect.fromRect(
-      Rect.fromPoints(position, position),
+      Rect.fromPoints(local, local),
       Offset.zero & overlay.size,
     ),
     items: const [

@@ -430,6 +430,76 @@ class _SettingsPageState extends State<SettingsPage>
                 label: '${(scale * 100).round()}%',
                 onChanged: (value) => unawaited(state.setFontScale(value)),
               ),
+              if (!android)
+                ValueListenableBuilder<double>(
+                  valueListenable: state.uiScaleNotifier,
+                  builder: (context, uiScale, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _Row(
+                        icon: Icons.zoom_in_rounded,
+                        title: '界面缩放',
+                        help: '调整桌面端整体界面与弹窗缩放比例，支持 Ctrl + / - / 0 快捷缩放',
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if ((uiScale - AppState.defaultUiScale).abs() >
+                                0.001)
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact),
+                                onPressed: () => unawaited(
+                                    state.setUiScale(AppState.defaultUiScale)),
+                                child: const Text('恢复默认',
+                                    style: TextStyle(fontSize: 12)),
+                              ),
+                            IconButton(
+                              icon: const Icon(Icons.remove_rounded, size: 18),
+                              visualDensity: VisualDensity.compact,
+                              tooltip: '缩小 (Ctrl + -)',
+                              onPressed: uiScale <= 0.851
+                                  ? null
+                                  : () => unawaited(state.stepUiScale(-0.05)),
+                            ),
+                            Text('${(uiScale * 100).round()}%',
+                                style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: context.subtle)),
+                            IconButton(
+                              icon: const Icon(Icons.add_rounded, size: 18),
+                              visualDensity: VisualDensity.compact,
+                              tooltip: '放大 (Ctrl + +)',
+                              onPressed: uiScale >= 1.499
+                                  ? null
+                                  : () => unawaited(state.stepUiScale(0.05)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Slider(
+                        value: uiScale,
+                        min: 0.85,
+                        max: 1.5,
+                        divisions: 13,
+                        label: '${(uiScale * 100).round()}%',
+                        onChanged: (value) => unawaited(state.setUiScale(value)),
+                      ),
+                    ],
+                  ),
+                ),
+              if (!android)
+                ValueListenableBuilder<bool>(
+                  valueListenable: state.autoZoomOnMaximizeNotifier,
+                  builder: (context, autoZoom, _) => _SwitchRow(
+                    icon: Icons.open_in_full_rounded,
+                    title: '最大化时自动放大',
+                    help: '窗口最大化时自动适度放大界面与弹窗，避免大屏下内容偏小',
+                    value: autoZoom,
+                    onChanged: (value) =>
+                        unawaited(state.setAutoZoomOnMaximize(value)),
+                  ),
+                ),
               ValueListenableBuilder<String?>(
                 valueListenable: state.fontFamilyNotifier,
                 builder: (context, family, _) => _Row(

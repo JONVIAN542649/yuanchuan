@@ -33,6 +33,29 @@ import 'window_presenter.dart';
 /// 应用根导航；接收确认弹窗从任意形态（完整窗/小窗）弹出时使用。
 enum DisplayMode { full, panel }
 
+/// 计算桌面端实际界面缩放倍率：基础倍率 × 最大化自适应增益。
+double effectiveDesktopUiScale({
+  required double baseScale,
+  required bool autoZoomOnMaximize,
+  required bool maximized,
+  required DisplayMode mode,
+  required Size windowSize,
+}) {
+  final base = baseScale.clamp(0.85, 1.5).toDouble();
+  if (!autoZoomOnMaximize || !maximized || mode != DisplayMode.full) {
+    return base;
+  }
+  final double boost;
+  if (windowSize.width >= 1700) {
+    boost = 0.20;
+  } else if (windowSize.width >= 1350) {
+    boost = 0.15;
+  } else {
+    boost = 0.08;
+  }
+  return (base * (1.0 + boost)).clamp(0.85, 1.65).toDouble();
+}
+
 /// 应用根导航；接收确认弹窗从任意形态（完整窗/小窗/悬浮条）弹出时使用。
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -113,6 +136,8 @@ class AppState extends ChangeNotifier {
       : _startSilent = startSilent;
 
   static const _fontScaleKey = 'local_file_drop.display.font_scale';
+  static const _uiScaleKey = 'local_file_drop.display.ui_scale';
+  static const _autoZoomOnMaximizeKey = 'local_file_drop.display.auto_zoom_maximize';
   static const _askReceiveKey = 'local_file_drop.receive.ask';
   static const _recentAlwaysAllowKey = 'local_file_drop.recent.always_allow';
 
@@ -141,6 +166,12 @@ class AppState extends ChangeNotifier {
   static String? get defaultFontFamily => Platform.isAndroid ? 'serif' : null;
   final ValueNotifier<double> fontScaleNotifier = ValueNotifier(defaultFontScale);
   double get fontScale => fontScaleNotifier.value;
+
+  static const double defaultUiScale = 1.0;
+  final ValueNotifier<double> uiScaleNotifier = ValueNotifier(defaultUiScale);
+  double get uiScale => uiScaleNotifier.value;
+  final ValueNotifier<bool> autoZoomOnMaximizeNotifier = ValueNotifier(true);
+  bool get autoZoomOnMaximize => autoZoomOnMaximizeNotifier.value;
 
   /// 接收前询问（Quick Share 精华）：开启后每个新会话弹窗确认，默认关闭。
   bool _askBeforeReceive = false;
@@ -864,6 +895,10 @@ class AppState extends ChangeNotifier {
     SecureChannel.localAvatar = selfAvatar;
     final saved = preferences.getDouble(_fontScaleKey) ?? defaultFontScale;
     fontScaleNotifier.value = saved.clamp(0.85, 1.4).toDouble();
+    final savedUiScale = preferences.getDouble(_uiScaleKey) ?? defaultUiScale;
+    uiScaleNotifier.value = savedUiScale.clamp(0.85, 1.5).toDouble();
+    autoZoomOnMaximizeNotifier.value =
+        preferences.getBool(_autoZoomOnMaximizeKey) ?? true;
     _askBeforeReceive = preferences.getBool(_askReceiveKey) ?? false;
     _recentAlwaysAllow.clear();
     final rawRecent = preferences.getString(_recentAlwaysAllowKey);
@@ -1035,6 +1070,23 @@ class AppState extends ChangeNotifier {
     fontScaleNotifier.value = clamped;
     final preferences = await SharedPreferences.getInstance();
     await preferences.setDouble(_fontScaleKey, clamped);
+  }
+
+  /// 调整桌面端整体界面与弹窗缩放比例，立即生效并记住。
+  Future<void> setUiScale(double value) async {
+    final clamped = value.clamp(0.85, 1.5).toDouble();
+    final snapped = (clamped * 20).round() / 20.0;
+    uiScaleNotifier.value = snapped;
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setDouble(_uiScaleKey, snapped);
+  }
+
+  Future<void> stepUiScale(double delta) => setUiScale(uiScale + delta);
+
+  Future<void> setAutoZoomOnMaximize(bool value) async {
+    autoZoomOnMaximizeNotifier.value = value;
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool(_autoZoomOnMaximizeKey, value);
   }
 
   Future<void> _autoCheckUpdate() async {
@@ -1714,6 +1766,8 @@ class AppState extends ChangeNotifier {
     unawaited(_transferManager?.close());
     themeModeNotifier.dispose();
     fontScaleNotifier.dispose();
+    uiScaleNotifier.dispose();
+    autoZoomOnMaximizeNotifier.dispose();
     fontFamilyNotifier.dispose();
     super.dispose();
   }

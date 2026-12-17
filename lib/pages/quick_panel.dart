@@ -50,7 +50,8 @@ class _QuickPanelState extends State<QuickPanel> {
     final box = anchor.findRenderObject();
     final overlay = Overlay.of(context).context.findRenderObject();
     if (box is! RenderBox || overlay is! RenderBox) return;
-    final position = box.localToGlobal(Offset(0, box.size.height + 4));
+    final position =
+        box.localToGlobal(Offset(0, box.size.height + 4), ancestor: overlay);
     final id = await showMenu<String>(
       context: context,
       position: RelativeRect.fromRect(

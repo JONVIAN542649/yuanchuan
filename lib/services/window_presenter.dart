@@ -84,9 +84,7 @@ class WindowPresenter with WindowListener {
     if (!supported || _instance != null) return;
     await windowManager.ensureInitialized();
     final preferences = await SharedPreferences.getInstance();
-    // 置顶按钮已经去掉：旧版本存下来的“置顶”一律清掉。
-    _pinned = false;
-    await preferences.remove(_pinnedKey);
+    _pinned = preferences.getBool(_pinnedKey) ?? false;
     _instance = WindowPresenter._();
     windowManager.addListener(_instance!);
     maximizedNotifier.value = await windowManager.isMaximized();
@@ -337,8 +335,8 @@ class WindowPresenter with WindowListener {
           // 隐藏系统标题栏，由界面自己画（和侧栏融为一体，不像网页窗口）。
           await windowManager.setTitleBarStyle(TitleBarStyle.hidden,
               windowButtonVisibility: false);
-          // 主窗口不置顶；只有小窗置顶。
-          await windowManager.setAlwaysOnTop(false);
+          // 主窗口按用户置顶开关；小窗始终置顶。
+          await windowManager.setAlwaysOnTop(_pinned);
           await windowManager.setSkipTaskbar(false);
           await windowManager.setResizable(true);
           await windowManager.setMinimumSize(_fullMinSize);
@@ -451,7 +449,7 @@ class WindowPresenter with WindowListener {
     final foreground = win32.GetForegroundWindow();
     _overlayWasForeground = foreground == hwnd;
     _overlayPrevForeground = foreground == hwnd ? 0 : foreground;
-    _overlayTopmost = _currentMode != DisplayMode.full;
+    _overlayTopmost = _currentMode != DisplayMode.full || _pinned;
     final placement = _placement ??= calloc<win32.WINDOWPLACEMENT>();
     placement.ref.length = ffi.sizeOf<win32.WINDOWPLACEMENT>();
     win32.GetWindowPlacement(hwnd, placement);

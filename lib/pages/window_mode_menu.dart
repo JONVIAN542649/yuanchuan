@@ -80,10 +80,11 @@ Future<void> showWindowMenuAt(
 ) async {
   final overlay = Overlay.of(context).context.findRenderObject();
   if (overlay is! RenderBox) return;
+  final local = overlay.globalToLocal(globalPosition);
   final action = await showMenu<WindowMenuAction>(
     context: context,
     position: RelativeRect.fromRect(
-      Rect.fromPoints(globalPosition, globalPosition),
+      Rect.fromPoints(local, local),
       Offset.zero & overlay.size,
     ),
     items: windowModeMenuItems(appState.displayMode),
