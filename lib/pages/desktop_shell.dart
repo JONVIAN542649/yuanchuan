@@ -18,8 +18,6 @@ import '../services/speed_monitor.dart';
 import '../services/update_service.dart';
 import '../services/tray_service.dart';
 import '../services/window_presenter.dart';
-// ignore: deprecated_member_use
-import 'package:window_manager/legacy.dart';
 import '../theme/app_theme.dart';
 import 'devices_page.dart' show showPairingDialog, firewallBanner;
 import 'image_viewer.dart';
@@ -180,10 +178,13 @@ class _DesktopShellState extends State<DesktopShell> {
         (online.isNotEmpty ? online.first : devices.first).device.id;
   }
 
-  void _open(String id) => setState(() {
-        _selectedId = id;
-        _pane = _Pane.chats;
-      });
+  void _open(String id) {
+    widget.appState.probeDevice(id);
+    setState(() {
+      _selectedId = id;
+      _pane = _Pane.chats;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -427,32 +428,26 @@ class _CaptionBar extends StatefulWidget {
   State<_CaptionBar> createState() => _CaptionBarState();
 }
 
-class _CaptionBarState extends State<_CaptionBar> with WindowListener {
-  bool _maximized = false;
-
+class _CaptionBarState extends State<_CaptionBar> {
   @override
   void initState() {
     super.initState();
-    windowManager.addListener(this);
-    unawaited(windowManager.isMaximized().then((value) {
-      if (mounted) setState(() => _maximized = value);
-    }));
+    WindowPresenter.maximizedNotifier.addListener(_onMaxChanged);
   }
 
   @override
   void dispose() {
-    windowManager.removeListener(this);
+    WindowPresenter.maximizedNotifier.removeListener(_onMaxChanged);
     super.dispose();
   }
 
-  @override
-  void onWindowMaximize() => setState(() => _maximized = true);
+  void _onMaxChanged() {
+    if (mounted) setState(() {});
+  }
 
-  @override
-  void onWindowUnmaximize() => setState(() => _maximized = false);
+  bool get _maximized => WindowPresenter.maximizedNotifier.value;
 
-  Future<void> _toggleMax() async =>
-      _maximized ? windowManager.unmaximize() : windowManager.maximize();
+  Future<void> _toggleMax() => WindowPresenter.toggleMaximize();
 
   @override
   Widget build(BuildContext context) {
@@ -501,7 +496,7 @@ class _CaptionBarState extends State<_CaptionBar> with WindowListener {
           _CaptionButton(
             icon: Icons.remove_rounded,
             tooltip: '最小化',
-            onTap: () => unawaited(windowManager.minimize()),
+            onTap: () => unawaited(WindowPresenter.minimize()),
           ),
           _CaptionButton(
             icon: _maximized
@@ -515,7 +510,7 @@ class _CaptionBarState extends State<_CaptionBar> with WindowListener {
             icon: Icons.close_rounded,
             tooltip: '关闭（收进托盘）',
             danger: true,
-            onTap: () => unawaited(windowManager.close()),
+            onTap: () => unawaited(WindowPresenter.closeWindow()),
           ),
         ],
       ),

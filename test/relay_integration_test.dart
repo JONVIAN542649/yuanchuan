@@ -42,8 +42,8 @@ void main() {
   test('key 规则：数据房间按设备 id、配对房间按令牌', () {
     expect(RelayService.dataKey('device-1'), 'D:device-1');
     expect(RelayService.pairingKey('123456'), 'P:123456');
-    expect(RelayService.defaultRelayAddress,
-        '${RelayService.defaultRelayHost}:${RelayService.defaultRelayPort}');
+    expect(RelayService.defaultRelayHost, isEmpty);
+    expect(RelayService.defaultRelayAddress, isEmpty);
   });
 
   test('ROOM 直桥：双方字节互通', () async {

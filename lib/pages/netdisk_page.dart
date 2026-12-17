@@ -625,10 +625,21 @@ class _NetdiskPageState extends State<NetdiskPage> {
         await NetdiskWebLogin.openForVerify(NetdiskPlatform.baidu, shareId: task.session.shareId);
       }
       if (!mounted || task.state != NdTaskState.failed) return;
-      final files = await _dl.provider(NetdiskPlatform.baidu).listTemp('/$netdiskTempDir');
-      final matches = files.where((item) => BaiduProvider.matchesSavedFile(task.file, item));
+      final provider = _dl.provider(NetdiskPlatform.baidu);
+      List<NetdiskFile> matches = const [];
+      for (final dir in ['/$netdiskTempDir', '/']) {
+        try {
+          final files = await provider.listTemp(dir);
+          matches = files
+              .where((item) => BaiduProvider.matchesSavedFile(task.file, item))
+              .toList();
+          if (matches.isNotEmpty) break;
+        } on NetdiskException {
+          if (dir == '/') rethrow;
+        }
+      }
       if (matches.length != 1) {
-        throw NetdiskException('未找到同名且大小一致的文件。请检查转存位置，或点击重试。');
+        throw NetdiskException('未找到同名且大小一致的文件。请检查转存位置（临时目录或网盘根目录），或点击重试。');
       }
       if (!mounted) return;
       final saved = matches.single;

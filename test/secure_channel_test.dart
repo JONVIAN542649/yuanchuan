@@ -3,8 +3,11 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:local_file_drop/services/crypto_pool.dart';
 import 'package:local_file_drop/services/identity_service.dart';
+import 'package:local_file_drop/services/native_aes_gcm.dart';
 import 'package:local_file_drop/services/secure_channel.dart';
 
 void main() {
@@ -74,5 +77,55 @@ void main() {
       throwsA(isA<SocketException>()),
     );
     await server.close();
+  });
+
+  test('Windows CNG AES-GCM 与纯 Dart 字节互通且校验篡改', () async {
+    final cng = WindowsCngAesGcm.tryCreate();
+    if (cng == null) return;
+    addTearDown(cng.close);
+
+    final aes = AesGcm.with256bits();
+    final keyBytes = Uint8List.fromList(List<int>.generate(32, (i) => i + 1));
+    final secretKey = SecretKey(keyBytes);
+
+    for (final len in [0, 17, 1024 * 1024]) {
+      final plain = Uint8List.fromList(
+          List<int>.generate(len, (i) => (i * 31) & 0xff));
+      final nonce = Uint8List.fromList(List<int>.generate(12, (i) => i + 10));
+
+      final cngFrame = cng.encrypt(plain, keyBytes, nonce);
+      final dartPlain = await aes.decrypt(
+        SecretBox(
+          cngFrame.sublist(12, cngFrame.length - 16),
+          nonce: cngFrame.sublist(0, 12),
+          mac: Mac(cngFrame.sublist(cngFrame.length - 16)),
+        ),
+        secretKey: secretKey,
+      );
+      expect(dartPlain, plain);
+
+      final dartBox = await aes.encrypt(plain, secretKey: secretKey, nonce: nonce);
+      final dartFrame = Uint8List.fromList([
+        ...nonce,
+        ...dartBox.cipherText,
+        ...dartBox.mac.bytes,
+      ]);
+      expect(cng.decrypt(dartFrame, keyBytes), plain);
+
+      final tampered = Uint8List.fromList(cngFrame)..[cngFrame.length - 1] ^= 1;
+      expect(() => cng.decrypt(tampered, keyBytes), throwsStateError);
+    }
+  });
+
+  test('CryptoPool.dispose 正常释放且拒绝后续请求', () async {
+    final pool = CryptoPool(workers: 2);
+    final key = Uint8List(32);
+    final frame = await pool.encryptFrame(Uint8List.fromList([1, 2, 3]), key);
+    expect(await pool.decryptFrame(frame, key), [1, 2, 3]);
+    await pool.dispose();
+    await expectLater(
+      pool.encryptFrame(Uint8List.fromList([4]), key),
+      throwsStateError,
+    );
   });
 }

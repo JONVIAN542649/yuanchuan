@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:win32/win32.dart' as win;
 
+import 'update_service.dart';
+
 class RemoteDesktopService extends ChangeNotifier {
   RemoteDesktopService._();
   static final instance = RemoteDesktopService._();
@@ -73,19 +75,34 @@ class RemoteDesktopService extends ChangeNotifier {
       final config = p.join(dir, 'config');
       await Directory(config).create(recursive: true);
       // Keep credentials and pairing state out of the installation directory.
-      await for (final entry
-          in source.list(recursive: true, followLinks: false)) {
-        if (entry is! File) continue;
-        final path = p.relative(entry.path, from: source.path);
-        if (!['sunshine.exe', 'zlib1.dll'].contains(path) &&
-            p.split(path).first != 'assets') {
-          continue;
-        }
-        final target = File(p.join(dir, path));
-        await target.parent.create(recursive: true);
-        await entry.copy(target.path);
-      }
+      final exeSource = File(p.join(source.path, 'sunshine.exe'));
+      final dllSource = File(p.join(source.path, 'zlib1.dll'));
+      final exeStat = await exeSource.stat();
+      final dllStat = await dllSource.stat();
+      final stamp =
+          '$appVersion:${exeStat.size}:${exeStat.modified.millisecondsSinceEpoch}:${dllStat.size}';
+      final stampFile = File(p.join(dir, '.runtime_stamp'));
       final exe = p.join(dir, 'sunshine.exe');
+      final upToDate = await stampFile.exists() &&
+          await stampFile.readAsString() == stamp &&
+          await File(exe).exists() &&
+          await File(p.join(dir, 'zlib1.dll')).exists() &&
+          await File(p.join(dir, 'assets', 'desktop.png')).exists();
+      if (!upToDate) {
+        await for (final entry
+            in source.list(recursive: true, followLinks: false)) {
+          if (entry is! File) continue;
+          final path = p.relative(entry.path, from: source.path);
+          if (!['sunshine.exe', 'zlib1.dll'].contains(path) &&
+              p.split(path).first != 'assets') {
+            continue;
+          }
+          final target = File(p.join(dir, path));
+          await target.parent.create(recursive: true);
+          await entry.copy(target.path);
+        }
+        await stampFile.writeAsString(stamp);
+      }
       final state = File(p.join(config, 'yuan_state.json'));
       if (await state.exists()) await state.delete();
       await File(p.join(config, 'sunshine.conf')).writeAsString([
@@ -93,8 +110,9 @@ class RemoteDesktopService extends ChangeNotifier {
         'address_family = ipv4',
         'upnp = disabled',
         // Apollo selects the hardware encoder compatible with the display adapter.
-        'qsv_preset = faster',
+        'qsv_preset = veryfast',
         'nvenc_preset = 1',
+        'min_threads = 2',
         'lan_encryption_mode = 1',
         'file_state = yuan_state.json',
         'sunshine_name = ${_safeName()}',

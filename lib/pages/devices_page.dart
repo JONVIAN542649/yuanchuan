@@ -20,6 +20,7 @@ Future<void> showPairingDialog(BuildContext context, AppState appState) =>
 
 /// 手机新主页复用：打开和某台设备的聊天。
 void openChat(BuildContext context, AppState appState, String deviceId) {
+  appState.probeDevice(deviceId);
   Navigator.of(context).push(MaterialPageRoute<void>(
     builder: (_) => _ChatScreen(appState: appState, deviceId: deviceId),
   ));
@@ -84,13 +85,6 @@ class DevicesPage extends StatelessWidget {
                           : '手机端“设备 → 扫码配对”，扫码即连。\n二维码和设备码 5 分钟内有效，配对只需一次。',
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                  if (offer.relay != null) ...[
-                    const SizedBox(height: 8),
-                    const Text('优先通过局域网连接。跨网配对需要中继服务可用。',
-                        textAlign: TextAlign.center,
-                        style:
-                            TextStyle(fontSize: 12, color: Color(0xFF536471))),
-                  ],
                   if (!appState.gateway.isAndroid) ...[
                     _ReverseCodeEntry(appState: appState),
                   ],

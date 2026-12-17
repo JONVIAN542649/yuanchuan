@@ -73,6 +73,12 @@ class MainActivity : FlutterActivity() {
     private val pickImagesRequest = 9205
     private var pendingResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val cryptoExecutor = java.util.concurrent.Executors.newFixedThreadPool(4)
+
+    override fun onDestroy() {
+        cryptoExecutor.shutdownNow()
+        super.onDestroy()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -104,6 +110,54 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }.start()
+                }
+                "aesGcmEncrypt" -> {
+                    val plain = call.argument<ByteArray>("plain")
+                    val key = call.argument<ByteArray>("key")
+                    val nonce = call.argument<ByteArray>("nonce")
+                    if (plain == null || key == null || nonce == null || nonce.size != 12) {
+                        result.error("BAD_ARGS", "加密参数无效", null)
+                    } else {
+                        cryptoExecutor.execute {
+                            try {
+                                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                                cipher.init(
+                                    javax.crypto.Cipher.ENCRYPT_MODE,
+                                    javax.crypto.spec.SecretKeySpec(key, "AES"),
+                                    javax.crypto.spec.GCMParameterSpec(128, nonce),
+                                )
+                                val encrypted = cipher.doFinal(plain)
+                                val out = ByteArray(12 + encrypted.size)
+                                System.arraycopy(nonce, 0, out, 0, 12)
+                                System.arraycopy(encrypted, 0, out, 12, encrypted.size)
+                                respond { result.success(out) }
+                            } catch (e: Throwable) {
+                                respond { result.error("AES_ENCRYPT", e.message, null) }
+                            }
+                        }
+                    }
+                }
+                "aesGcmDecrypt" -> {
+                    val frame = call.argument<ByteArray>("frame")
+                    val key = call.argument<ByteArray>("key")
+                    if (frame == null || key == null || frame.size < 28) {
+                        result.error("BAD_ARGS", "解密参数无效", null)
+                    } else {
+                        cryptoExecutor.execute {
+                            try {
+                                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                                cipher.init(
+                                    javax.crypto.Cipher.DECRYPT_MODE,
+                                    javax.crypto.spec.SecretKeySpec(key, "AES"),
+                                    javax.crypto.spec.GCMParameterSpec(128, frame, 0, 12),
+                                )
+                                val plain = cipher.doFinal(frame, 12, frame.size - 12)
+                                respond { result.success(plain) }
+                            } catch (e: Throwable) {
+                                respond { result.error("AES_DECRYPT", e.message, null) }
+                            }
+                        }
+                    }
                 }
                 "recentDownloads" -> thread {
                     try {
@@ -235,10 +289,16 @@ class MainActivity : FlutterActivity() {
         val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val files = linkedMapOf<String, Map<String, Any>>()
         fun add(file: java.io.File, time: Long) {
-            if (time !in since..now || !file.isFile || !file.canRead() || file.isHidden) return
-            val path = file.absolutePath
-            if (path in files || file.extension.lowercase() in setOf("part", "crdownload", "download", "tmp")) return
-            files[path] = mapOf("path" to path, "size" to file.length(), "time" to time)
+            if (time !in since..now) return
+            val canonical = try {
+                file.canonicalFile
+            } catch (_: java.io.IOException) {
+                return
+            }
+            if (!canonical.isFile || !canonical.canRead() || canonical.isHidden) return
+            val path = canonical.path
+            if (path in files || canonical.extension.lowercase() in setOf("part", "crdownload", "download", "tmp")) return
+            files[path] = mapOf("path" to path, "size" to canonical.length(), "time" to time)
         }
         try {
             val table = android.provider.MediaStore.Files.getContentUri("external")

@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../services/app_state.dart';
-import '../services/relay_service.dart';
 
 class ScannerPage extends StatefulWidget {
   const ScannerPage({required this.appState, super.key});
@@ -120,8 +119,6 @@ class _ManualPairPageState extends State<ManualPairPage> {
   final hostController = TextEditingController();
   final portController = TextEditingController(text: '47654');
   final codeController = TextEditingController();
-  final relayController =
-      TextEditingController(text: RelayService.defaultRelayAddress);
   bool pairing = false;
   String? error;
 
@@ -130,7 +127,6 @@ class _ManualPairPageState extends State<ManualPairPage> {
     hostController.dispose();
     portController.dispose();
     codeController.dispose();
-    relayController.dispose();
     super.dispose();
   }
 
@@ -145,7 +141,6 @@ class _ManualPairPageState extends State<ManualPairPage> {
         hostController.text,
         port ?? 0,
         codeController.text,
-        relay: relayController.text,
       );
       if (!mounted) return;
       Navigator.pop(context);
@@ -174,7 +169,7 @@ class _ManualPairPageState extends State<ManualPairPage> {
               children: [
                 const Text(
                   '电脑“设备 → 显示配对码”弹窗里有 6 位设备码和电脑地址。'
-                  '同一 Wi-Fi/热点下直连；不在同一网络时保留下方中继地址即可走流量配对。',
+                  '仅支持同一 Wi-Fi / 热点下局域网直连配对，不经过任何中继服务器。',
                   style: TextStyle(color: Colors.grey),
                 ),
                 const SizedBox(height: 20),
@@ -201,15 +196,6 @@ class _ManualPairPageState extends State<ManualPairPage> {
                   ),
                   keyboardType: TextInputType.number,
                   maxLength: 6,
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: relayController,
-                  decoration: const InputDecoration(
-                    labelText: '中继（跨网时使用）',
-                    helperText: '同一网络下可清空；跨网保持默认即可',
-                  ),
-                  keyboardType: TextInputType.url,
                 ),
                 if (error != null) ...[
                   const SizedBox(height: 12),

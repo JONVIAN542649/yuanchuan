@@ -82,6 +82,7 @@ class WindowPresenter with WindowListener {
   static Timer? _resizeSaveTimer;
   static int _cachedHwnd = 0;
   static VoidCallback? onCloseRequested;
+  static final ValueNotifier<bool> maximizedNotifier = ValueNotifier<bool>(false);
 
   static bool get pinned => _pinned;
 
@@ -97,7 +98,20 @@ class WindowPresenter with WindowListener {
     await preferences.remove(_pinnedKey);
     _instance = WindowPresenter._();
     windowManager.addListener(_instance!);
+    maximizedNotifier.value = await windowManager.isMaximized();
   }
+
+  static Future<void> minimize() => windowManager.minimize();
+
+  static Future<void> toggleMaximize() async {
+    if (await windowManager.isMaximized()) {
+      await windowManager.unmaximize();
+    } else {
+      await windowManager.maximize();
+    }
+  }
+
+  static Future<void> closeWindow() => windowManager.close();
 
   /// 切换主窗置顶；悬浮条和小窗本身就始终置顶，不受此开关影响。
   static Future<void> setPinned(bool value) async {
@@ -651,6 +665,16 @@ class WindowPresenter with WindowListener {
       win32.SC_MOVE | win32.HTCAPTION,
       0,
     );
+  }
+
+  @override
+  void onWindowMaximize() {
+    maximizedNotifier.value = true;
+  }
+
+  @override
+  void onWindowUnmaximize() {
+    maximizedNotifier.value = false;
   }
 
   @override

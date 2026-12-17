@@ -28,9 +28,11 @@ Future<List<RecentFile>> loadRecentFiles(
     if (path != null &&
         record.direction == TransferDirection.receiving &&
         record.status == TransferStatus.completed &&
-        now.difference(record.updatedAt) < const Duration(hours: 1) &&
-        await File(path).exists()) {
-      all.add((path: path, size: record.size, time: record.updatedAt));
+        now.difference(record.updatedAt) < const Duration(hours: 1)) {
+      try {
+        final canonical = await File(path).resolveSymbolicLinks();
+        all.add((path: canonical, size: record.size, time: record.updatedAt));
+      } catch (_) {}
     }
   }
   for (final entry in await gateway.recentDownloads()) {
@@ -51,9 +53,23 @@ class RecentSelection {
   RecentSelection(Iterable<RecentFile> files)
       : _files = {
           for (final file in recentFiles(files, DateTime.now()))
-            randomId(): file,
+            if (!FileSystemEntity.isLinkSync(file.path))
+              randomId(): (
+                path: _canonicalPath(file.path),
+                size: file.size,
+                time: file.time,
+              ),
         };
   final Map<String, RecentFile> _files;
+
+  static String _canonicalPath(String path) {
+    try {
+      final dir = Directory(p.dirname(path)).resolveSymbolicLinksSync();
+      return p.join(dir, p.basename(path));
+    } catch (_) {
+      return p.normalize(path);
+    }
+  }
 
   List<Map<String, Object>> get entries => [
         for (final e in _files.entries)

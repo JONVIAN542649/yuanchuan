@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import 'common.dart';
 
@@ -33,6 +36,47 @@ class XunleiProvider implements NetdiskProvider {
   final Map<String, (String, DateTime)> _captchas = {};
   final Map<String, String> _passCodes = {};
   String? _guestDevice;
+  String _activeVersion = _webVersion;
+  List<String> _activeSalts = _salts;
+  bool _signLoaded = false;
+
+  @visibleForTesting
+  static ({String version, List<String> salts})? parseSignConfig(String raw) {
+    try {
+      final json = jsonDecode(raw);
+      if (json is! Map) return null;
+      final version = json['version'];
+      final salts = json['salts'];
+      if (version is! String || version.trim().isEmpty || salts is! List) {
+        return null;
+      }
+      final list = <String>[
+        for (final item in salts)
+          if (item is String && item.isNotEmpty) item,
+      ];
+      if (list.isEmpty || list.length != salts.length) return null;
+      return (version: version.trim(), salts: list);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _ensureSignConfig() {
+    if (_signLoaded) return;
+    _signLoaded = true;
+    if (!Platform.isWindows) return;
+    final appData = Platform.environment['LOCALAPPDATA'];
+    if (appData == null || appData.isEmpty) return;
+    try {
+      final file = File(p.join(appData, 'YuanChuan', 'xunlei_sign.json'));
+      if (!file.existsSync()) return;
+      final parsed = parseSignConfig(file.readAsStringSync());
+      if (parsed != null) {
+        _activeVersion = parsed.version;
+        _activeSalts = parsed.salts;
+      }
+    } catch (_) {}
+  }
 
   @override
   NetdiskPlatform get platform => NetdiskPlatform.xunlei;
@@ -177,8 +221,9 @@ class XunleiProvider implements NetdiskProvider {
   // ───────── 验证码 ─────────
 
   String _sign(String device, int ts) {
-    var h = '$clientId$_webVersion$_host$device$ts';
-    for (final salt in _salts) {
+    _ensureSignConfig();
+    var h = '$clientId$_activeVersion$_host$device$ts';
+    for (final salt in _activeSalts) {
       h = md5.convert(utf8.encode(h + salt)).toString();
     }
     return '1.$h';
@@ -210,7 +255,7 @@ class XunleiProvider implements NetdiskProvider {
             'phone_number': '',
             'email': '',
             'package_name': _host,
-            'client_version': _webVersion,
+            'client_version': _activeVersion,
             'captcha_sign': _sign(device, ts),
             'timestamp': '$ts',
             'user_id': cred['sub'] ?? '',

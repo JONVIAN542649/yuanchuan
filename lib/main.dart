@@ -1,8 +1,5 @@
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
-
-// Keep the Material API used by this Flutter stable project.
-// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 // 桌面端给无边框的悬浮条/小窗补上 8px 透明缩放手柄。
@@ -117,8 +114,10 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
         locale: const Locale('zh', 'CN'),
         supportedLocales: const [Locale('zh', 'CN')],
         localizationsDelegates: const [
+          // ignore: deprecated_member_use
           GlobalMaterialLocalizations.delegate,
           GlobalWidgetsLocalizations.delegate,
+          // ignore: deprecated_member_use
           GlobalCupertinoLocalizations.delegate,
         ],
         navigatorKey: navigatorKey,

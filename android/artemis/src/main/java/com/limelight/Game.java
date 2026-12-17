@@ -344,12 +344,19 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         // Read the stream preferences
         prefConfig = PreferenceConfiguration.readPreferences(this);
         // 原传只在现有桌面上串流，触控板按移动距离控制光标。
+        SharedPreferences streamPrefs = getSharedPreferences("yuan_stream_toolbar", MODE_PRIVATE);
+        int savedFps = streamPrefs.getInt("stream_fps", 0);
+        String savedCodec = streamPrefs.getString("stream_codec", "h264");
+        int targetFps = savedFps > 0 ? savedFps : detectMaxStreamFps();
         prefConfig.width = 1920;
         prefConfig.height = 1080;
-        prefConfig.fps = 90;
-        prefConfig.videoFormat = PreferenceConfiguration.FormatOption.FORCE_H264;
-        prefConfig.bitrate = prefConfig.meteredBitrate = 24000;
-        prefConfig.framePacing = PreferenceConfiguration.FRAME_PACING_BALANCED;
+        prefConfig.fps = targetFps;
+        prefConfig.videoFormat = "hevc".equals(savedCodec)
+                ? PreferenceConfiguration.FormatOption.FORCE_HEVC
+                : PreferenceConfiguration.FormatOption.FORCE_H264;
+        prefConfig.bitrate = prefConfig.meteredBitrate =
+                targetFps >= 115 ? 32000 : (targetFps >= 85 ? 24000 : 16000);
+        prefConfig.framePacing = PreferenceConfiguration.FRAME_PACING_MIN_LATENCY;
         prefConfig.enforceDisplayMode = true;
         prefConfig.reduceRefreshRate = false;
         prefConfig.enableMultiTouchScreen = prefConfig.absoluteMouseMode = false;
@@ -3976,10 +3983,67 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         updateZoomButtonAppearance();
     }
 
+    private int detectMaxStreamFps() {
+        float maxHz = 60f;
+        try {
+            Display display = getWindowManager().getDefaultDisplay();
+            if (display != null) {
+                maxHz = display.getRefreshRate();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    for (Display.Mode mode : display.getSupportedModes()) {
+                        if (mode.getRefreshRate() > maxHz) {
+                            maxHz = mode.getRefreshRate();
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (maxHz >= 115f) return 120;
+        if (maxHz >= 85f) return 90;
+        return 60;
+    }
+
+    void selectStreamQuality(Context dialogContext) {
+        final SharedPreferences prefs = getSharedPreferences("yuan_stream_toolbar", MODE_PRIVATE);
+        final int curFps = prefs.getInt("stream_fps", 0);
+        final String curCodec = prefs.getString("stream_codec", "h264");
+        final String[] labels = new String[] {
+                "自动帧率 · H.264 极速（推荐）",
+                "120 FPS · H.264 极速",
+                "90 FPS · H.264 极速",
+                "60 FPS · H.264 极速",
+                "120 FPS · HEVC 高画质",
+                "90 FPS · HEVC 高画质",
+                "60 FPS · HEVC 高画质"
+        };
+        final int[] fpsOptions = new int[] { 0, 120, 90, 60, 120, 90, 60 };
+        final String[] codecOptions = new String[] { "h264", "h264", "h264", "h264", "hevc", "hevc", "hevc" };
+        int checked = 0;
+        for (int i = 0; i < labels.length; i++) {
+            if (fpsOptions[i] == curFps && codecOptions[i].equals(curCodec)) {
+                checked = i;
+                break;
+            }
+        }
+        new android.app.AlertDialog.Builder(dialogContext)
+                .setTitle("画质与帧率")
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    prefs.edit()
+                            .putInt("stream_fps", fpsOptions[which])
+                            .putString("stream_codec", codecOptions[which])
+                            .apply();
+                    dialog.dismiss();
+                    Toast.makeText(this, "已保存画质设置，重新连接后生效", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
     String performanceHelp() {
         float hz = getWindowManager().getDefaultDisplay().getRefreshRate();
+        String codec = prefConfig.videoFormat == PreferenceConfiguration.FormatOption.FORCE_HEVC ? "HEVC" : "H.264";
         return "顶部显示渲染帧率和网络往返延迟。\n屏幕 " + Math.round(hz) +
-                " Hz · 串流目标 " + Math.round(prefConfig.fps) + " FPS" +
+                " Hz · 串流目标 " + Math.round(prefConfig.fps) + " FPS · " + codec + " 极速低延迟" +
                 (decoderRenderer == null ? "" : decoderRenderer.getStreamSummary());
     }
 

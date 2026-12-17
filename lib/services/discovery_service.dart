@@ -75,7 +75,7 @@ class DiscoveryService {
     };
     // Maintain unicast discovery when a hotspot drops broadcasts in one direction.
     final now = DateTime.now();
-    _peers.removeWhere((_, seen) => now.difference(seen).inSeconds > 30);
+    _peers.removeWhere((_, seen) => now.difference(seen).inSeconds > 180);
     for (final host in _peers.keys) {
       targets[host] = InternetAddress(host);
     }
@@ -154,6 +154,13 @@ class DiscoveryService {
       ));
     } catch (_) {
       // 忽略局域网内其他程序产生的无效广播。
+    }
+  }
+
+  void rememberPeer(String host) {
+    if (!_isPrivateIPv4(host)) return;
+    if (_peers.length < 32 || _peers.containsKey(host)) {
+      _peers[host] = DateTime.now();
     }
   }
 
@@ -241,7 +248,8 @@ int _interfaceScore(String name) {
   }
   if (lower.contains('ethernet') ||
       lower.contains('eth') ||
-      lower.contains('以太网')) {
+      lower.contains('以太网') ||
+      lower.contains('イーサネット')) {
     return 90;
   }
   return 10;

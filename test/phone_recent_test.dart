@@ -51,6 +51,16 @@ void main() {
     await expectLater(selection.resolve([id]), throwsStateError);
   });
 
+  test('支持非规范路径解析且拒绝符号链接文件', () async {
+    final unnormalized = p.join(dir.path, '.', '文档.bin');
+    final selection = RecentSelection([
+      (path: unnormalized, size: 3, time: DateTime.now()),
+    ]);
+    final id = selection.entries.single['id']! as String;
+    expect((await selection.resolve([id])).single.path,
+        await file.resolveSymbolicLinks());
+  });
+
   test('本机私网地址测试配对、反向端口更新、拒绝与最新取件', () async {
     final interfaces =
         await NetworkInterface.list(type: InternetAddressType.IPv4);

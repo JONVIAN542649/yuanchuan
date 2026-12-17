@@ -22,7 +22,6 @@ import 'hotkey.dart';
 import 'identity_service.dart';
 import 'netdisk/downloader.dart';
 import 'platform_gateway.dart';
-import 'relay_service.dart';
 import 'remote_desktop_service.dart';
 import 'screenshot_service.dart';
 import 'secure_channel.dart';
@@ -126,7 +125,6 @@ class AppState extends ChangeNotifier {
   ChatStore get chatStore => _chatStore!;
   AutoSyncService get autoSync => _autoSync!;
   bool _disposed = false;
-  RelayService? _relay;
   final bool _startInFloatingBar;
 
   /// 应用内字体缩放。独立于系统字体，避免系统超大字号把布局挤坏。
@@ -677,7 +675,6 @@ class AppState extends ChangeNotifier {
         onBackgroundMessage: (message) {
           unawaited(gateway.updateBackgroundService(message));
         },
-        relayDial: (peerId) => RelayService.dial(RelayService.dataKey(peerId)),
       );
       await transferManager.start();
       if (_disposed) {
@@ -703,13 +700,6 @@ class AppState extends ChangeNotifier {
       if (_disposed) return;
       autoSync.start();
       addListener(_onAutoSyncTick);
-      _relay = RelayService(
-        selfId: identity.id,
-        onIncomingConnection: (socket) =>
-            transferManager.handleIncomingSocket(socket),
-      );
-      await _relay!.start();
-      if (_disposed) return;
       _discovery = DiscoveryService(
         identity: identity,
         port: transferManager.serverPort!,
@@ -723,10 +713,10 @@ class AppState extends ChangeNotifier {
         return;
       }
       _onlineTimer = Timer.periodic(const Duration(seconds: 2), (timer) {
-        if (timer.tick % 4 == 0) {
+        if (timer.tick % 5 == 0) {
           for (final endpoint in _discovered.values.toList()) {
             if (!endpoint.online && endpoint.host.isNotEmpty &&
-                DateTime.now().difference(endpoint.lastSeen) < const Duration(minutes: 3) &&
+                DateTime.now().difference(endpoint.lastSeen) < const Duration(minutes: 10) &&
                 deviceStore.byId(endpoint.device.id) != null) {
               unawaited(transferManager.probeLan(endpoint));
             }
@@ -765,6 +755,16 @@ class AppState extends ChangeNotifier {
       }
       if (_disposed) return;
       _lifecycle = AppLifecycleListener(
+        onResume: () {
+          unawaited(_discovery?.announce());
+          for (final endpoint in _discovered.values.toList()) {
+            if (!endpoint.online &&
+                endpoint.host.isNotEmpty &&
+                deviceStore.byId(endpoint.device.id) != null) {
+              unawaited(transferManager.probeLan(endpoint));
+            }
+          }
+        },
         onInactive: isDesktop ? onAppBackground : null,
         onHide: () {
           if (isDesktop) onAppBackground();
@@ -1131,6 +1131,9 @@ class AppState extends ChangeNotifier {
       port: discovered.port,
       lastSeen: discovered.lastSeen,
     );
+    if (discovered.host.isNotEmpty) {
+      _discovery?.rememberPeer(discovered.host);
+    }
     if (trusted.name != mergedDevice.name ||
         trusted.platform != mergedDevice.platform) {
       unawaited(deviceStore.addOrUpdate(mergedDevice));
@@ -1254,46 +1257,8 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 电脑端经中继配对房间的握手服务端。
-  ///
-  /// 手机经中继拨入后，在此 socket 上跑与直连相同的 SecureChannel.accept：
-  /// 校验 hello 中的配对码、回 helloAck、登记对端。配对完成后关闭连接，
-  /// 后续文件传输由 RelayService 的常驻 `D:<id>` 监听处理。
-  Future<void> _servePairingHandshake(Socket socket) async {
-    SecureChannel? channel;
-    try {
-      channel = await SecureChannel.accept(
-        socket,
-        identity: identityService.identity,
-        authorize: _authorize,
-        // 玩家从看到配对码到输入需要时间；5 分钟内等到对端即可。
-        handshakeTimeout: const Duration(minutes: 5),
-      );
-      // 登记经中继配对的设备；host 留空，避免记录不可达的直连地址。
-      await deviceStore.addOrUpdate(TrustedDevice(
-        id: channel.peerId,
-        name: channel.peerName,
-        publicKey: base64Encode(channel.peerPublicKey),
-        platform: isDesktop ? 'mobile' : 'windows',
-      ));
-      notifyListeners();
-    } catch (_) {
-      // 对端超时未拨入、配对码失效或握手失败，属正常，静默释放房间。
-    } finally {
-      try {
-        await channel?.close();
-      } catch (_) {}
-      if (channel == null) {
-        try {
-          await socket.close();
-        } catch (_) {}
-      }
-    }
-  }
-
-  /// 生成一次配对会话：二维码载荷（含全部候选地址与中继）+ 6 位设备码。
+  /// 生成一次配对会话：二维码载荷（仅局域网候选地址）+ 6 位设备码。
   /// 两种方式在 5 分钟内都有效，任一成功即完成配对。
-  /// 二维码 v3：跨网时手机先试直连，失败自动经中继完成配对与传输。
   Future<PairingOffer> beginPairing() async {
     final identity = identityService.identity;
     _pairingTokens
@@ -1302,38 +1267,6 @@ class AppState extends ChangeNotifier {
       ..add(_generateDeviceCode());
     _pairingExpires = DateTime.now().add(const Duration(minutes: 5));
     final hosts = await localIPv4Addresses();
-    String? relayAddress;
-    if (_relay != null) {
-      _relay!.releaseHeldRooms();
-      final qrToken = _pairingTokens.first;
-      final deviceCode = _pairingTokens.last;
-      // 以前先花最多 5 秒测试中继通不通，配对窗口要等它测完才弹出来。
-      // 现在直接占房间（它本来就是后台进行、失败无害），二维码立刻显示。
-      const relayUp = true;
-      if (relayUp) {
-        try {
-          // 二维码令牌与设备码各占一个房间，两种配对方式都支持跨网。
-          // 关键：必须传 onPaired 在桥接 socket 上完成握手应答，
-          // 否则手机经中继拨入后发的 hello 无人回复，会永远卡在“正在配对”。
-          unawaited(
-            _relay!.holdPairingRoom(
-              RelayService.pairingKey(qrToken),
-              onPaired: _servePairingHandshake,
-            ),
-          );
-          unawaited(
-            _relay!.holdPairingRoom(
-              RelayService.pairingKey(deviceCode),
-              onPaired: _servePairingHandshake,
-            ),
-          );
-          relayAddress =
-              '${RelayService.defaultRelayHost}:${RelayService.defaultRelayPort}';
-        } catch (_) {
-          relayAddress = null;
-        }
-      }
-    }
     final payload = jsonEncode({
       'app': 'LocalFileDrop',
       'version': 3,
@@ -1345,7 +1278,6 @@ class AppState extends ChangeNotifier {
       // 旧版本客户端只读 host 字段，保留兼容。
       'host': hosts.first,
       'port': transferManager.serverPort,
-      if (relayAddress != null) 'relay': relayAddress,
       'token': _pairingTokens.first,
       'expires': _pairingExpires!.toIso8601String(),
     });
@@ -1354,7 +1286,7 @@ class AppState extends ChangeNotifier {
       deviceCode: _pairingTokens.last,
       hosts: hosts,
       port: transferManager.serverPort ?? 0,
-      relay: relayAddress,
+      relay: null,
     );
   }
 
@@ -1364,10 +1296,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> pairFromQr(String raw) => _pairFromPayload(raw);
 
-  /// 反向配对（PairDrop 精华）：对端（手机）显示 6 位设备码，本机凭码配对。
-  ///
-  /// 局域网：优先直连广播里见过的未配对设备地址；跨网：经中继
-  /// `P:<码>` 配对房间拨入（对端已用同一码 hold 房间）。任一成功即配对。
+  /// 反向配对（PairDrop 精华）：对端（手机）显示 6 位设备码，本机凭码在局域网内配对。
   Future<void> pairByCodeOnly(String code) async {
     final trimmed = code.trim();
     if (trimmed.length != 6 || int.tryParse(trimmed) == null) {
@@ -1376,34 +1305,36 @@ class AppState extends ChangeNotifier {
     final now = DateTime.now();
     _unpairedSeen.removeWhere(
         (_, device) => now.difference(device.lastSeen).inMinutes > 10);
-    final hosts = [
+    final hosts = <String>[
       for (final device in _unpairedSeen.values)
         if (device.port > 0 && device.host.isNotEmpty) device.host,
     ];
+    final port = hosts.isEmpty ? transferPort : _unpairedSeen.values.first.port;
+    if (hosts.isEmpty) {
+      hosts.addAll(await _scanSubnetFor(port));
+    }
+    if (hosts.isEmpty) {
+      throw const FormatException('当前局域网/热点未找到设备，请确认两台设备在同一网络');
+    }
     await _establishPairing(
-      hosts: hosts,
-      port: hosts.isEmpty ? 0 : _unpairedSeen.values.first.port,
+      hosts: hosts.toSet().toList(),
+      port: port,
       token: trimmed,
       expectedDeviceId: null,
       expectedPublicKey: null,
-      relay: RelayService.defaultRelayAddress,
     );
   }
 
   Future<void> pairWithCode(
     String host,
     int port,
-    String code, {
-    String? relay,
-  }) async {
+    String code,
+  ) async {
     final trimmedHost = host.trim();
-    final trimmedRelay = (relay ?? '').trim();
     final trimmedCode = code.trim();
     if (port <= 0 || port > 65535) {
       throw const FormatException('端口无效（应为 1-65535）');
     }
-    // 跨网配对时没有可达的局域网 IP：只要保留中继地址即可，允许 IP 留空。
-    // 与界面提示“不在同一网络时保留下方中继地址即可走流量配对”保持一致。
     // IP 留空：自动找。先用广播里见过的设备，再把本机所在网段扫一遍端口。
     final autoHosts = <String>[];
     if (trimmedHost.isEmpty) {
@@ -1412,7 +1343,7 @@ class AppState extends ChangeNotifier {
       }
       autoHosts.addAll(await _scanSubnetFor(port));
     }
-    if (trimmedHost.isEmpty && autoHosts.isEmpty && trimmedRelay.isEmpty) {
+    if (trimmedHost.isEmpty && autoHosts.isEmpty) {
       throw const FormatException('当前网络里没找到电脑，请手动填写电脑 IP');
     }
     if (trimmedCode.length != 6 || int.tryParse(trimmedCode) == null) {
@@ -1424,7 +1355,6 @@ class AppState extends ChangeNotifier {
       token: trimmedCode,
       expectedDeviceId: null,
       expectedPublicKey: null,
-      relay: trimmedRelay.isEmpty ? null : trimmedRelay,
     );
   }
 
@@ -1501,21 +1431,19 @@ class AppState extends ChangeNotifier {
       token: payload['token'] as String,
       expectedDeviceId: device.id,
       expectedPublicKey: base64Decode(device.publicKey),
-      relay: payload['relay'] is String ? payload['relay'] as String : null,
     );
   }
 
-  /// 直连候选与中继并行竞速：谁先握手成功用谁，避免过期局域网地址卡住。
+  /// 局域网/热点直连配对：并发尝试所有候选 IP，谁先握手成功用谁。
   Future<void> _establishPairing({
     required List<String> hosts,
     required int port,
     required String token,
     required String? expectedDeviceId,
     required List<int>? expectedPublicKey,
-    String? relay,
   }) async {
     final uniqueHosts = hosts.toSet().toList();
-    final directTimeout = relay == null ? 5 : 2;
+    const directTimeout = 5;
     final attempts = <Future<bool>>[
       for (final host in uniqueHosts)
         _attemptHost(
@@ -1526,17 +1454,10 @@ class AppState extends ChangeNotifier {
           expectedPublicKey,
           directTimeout,
         ),
-      if (relay != null)
-        _attemptRelay(
-          relay,
-          token,
-          expectedDeviceId,
-          expectedPublicKey,
-        ),
     ];
     if (attempts.isEmpty) {
       throw const SocketException(
-        '没有可用的配对地址。请填写局域网 IP 或保留中继地址。',
+        '没有可用的局域网 IP，请确认两台设备在同一 Wi-Fi 或热点下。',
       );
     }
     final completer = Completer<bool>();
@@ -1554,75 +1475,14 @@ class AppState extends ChangeNotifier {
       }));
     }
     final ok = await completer.future.timeout(
-      Duration(seconds: relay == null ? 8 : 6),
+      const Duration(seconds: 8),
       onTimeout: () => false,
     );
     if (ok) return;
-    // 说清楚是哪一步不通，别让人白猜。
-    final reasons = <String>[];
-    if (uniqueHosts.isEmpty) {
-      reasons.add('没有填电脑的局域网 IP');
-    } else {
-      reasons.add('直连 ${uniqueHosts.join('、')}:$port 失败'
-          '（两边不在同一个 Wi-Fi / 热点，或电脑防火墙拦了）');
-    }
-    if (relay != null) {
-      final relayParts = relay.split(':');
-      final relayUp = await RelayService.reachable(
-        host: relayParts.first,
-        port: relayParts.length > 1
-            ? int.tryParse(relayParts[1]) ?? RelayService.defaultRelayPort
-            : RelayService.defaultRelayPort,
-      );
-      reasons.add(relayUp
-          ? '中继能连上，但电脑没有应答（配对码过期，或电脑没打开配对窗口）'
-          : '中继服务器 $relay 连不上（服务器停了）');
-    }
-    throw SocketException('配对失败：${reasons.join('；')}。');
-  }
-
-  /// 经中继配对：与电脑在配对房间桥接后走同一套安全握手。
-  Future<bool> _attemptRelay(
-    String relay,
-    String token,
-    String? expectedDeviceId,
-    List<int>? expectedPublicKey,
-  ) async {
-    Socket? socket;
-    SecureChannel? channel;
-    try {
-      final parts = relay.split(':');
-      final host = parts.first;
-      final port = parts.length > 1
-          ? int.tryParse(parts[1]) ?? RelayService.defaultRelayPort
-          : RelayService.defaultRelayPort;
-      socket = await RelayService.dial(
-        RelayService.pairingKey(token),
-        host: host,
-        port: port,
-      );
-      channel = await SecureChannel.connect(
-        socket,
-        identity: identityService.identity,
-        pairingToken: token,
-        expectedDeviceId: expectedDeviceId,
-        expectedPublicKey: expectedPublicKey,
-      );
-      // 经中继配对的设备没有直连端点，host 留空避免记录不可达地址。
-      await _registerPeer(channel, '', port);
-      return true;
-    } catch (_) {
-      return false;
-    } finally {
-      try {
-        await channel?.close();
-      } catch (_) {}
-      if (channel == null) {
-        try {
-          await socket?.close();
-        } catch (_) {}
-      }
-    }
+    throw SocketException(
+      '配对失败：直连 ${uniqueHosts.join('、')}:$port 失败'
+      '（请确认两边在同一 Wi-Fi / 热点，且电脑防火墙已放行）。',
+    );
   }
 
   Future<bool> _attemptHost(
@@ -1690,19 +1550,33 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void probeDevice(String deviceId) {
+    final endpoint = endpointFor(deviceId);
+    if (endpoint != null &&
+        !endpoint.online &&
+        endpoint.host.isNotEmpty &&
+        deviceStore.byId(deviceId) != null) {
+      unawaited(transferManager.probeLan(endpoint));
+      unawaited(_discovery?.announce());
+    }
+  }
+
   Future<void> sendFiles(DiscoveredDevice device) async {
+    probeDevice(device.device.id);
     final items = await gateway.pickFiles();
     if (items.isEmpty) return;
     unawaited(transferManager.sendItems(items, device));
   }
 
   Future<void> sendImages(DiscoveredDevice device) async {
+    probeDevice(device.device.id);
     final items = await gateway.pickImages();
     if (items.isEmpty) return;
     unawaited(transferManager.sendItems(items, device));
   }
 
   Future<void> sendFolder(DiscoveredDevice device) async {
+    probeDevice(device.device.id);
     final items = await gateway.pickFolder();
     if (items.isEmpty) return;
     unawaited(transferManager.sendItems(items, device));
@@ -1711,12 +1585,14 @@ class AppState extends ChangeNotifier {
   /// 发送任意长度文字，走与文件相同的加密分块通道。
   Future<void> sendText(DiscoveredDevice device, String text) async {
     if (text.isEmpty) return;
+    probeDevice(device.device.id);
     await transferManager.sendText(text, device);
   }
 
   /// 悬浮条/小窗拖入文件后直接发送。
   Future<void> sendDroppedPaths(
       DiscoveredDevice device, List<String> paths) async {
+    probeDevice(device.device.id);
     final items = await gateway.itemsFromPaths(paths);
     if (items.isEmpty) return;
     unawaited(transferManager.sendItems(items, device));
@@ -1756,7 +1632,6 @@ class AppState extends ChangeNotifier {
     _chatStore?.dispose();
     _autoSync?.stop();
     unawaited(_discovery?.close());
-    unawaited(_relay?.stop());
     if (gateway.isAndroid) unawaited(gateway.stopBackgroundService());
     unawaited(_transferManager?.close());
     themeModeNotifier.dispose();

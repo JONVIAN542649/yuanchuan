@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/services.dart';
+
+import 'native_aes_gcm.dart';
 
 /// 纯 Dart AES-GCM 单核只有 ~7MB/s（1MiB 加密 ~147ms），是传输吞吐的硬上限。
 /// 这里把大帧的加解密搬进常驻 isolate 池并行执行，配合传输层流水线，
@@ -27,12 +31,20 @@ class CryptoPool {
     for (var slot = 0; slot < workers; slot++) {
       _slots.add(null);
       _ready.add(_spawn().then((worker) {
-        _slots[slot] = worker;
+        if (_disposed) {
+          worker.dispose();
+        } else {
+          _slots[slot] = worker;
+        }
         return worker;
       }));
     }
   }
 
+  static const _channel = MethodChannel('local_file_drop/system');
+  static bool _androidFallback = false;
+
+  static const _tagShutdown = 0;
   static const _tagEncrypt = 1;
   static const _tagDecrypt = 2;
   static const _tagResult = 3;
@@ -41,20 +53,24 @@ class CryptoPool {
   final List<Future<_Worker>> _ready = [];
   final List<_Worker?> _slots = [];
   var _next = 0;
+  bool _disposed = false;
 
   /// 槽位轮询：并行任务真正分散到所有 worker（否则只会用第一个）。
   Future<_Worker> _available() async {
+    if (_disposed) throw StateError('CryptoPool 已释放');
     final slot = _next++ % _slots.length;
     final worker = _slots[slot];
     if (worker != null) return worker;
-    return _ready[slot];
+    final ready = await _ready[slot];
+    if (_disposed) throw StateError('CryptoPool 已释放');
+    return ready;
   }
 
   Future<_Worker> _spawn() async {
     final replyPort = ReceivePort();
     final ready = Completer<SendPort>();
     final worker = _Worker(replyPort, ready);
-    await Isolate.spawn(_workerMain, replyPort.sendPort);
+    worker.isolate = await Isolate.spawn(_workerMain, replyPort.sendPort);
     await ready.future;
     return worker;
   }
@@ -65,8 +81,22 @@ class CryptoPool {
     Uint8List plainFrame,
     Uint8List keyBytes,
   ) async {
-    final worker = await _available();
+    if (_disposed) throw StateError('CryptoPool 已释放');
     final nonce = secureNonce();
+    if (Platform.isAndroid && !_androidFallback) {
+      try {
+        final out = await _channel.invokeMethod<Uint8List>('aesGcmEncrypt', {
+          'plain': plainFrame,
+          'key': keyBytes,
+          'nonce': nonce,
+        });
+        if (out != null) return out;
+      } on MissingPluginException {
+        _androidFallback = true;
+      }
+    }
+    final worker = await _available();
+    if (_disposed) throw StateError('CryptoPool 已释放');
     final transferable = TransferableTypedData.fromList([plainFrame]);
     final completer = Completer<Uint8List>();
     worker.pending[worker.nextId] = completer;
@@ -80,7 +110,20 @@ class CryptoPool {
     Uint8List frame,
     Uint8List keyBytes,
   ) async {
+    if (_disposed) throw StateError('CryptoPool 已释放');
+    if (Platform.isAndroid && !_androidFallback) {
+      try {
+        final out = await _channel.invokeMethod<Uint8List>('aesGcmDecrypt', {
+          'frame': frame,
+          'key': keyBytes,
+        });
+        if (out != null) return out;
+      } on MissingPluginException {
+        _androidFallback = true;
+      }
+    }
     final worker = await _available();
+    if (_disposed) throw StateError('CryptoPool 已释放');
     final transferable = TransferableTypedData.fromList([frame]);
     final completer = Completer<Uint8List>();
     worker.pending[worker.nextId] = completer;
@@ -90,46 +133,64 @@ class CryptoPool {
   }
 
   Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
     for (final worker in _slots) {
-      worker?.receivePort.close();
+      worker?.dispose();
     }
     _slots.clear();
     _ready.clear();
   }
 
-  /// worker 主循环：每个 isolate 独立持有 AesGcm 实例。
+  /// worker 主循环：Windows 优先使用 CNG 硬件 AES-GCM，其余平台回落纯 Dart。
   static Future<void> _workerMain(SendPort reply) async {
     final inbound = ReceivePort();
-    final aes = AesGcm.with256bits();
+    final native = WindowsCngAesGcm.tryCreate();
+    final aes = native == null ? AesGcm.with256bits() : null;
     reply.send(inbound.sendPort);
-    await for (final message in inbound) {
-      final (tag, id, transferable, keyBytes, nonce) =
-          message as (int, int, TransferableTypedData, Uint8List, Uint8List?);
-      try {
-        final data = transferable.materialize().asUint8List();
-        final key = SecretKey(keyBytes);
-        final Uint8List result;
-        if (tag == _tagEncrypt) {
-          final box = await aes.encrypt(data, secretKey: key, nonce: nonce!);
-          final frame = BytesBuilder()
-            ..add(nonce)
-            ..add(box.cipherText)
-            ..add(box.mac.bytes);
-          result = frame.takeBytes();
-        } else {
-          final actualNonce = data.sublist(0, 12);
-          final mac = data.sublist(data.length - 16);
-          final cipher = data.sublist(12, data.length - 16);
-          final plain = await aes.decrypt(
-            SecretBox(cipher, nonce: actualNonce, mac: Mac(mac)),
-            secretKey: key,
-          );
-          result = Uint8List.fromList(plain);
+    try {
+      await for (final message in inbound) {
+        if (message is int && message == _tagShutdown) {
+          break;
         }
-        reply.send((_tagResult, id, TransferableTypedData.fromList([result])));
-      } catch (error) {
-        reply.send((_tagError, id, '$error'));
+        final (tag, id, transferable, keyBytes, nonce) =
+            message as (int, int, TransferableTypedData, Uint8List, Uint8List?);
+        try {
+          final data = transferable.materialize().asUint8List();
+          final Uint8List result;
+          if (native != null) {
+            result = tag == _tagEncrypt
+                ? native.encrypt(data, keyBytes, nonce!)
+                : native.decrypt(data, keyBytes);
+          } else {
+            final key = SecretKey(keyBytes);
+            if (tag == _tagEncrypt) {
+              final box =
+                  await aes!.encrypt(data, secretKey: key, nonce: nonce!);
+              final frame = BytesBuilder()
+                ..add(nonce)
+                ..add(box.cipherText)
+                ..add(box.mac.bytes);
+              result = frame.takeBytes();
+            } else {
+              final actualNonce = data.sublist(0, 12);
+              final mac = data.sublist(data.length - 16);
+              final cipher = data.sublist(12, data.length - 16);
+              final plain = await aes!.decrypt(
+                SecretBox(cipher, nonce: actualNonce, mac: Mac(mac)),
+                secretKey: key,
+              );
+              result = Uint8List.fromList(plain);
+            }
+          }
+          reply.send((_tagResult, id, TransferableTypedData.fromList([result])));
+        } catch (error) {
+          reply.send((_tagError, id, '$error'));
+        }
       }
+    } finally {
+      native?.close();
+      inbound.close();
     }
   }
 }
@@ -164,8 +225,24 @@ class _Worker {
   final ReceivePort receivePort;
   final Completer<SendPort> ready;
   late SendPort sendPort;
+  Isolate? isolate;
   final Map<int, Completer<Uint8List>> pending = {};
   var nextId = 0;
+
+  void dispose() {
+    if (ready.isCompleted) {
+      sendPort.send(CryptoPool._tagShutdown);
+    }
+    for (final completer in pending.values) {
+      if (!completer.isCompleted) {
+        completer.completeError(StateError('CryptoPool 已释放'));
+      }
+    }
+    pending.clear();
+    receivePort.close();
+    isolate?.kill(priority: Isolate.immediate);
+    isolate = null;
+  }
 }
 
 /// 组装明文帧：[4B 头长度][JSON 头][payload]，与 SecureChannel.sendMessage 一致。

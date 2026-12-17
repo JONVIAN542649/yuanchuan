@@ -15,11 +15,10 @@ import 'line_buffer.dart';
 class RelayService {
   RelayService({required this.selfId, required this.onIncomingConnection});
 
-  /// 自建中继（东京 VPS）。个人工具，地址内置于应用。
-  static const defaultRelayHost = '38.175.203.162';
+  /// 默认不内置任何中继地址；仅在显式传入 host 时用于本地测试。
+  static const defaultRelayHost = '';
   static const defaultRelayPort = 47660;
-  static String get defaultRelayAddress =>
-      '$defaultRelayHost:$defaultRelayPort';
+  static String get defaultRelayAddress => '';
 
   /// 收发数据的房间前缀：按设备 id 一对一拨号。
   static String dataKey(String peerId) => 'D:$peerId';
@@ -40,6 +39,7 @@ class RelayService {
     String host = defaultRelayHost,
     int port = defaultRelayPort,
   }) async {
+    if (host.isEmpty) return false;
     try {
       final socket = await Socket.connect(
         host,
@@ -60,6 +60,9 @@ class RelayService {
     String host = defaultRelayHost,
     int port = defaultRelayPort,
   }) async {
+    if (host.isEmpty) {
+      throw const SocketException('未启用中继服务器');
+    }
     final socket = await Socket.connect(
       host,
       port,
@@ -107,7 +110,7 @@ class RelayService {
 
   /// 开始常驻监听 `D:<selfId>`，接收方通过它获得经中继进来的传输连接。
   Future<void> start() async {
-    if (_running) return;
+    if (_running || defaultRelayHost.isEmpty) return;
     _running = true;
     // 定期发 PING 防止 NAT/空闲断链；PONG 行在监听循环里被忽略。
     _keepalive = Timer.periodic(const Duration(seconds: 25), (_) {

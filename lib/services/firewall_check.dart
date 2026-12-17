@@ -16,24 +16,34 @@ class FirewallStatus {
     required this.publicNetworks,
     required this.hasTcpRule,
     required this.hasUdpRule,
+    this.hasRemoteTcpRule = true,
+    this.hasRemoteUdpRule = true,
   });
 
   /// 当前被判为“公用”的网络名（如手机热点名）。
   final List<String> publicNetworks;
   final bool hasTcpRule;
   final bool hasUdpRule;
+  final bool hasRemoteTcpRule;
+  final bool hasRemoteUdpRule;
 
-  bool get rulesReady => hasTcpRule && hasUdpRule;
+  bool get transferRulesReady => hasTcpRule && hasUdpRule;
+  bool get remoteRulesReady => hasRemoteTcpRule && hasRemoteUdpRule;
+  bool get rulesReady => transferRulesReady && remoteRulesReady;
 
   /// 需要提示：缺少端口放行规则。已加 Profile=Any 规则时即使是公用网络也不提示。
   bool get needsAttention => !rulesReady;
 
   String get message {
-    final buffer = StringBuffer('手机可能无法向本机发送文件：');
+    final buffer = StringBuffer('手机可能无法连接本机：');
     if (publicNetworks.isNotEmpty) {
       buffer.write('当前网络“${publicNetworks.join('、')}”被 Windows 识别为公用网络，');
     }
-    buffer.write('入站端口 TCP 47654 / UDP 47653 尚未放行。');
+    final missing = <String>[
+      if (!transferRulesReady) '文件传输端口 TCP 47654 / UDP 47653',
+      if (!remoteRulesReady) '远程桌面端口 TCP 47984,47989,47990,48010 / UDP 47998-48000',
+    ];
+    buffer.write('${missing.join('、')} 尚未放行。');
     return buffer.toString();
   }
 }
@@ -43,6 +53,8 @@ class FirewallCheck {
 
   static const tcpRuleName = 'YuanChuan TCP';
   static const udpRuleName = 'YuanChuan UDP';
+  static const remoteTcpRuleName = 'YuanChuan Remote TCP';
+  static const remoteUdpRuleName = 'YuanChuan Remote UDP';
 
   static const _probeScript = r"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -52,11 +64,12 @@ function HasRule($name, $proto, $port) {
   $rules = Get-NetFirewallRule -DisplayName $name | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }
   foreach ($r in $rules) {
     $f = $r | Get-NetFirewallPortFilter
-    if ($f.Protocol -eq $proto -and $f.LocalPort -eq $port) { return $true }
+    $actual = (@($f.LocalPort) | ForEach-Object { "$_" } | Sort-Object) -join ','
+    if ($f.Protocol -eq $proto -and $actual -eq $port) { return $true }
   }
   return $false
 }
-@{ public = $profiles; tcp = (HasRule 'YuanChuan TCP' 'TCP' '47654'); udp = (HasRule 'YuanChuan UDP' 'UDP' '47653') } | ConvertTo-Json -Compress
+@{ public = $profiles; tcp = (HasRule 'YuanChuan TCP' 'TCP' '47654'); udp = (HasRule 'YuanChuan UDP' 'UDP' '47653'); remoteTcp = (HasRule 'YuanChuan Remote TCP' 'TCP' '47984,47989,47990,48010'); remoteUdp = (HasRule 'YuanChuan Remote UDP' 'UDP' '47998-48000') } | ConvertTo-Json -Compress
 """;
 
   /// 非 Windows 或检测失败时返回 null（不打扰用户）。
@@ -92,6 +105,10 @@ function HasRule($name, $proto, $port) {
         publicNetworks: names,
         hasTcpRule: json['tcp'] == true,
         hasUdpRule: json['udp'] == true,
+        hasRemoteTcpRule:
+            json.containsKey('remoteTcp') ? json['remoteTcp'] == true : true,
+        hasRemoteUdpRule:
+            json.containsKey('remoteUdp') ? json['remoteUdp'] == true : true,
       );
     } catch (_) {
       return null;
@@ -104,8 +121,12 @@ function HasRule($name, $proto, $port) {
     if (!Platform.isWindows) return false;
     const inner = "Remove-NetFirewallRule -DisplayName '$tcpRuleName' -ErrorAction SilentlyContinue; "
         "Remove-NetFirewallRule -DisplayName '$udpRuleName' -ErrorAction SilentlyContinue; "
+        "Remove-NetFirewallRule -DisplayName '$remoteTcpRuleName' -ErrorAction SilentlyContinue; "
+        "Remove-NetFirewallRule -DisplayName '$remoteUdpRuleName' -ErrorAction SilentlyContinue; "
         "New-NetFirewallRule -DisplayName '$tcpRuleName' -Direction Inbound -Protocol TCP -LocalPort 47654 -Action Allow -Profile Any | Out-Null; "
-        "New-NetFirewallRule -DisplayName '$udpRuleName' -Direction Inbound -Protocol UDP -LocalPort 47653 -Action Allow -Profile Any | Out-Null";
+        "New-NetFirewallRule -DisplayName '$udpRuleName' -Direction Inbound -Protocol UDP -LocalPort 47653 -Action Allow -Profile Any | Out-Null; "
+        "New-NetFirewallRule -DisplayName '$remoteTcpRuleName' -Direction Inbound -Protocol TCP -LocalPort 47984,47989,47990,48010 -Action Allow -Profile Any | Out-Null; "
+        "New-NetFirewallRule -DisplayName '$remoteUdpRuleName' -Direction Inbound -Protocol UDP -LocalPort 47998-48000 -Action Allow -Profile Any | Out-Null";
     try {
       return await WindowsSetup.run(
         "\$ErrorActionPreference = 'Stop'\n$inner",

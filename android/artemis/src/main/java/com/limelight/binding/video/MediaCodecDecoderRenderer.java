@@ -1081,7 +1081,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // Don't render unless a new frame is due. This prevents microstutter when streaming
         // at a frame rate that doesn't match the display (such as 60 FPS on 120 Hz).
         long actualFrameTimeDeltaNs = frameTimeNanos - lastRenderedFrameTimeNanos;
-        long expectedFrameTimeDeltaNs = 800000000 / refreshRate; // within 80% of the next frame
+        long expectedFrameTimeDeltaNs = preferLowerDelays ? 0 : (800000000L / Math.max(1, refreshRate)); // within 80% of the next frame
         if (actualFrameTimeDeltaNs >= expectedFrameTimeDeltaNs) {
             // Render up to one frame when in frame pacing mode.
             //
@@ -1331,32 +1331,37 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                                         if (shouldDrop) {
                                             if (preferLowerDelays) {
+                                                // ULL: present at next VSYNC (actually renders the frame)
+                                                releaseWithPolicy(lastIndex, System.nanoTime());
+                                                lastPresentNs = nowNs;
+                                                lateStreak = 0;
+                                                recentDrops = Math.max(0, recentDrops - 1);
+                                                updateDecodeLatencyStats(presentationTimeUs);
+                                                statsUpdated = true;
+                                            } else {
+                                                // Smooth/Balanced: drop without rendering
+                                                videoDecoder.releaseOutputBuffer(lastIndex, /* render */ false);
+                                                frameDropped = true;
+                                                lastDropNs = nowNs;
+                                                recentDrops = Math.min(10, recentDrops + 1);
+                                                continue; // niente stats sui frame droppati
+                                            }
+                                        } else {
+                                            if (preferLowerDelays) {
                                                 // ULL: present at next VSYNC (no scheduling)
                                                 releaseWithPolicy(lastIndex, System.nanoTime());} else {
                                                 // Smooth/Balanced: keep timestamp scheduling
-                                                videoDecoder.releaseOutputBuffer(lastIndex, /* render */ false);
+                                                videoDecoder.releaseOutputBuffer(lastIndex, nowNs);
                                             }
 
-                                            frameDropped = true;
-                                            lastDropNs = nowNs;
-                                            recentDrops = Math.min(10, recentDrops + 1);
-                                            continue; // niente stats sui frame droppati
+                                            lastPresentNs = nowNs;
+                                            if (!isLate) lateStreak = 0;
+                                            recentDrops = Math.max(0, recentDrops - 1);
+
+                                            // [STATS] update subito dopo il present
+                                            updateDecodeLatencyStats(presentationTimeUs);
+                                            statsUpdated = true;
                                         }
-
-                                        if (preferLowerDelays) {
-                                            // ULL: present at next VSYNC (no scheduling)
-                                            releaseWithPolicy(lastIndex, System.nanoTime());} else {
-                                            // Smooth/Balanced: keep timestamp scheduling
-                                            videoDecoder.releaseOutputBuffer(lastIndex, nowNs);
-                                        }
-
-                                        lastPresentNs = nowNs;
-                                        if (!isLate) lateStreak = 0;
-                                        recentDrops = Math.max(0, recentDrops - 1);
-
-                                        // [STATS] update subito dopo il present
-                                        updateDecodeLatencyStats(presentationTimeUs);
-                                        statsUpdated = true;
 
                                     } else {
                                         if (android.os.Build.VERSION.SDK_INT >= 21) {

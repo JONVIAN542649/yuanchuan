@@ -26,7 +26,8 @@ class BaiduProvider implements NetdiskProvider {
   static bool matchesSavedFile(NetdiskFile source, NetdiskFile saved) =>
       !saved.isDir && saved.size == source.size && saved.name == source.name &&
       !{'', '.', '..'}.contains(saved.name) && !saved.name.contains('/') &&
-      saved.id == '/$netdiskTempDir/${saved.name}';
+      (saved.id == '/$netdiskTempDir/${saved.name}' ||
+          saved.id == '/${saved.name}');
 
   static bool needsVerification(String message) =>
       RegExp(r'errno=(9013|9019|8888|-6)\b').hasMatch(message) ||

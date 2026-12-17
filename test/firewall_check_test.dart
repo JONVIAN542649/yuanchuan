@@ -30,4 +30,15 @@ void main() {
         isEmpty);
     expect(FirewallCheck.parseProbeOutput('not json'), isNull);
   });
+
+  test('缺少远程桌面端口规则时需提示并包含远控端口', () {
+    final missing = FirewallCheck.parseProbeOutput(
+        '{"public":["Hotspot"],"tcp":true,"udp":true,"remoteTcp":false,"remoteUdp":true}');
+    expect(missing!.needsAttention, isTrue);
+    expect(missing.message, contains('47990'));
+
+    final ready = FirewallCheck.parseProbeOutput(
+        '{"public":["Hotspot"],"tcp":true,"udp":true,"remoteTcp":true,"remoteUdp":true}');
+    expect(ready!.needsAttention, isFalse);
+  });
 }

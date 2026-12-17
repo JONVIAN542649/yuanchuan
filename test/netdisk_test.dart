@@ -204,5 +204,31 @@ void main() {
         if (bytes[i] != saved[i]) fail('文件在第 $i 字节不一致');
       }
     });
+
+    test('百度手动转存匹配与迅雷签名覆盖解析', () {
+      const src = NetdiskFile(id: '1', name: 'film.mp4', size: 100, isDir: false);
+      expect(
+          BaiduProvider.matchesSavedFile(
+              src, const NetdiskFile(id: '/$netdiskTempDir/film.mp4', name: 'film.mp4', size: 100, isDir: false)),
+          isTrue);
+      expect(
+          BaiduProvider.matchesSavedFile(
+              src, const NetdiskFile(id: '/film.mp4', name: 'film.mp4', size: 100, isDir: false)),
+          isTrue);
+      expect(
+          BaiduProvider.matchesSavedFile(
+              src, const NetdiskFile(id: '/other/film.mp4', name: 'film.mp4', size: 100, isDir: false)),
+          isFalse);
+      expect(
+          BaiduProvider.matchesSavedFile(
+              src, const NetdiskFile(id: '/film.mp4', name: 'film.mp4', size: 99, isDir: false)),
+          isFalse);
+
+      final parsed = XunleiProvider.parseSignConfig('{"version":"2.0.0","salts":["a","b"]}');
+      expect(parsed?.version, '2.0.0');
+      expect(parsed?.salts, ['a', 'b']);
+      expect(XunleiProvider.parseSignConfig('{"version":"","salts":[]}'), isNull);
+      expect(XunleiProvider.parseSignConfig('not json'), isNull);
+    });
   });
 }
