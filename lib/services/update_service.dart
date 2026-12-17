@@ -1,16 +1,24 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:convert/convert.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 当前版本。发版时与交付包版本号保持一致。
+import '../vault/android_keystore.dart';
+import '../vault/sodium_ffi.dart';
+import '../vault/update_verifier.dart';
+import '../vault/windows_dpapi.dart';
+
+/// 当前版本与构建号。发版时与 pubspec.yaml 保持一致。
 const appVersion = '0.14.10';
+const appBuildNumber = 54;
 
 /// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
 bool updateFailedOnLaunch = false;
@@ -37,6 +45,10 @@ class ReleaseInfo {
     required this.assetUrl,
     required this.assetName,
     this.sha256,
+    this.buildNumber,
+    this.expectedSize,
+    this.signedVerified = false,
+    this.manifestExpiredWarning = false,
   });
 
   final String version;
@@ -47,6 +59,10 @@ class ReleaseInfo {
 
   /// 期望的包体 SHA-256（小写 hex）；为空表示发布页未提供，拒绝自动覆盖安装。
   final String? sha256;
+  final int? buildNumber;
+  final int? expectedSize;
+  final bool signedVerified;
+  final bool manifestExpiredWarning;
 }
 
 /// 应用内自更新：从 GitHub Releases 检查新版本、下载、校验哈希并安装。
@@ -177,6 +193,49 @@ class UpdateService {
       // 正文里也允许写 `SHA256: <hex>`（发版说明）。
       digest ??= parseAssetDigest(json['body'] as String?);
 
+      int? verifiedBuildNumber;
+      int? verifiedSize;
+      var signedVerified = false;
+      var manifestExpiredWarning = false;
+
+      Map<String, dynamic>? manifestAsset;
+      Map<String, dynamic>? manifestSigAsset;
+      for (final raw in assets) {
+        if (raw is! Map<String, dynamic>) continue;
+        final name = (raw['name'] as String? ?? '').toLowerCase();
+        if (name == 'release-manifest.json') manifestAsset = raw;
+        if (name == 'release-manifest.json.sig') manifestSigAsset = raw;
+      }
+      if (manifestAsset != null && manifestSigAsset != null) {
+        final rawManifest = await _downloadRawBytes(
+          client,
+          manifestAsset['browser_download_url'] as String,
+        );
+        final rawSig = await _downloadRawBytes(
+          client,
+          manifestSigAsset['browser_download_url'] as String,
+        );
+        if (rawManifest == null || rawSig == null) {
+          debugPrint('已拒绝更新：release-manifest 下载失败');
+          return null;
+        }
+        try {
+          final result = await verifySignedReleaseBytes(
+            rawManifestBytes: rawManifest,
+            signature64: rawSig,
+            currentBuildNumber: appBuildNumber,
+          );
+          digest = result.asset.sha256;
+          verifiedBuildNumber = result.manifest.buildNumber;
+          verifiedSize = result.asset.size;
+          signedVerified = true;
+          manifestExpiredWarning = result.isExpiredWarning;
+        } catch (error) {
+          debugPrint('已拒绝更新：签名清单校验失败（$error）');
+          return null;
+        }
+      }
+
       return ReleaseInfo(
         version: version,
         notes: json['body'] as String? ?? '',
@@ -184,6 +243,10 @@ class UpdateService {
         assetUrl: picked['browser_download_url'] as String,
         assetName: picked['name'] as String,
         sha256: digest,
+        buildNumber: verifiedBuildNumber,
+        expectedSize: verifiedSize,
+        signedVerified: signedVerified,
+        manifestExpiredWarning: manifestExpiredWarning,
       );
     } catch (error) {
       debugPrint('检查更新失败：$error');
@@ -213,6 +276,92 @@ class UpdateService {
     }
   }
 
+  static Future<Uint8List?> _downloadRawBytes(
+    HttpClient client,
+    String url,
+  ) async {
+    try {
+      final request = await client.getUrl(Uri.parse(url));
+      request.headers.set('User-Agent', 'YuanChuan-Updater');
+      final response =
+          await request.close().timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) {
+        await response.drain<void>();
+        return null;
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response) {
+        builder.add(chunk);
+      }
+      return builder.takeBytes();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Directory> _controlledAppDir(String subDir) async {
+    try {
+      final base = await getApplicationSupportDirectory();
+      final dir = Directory(p.join(base.path, subDir));
+      await dir.create(recursive: true);
+      return dir;
+    } catch (_) {
+      final fallback = Directory(
+          p.join(Directory.current.path, '.yuanchuan_runtime', subDir));
+      await fallback.create(recursive: true);
+      return fallback;
+    }
+  }
+
+  static Future<UpdateVerificationResult> verifySignedReleaseBytes({
+    required Uint8List rawManifestBytes,
+    required Uint8List signature64,
+    int currentBuildNumber = appBuildNumber,
+    String? platformKey,
+    Directory? updateStateDir,
+    LocalKeyProtector? protector,
+    UpdateTrustAnchors trustAnchors = UpdateTrustAnchors.defaultAnchors,
+    DateTime? nowUtc,
+  }) async {
+    final sodium = SodiumFfi.open();
+    final stateDir = updateStateDir ?? await _controlledAppDir('update_state');
+    AndroidKeystoreKeyProtector? ownedAndroidProtector;
+    final LocalKeyProtector resolvedProtector;
+    if (protector != null) {
+      resolvedProtector = protector;
+    } else if (Platform.isWindows) {
+      resolvedProtector = WindowsDpapiKeyProtector();
+    } else if (Platform.isAndroid) {
+      ownedAndroidProtector = await AndroidKeystoreKeyProtector.open(
+        sodium: sodium,
+        backend: MethodChannelKeystoreBackend(),
+        sealedWrapKeyFile: File(p.join(stateDir.path, 'update_ks_wrap.bin')),
+      );
+      resolvedProtector = ownedAndroidProtector;
+    } else {
+      throw UnsupportedError('No LocalKeyProtector for ${Platform.operatingSystem}');
+    }
+    try {
+      final verifier = UpdateVerifier(
+        sodium: sodium,
+        trustAnchors: trustAnchors,
+        updateStateDir: stateDir,
+        protector: resolvedProtector,
+      );
+      final key = platformKey ??
+          (Platform.isAndroid ? 'android-arm64' : 'windows-x64');
+      return verifier.verifyManifestBytes(
+        rawManifestBytes: rawManifestBytes,
+        signature64: signature64,
+        currentBuildNumber: currentBuildNumber,
+        platformKey: key,
+        nowUtc: nowUtc,
+      );
+    } finally {
+      ownedAndroidProtector?.dispose();
+    }
+  }
+
   /// 下载更新包并校验 SHA-256，返回本地路径。
   static Future<String> download(
     ReleaseInfo release, {
@@ -223,11 +372,8 @@ class UpdateService {
       throw StateError('发布页未提供 SHA-256，已拒绝下载，以免覆盖安装被篡改的包');
     }
 
-    final directory = Platform.isAndroid
-        ? Directory('/storage/emulated/0/Download/YuanChuan')
-        : await Directory.systemTemp.createTemp('yuanchuan-update-');
-    await directory.create(recursive: true);
-    final target = File(p.join(directory.path, release.assetName));
+    final directory = await _controlledAppDir('updates');
+    final target = File(p.join(directory.path, p.basename(release.assetName)));
 
     final client = HttpClient();
     try {
@@ -256,6 +402,12 @@ class UpdateService {
         hashInput.close();
       }
       final actual = digestSink.events.single.toString();
+      if (release.expectedSize != null && received != release.expectedSize) {
+        try {
+          await target.delete();
+        } catch (_) {}
+        throw StateError('更新包校验失败：大小不匹配，已删除下载文件');
+      }
       if (actual != expected) {
         try {
           await target.delete();
@@ -371,8 +523,8 @@ class UpdateService {
     final exe = File(Platform.resolvedExecutable);
     final targetDir = exe.parent.path;
     final exeName = p.basename(exe.path);
-    final staging =
-        await Directory.systemTemp.createTemp('yuanchuan-staging-');
+    final updatesDir = await _controlledAppDir('updates');
+    final staging = await updatesDir.createTemp('staging-');
     await _extractZip(packagePath, staging.path);
     var src = staging;
     final top = staging.listSync();

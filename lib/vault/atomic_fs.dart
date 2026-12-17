@@ -38,8 +38,15 @@ class SimulatedCrashException implements Exception {
 
 typedef CrashHook = void Function(VaultCrashPoint point);
 
+typedef _PosixOpenNative = Int32 Function(Pointer<Utf8> pathname, Int32 flags);
+typedef _PosixOpenDart = int Function(Pointer<Utf8> pathname, int flags);
+typedef _PosixFsyncNative = Int32 Function(Int32 fd);
+typedef _PosixFsyncDart = int Function(int fd);
+typedef _PosixCloseNative = Int32 Function(Int32 fd);
+typedef _PosixCloseDart = int Function(int fd);
+
 /// Durable atomic file writer using Windows `MoveFileExW(..., WRITE_THROUGH)`
-/// with AV-lock retry, and POSIX rename on non-Windows platforms.
+/// with AV-lock retry, and POSIX rename + parent-dir `fsync` on non-Windows.
 class AtomicFs {
   AtomicFs._();
 
@@ -49,6 +56,9 @@ class AtomicFs {
   static DynamicLibrary? _kernel32;
   static _MoveFileExWDart? _moveFileExW;
   static _GetLastErrorDart? _getLastError;
+  static _PosixOpenDart? _posixOpen;
+  static _PosixFsyncDart? _posixFsync;
+  static _PosixCloseDart? _posixClose;
 
   static void _ensureWin32Loaded() {
     if (_moveFileExW != null) return;
@@ -59,6 +69,35 @@ class AtomicFs {
     _getLastError =
         k32.lookupFunction<_GetLastErrorNative, _GetLastErrorDart>(
             'GetLastError');
+  }
+
+  static void _ensurePosixLoaded() {
+    if (_posixOpen != null) return;
+    final proc = DynamicLibrary.process();
+    _posixOpen = proc.lookupFunction<_PosixOpenNative, _PosixOpenDart>('open');
+    _posixFsync =
+        proc.lookupFunction<_PosixFsyncNative, _PosixFsyncDart>('fsync');
+    _posixClose =
+        proc.lookupFunction<_PosixCloseNative, _PosixCloseDart>('close');
+  }
+
+  static void _fsyncParentDirPosix(Directory parent) {
+    if (!(Platform.isAndroid || Platform.isLinux)) return;
+    _ensurePosixLoaded();
+    final pathPtr = parent.path.toNativeUtf8();
+    var fd = -1;
+    try {
+      // O_RDONLY (0) works for directory fsync across all Linux architectures.
+      fd = _posixOpen!(pathPtr, 0);
+      if (fd >= 0) {
+        _posixFsync!(fd);
+      }
+    } finally {
+      if (fd >= 0) {
+        _posixClose!(fd);
+      }
+      calloc.free(pathPtr);
+    }
   }
 
   static void writeBytesAtomic(File target, Uint8List bytes) {
@@ -77,6 +116,7 @@ class AtomicFs {
       _moveReplaceWindows(tmp.path, target.path);
     } else {
       tmp.renameSync(target.path);
+      _fsyncParentDirPosix(target.parent);
     }
   }
 

@@ -295,6 +295,62 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "local_file_drop/vault_keystore")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "protect" -> {
+                        val plain = call.argument<ByteArray>("plaintext")
+                        if (plain == null) {
+                            result.error("BAD_ARGS", "plaintext required", null)
+                        } else {
+                            cryptoExecutor.execute {
+                                try {
+                                    val sealed = VaultKeystore.protect(plain)
+                                    respond { result.success(sealed) }
+                                } catch (e: Throwable) {
+                                    respond { result.error("KEYSTORE_PROTECT", e.message, null) }
+                                }
+                            }
+                        }
+                    }
+                    "unprotect" -> {
+                        val sealed = call.argument<ByteArray>("sealed")
+                        if (sealed == null) {
+                            result.error("BAD_ARGS", "sealed required", null)
+                        } else {
+                            cryptoExecutor.execute {
+                                try {
+                                    val plain = VaultKeystore.unprotect(sealed)
+                                    respond { result.success(plain) }
+                                } catch (e: Throwable) {
+                                    respond { result.error("KEYSTORE_UNPROTECT", e.message, null) }
+                                }
+                            }
+                        }
+                    }
+                    "deleteKey" -> {
+                        cryptoExecutor.execute {
+                            try {
+                                VaultKeystore.deleteKey()
+                                respond { result.success(null) }
+                            } catch (e: Throwable) {
+                                respond { result.error("KEYSTORE_DELETE", e.message, null) }
+                            }
+                        }
+                    }
+                    "isStrongBoxBacked" -> {
+                        cryptoExecutor.execute {
+                            try {
+                                val strongBox = VaultKeystore.isStrongBoxBacked()
+                                respond { result.success(strongBox) }
+                            } catch (e: Throwable) {
+                                respond { result.error("KEYSTORE_INFO", e.message, null) }
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         // 开机自启时打开引擎后立刻退到后台，保留局域网接收能力而不挡住桌面。
         if (intent?.getBooleanExtra("boot_start", false) == true) {
             intent.removeExtra("boot_start")
@@ -545,9 +601,22 @@ class MainActivity : FlutterActivity() {
         try {
             val file = java.io.File(path)
             if (!file.exists()) throw IllegalArgumentException("更新包不存在")
+            val canonicalPath = file.canonicalPath
+            val privateRoots = listOfNotNull(
+                filesDir.canonicalPath,
+                cacheDir.canonicalPath,
+                getExternalFilesDir(null)?.canonicalPath,
+            )
+            val inPrivateRoot = privateRoots.any { root ->
+                canonicalPath == root || canonicalPath.startsWith(root + java.io.File.separator)
+            }
             val apkUri: Uri
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // Android 10+ 用 MediaStore 分享 Download 目录下的包，免 FileProvider。
+            if (inPrivateRoot) {
+                apkUri = androidx.core.content.FileProvider.getUriForFile(
+                    this, "$packageName.fileprovider", file,
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // 仅当外部路径不在 FileProvider 私有根下时才回退 MediaStore。
                 val collection = android.provider.MediaStore.Downloads.getContentUri("external")
                 val values = android.content.ContentValues().apply {
                     put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, file.name)
