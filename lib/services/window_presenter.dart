@@ -10,7 +10,7 @@ import 'package:flutter/painting.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:win32/win32.dart' as win32;
-// 0.7.0 起旧 API 收进 legacy.dart；悬浮条/小窗仍基于这套经典接口，
+// 0.7.0 起旧 API 收进 legacy.dart；悬浮小窗仍基于这套经典接口，
 // 升级到 nativeapi 之前整文件沿用 legacy（仅 deprecation 提示）。
 // ignore_for_file: deprecated_member_use
 import 'package:window_manager/legacy.dart';
@@ -47,23 +47,14 @@ int _enumWindowsCallback(int hwnd, int lParam) {
 
 /// Windows 端窗口形态与剪贴板。
 ///
-/// 单窗口三种形态：完整主窗口 / 夸克式小窗 / 置顶悬浮条。
-/// 悬浮条拖动、位置记忆、红点复制所需的 Win32 细节都收在这里。
+/// 完整主窗口 / 悬浮小窗。
 class WindowPresenter with WindowListener {
   WindowPresenter._();
 
-  // 悬浮条贴近 Windows 搜索栏的轻量尺寸，可自由拉伸。
-  static const _barSize = Size(236, 40);
-  static const _barMinSize = Size(96, 32);
-  static const _barMaxSize = Size(560, 180);
   static const _panelSize = Size(380, 520);
   static const _panelMinSize = Size(300, 360);
   static const _fullSize = Size(1080, 720);
   static const _fullMinSize = Size(420, 520);
-  static const _barXKey = 'local_file_drop.window.bar.x';
-  static const _barYKey = 'local_file_drop.window.bar.y';
-  static const _barWKey = 'local_file_drop.window.bar.w';
-  static const _barHKey = 'local_file_drop.window.bar.h';
   static const _panelWKey = 'local_file_drop.window.panel.w';
   static const _panelHKey = 'local_file_drop.window.panel.h';
   static const _panelXKey = 'local_file_drop.window.panel.x';
@@ -113,7 +104,7 @@ class WindowPresenter with WindowListener {
 
   static Future<void> closeWindow() => windowManager.close();
 
-  /// 切换主窗置顶；悬浮条和小窗本身就始终置顶，不受此开关影响。
+  /// 切换主窗置顶；小窗本身始终置顶，不受此开关影响。
   static Future<void> setPinned(bool value) async {
     _pinned = value;
     final preferences = await SharedPreferences.getInstance();
@@ -263,7 +254,7 @@ class WindowPresenter with WindowListener {
     return value < min ? min : (value > max ? max : value);
   }
 
-  /// 计算三种形态的目标边界；悬浮条和小窗都会记住上次的位置与尺寸。
+  /// 计算目标边界；小窗会记住上次的位置与尺寸。
   static Future<({double x, double y, double width, double height})>
       _targetBounds(
     DisplayMode mode,
@@ -276,29 +267,6 @@ class WindowPresenter with WindowListener {
     final areaY = work?.y ?? 0;
     final areaW = work?.width ?? _screenWidthDip(hwnd);
     final areaH = work?.height ?? _screenHeightDip(hwnd);
-    if (mode == DisplayMode.bar) {
-      final maxWidth =
-          _barMaxSize.width < areaW - 16 ? _barMaxSize.width : areaW - 16;
-      final maxHeight =
-          _barMaxSize.height < areaH - 16 ? _barMaxSize.height : areaH - 16;
-      final width = (preferences.getDouble(_barWKey) ?? _barSize.width)
-          .clamp(_barMinSize.width, maxWidth)
-          .toDouble();
-      final height = (preferences.getDouble(_barHKey) ?? _barSize.height)
-          .clamp(_barMinSize.height, maxHeight)
-          .toDouble();
-      final x = _clampAxis(
-        preferences.getDouble(_barXKey) ?? (areaX + areaW - width - 24),
-        areaX + 8,
-        areaX + areaW - width - 8,
-      );
-      final y = _clampAxis(
-        preferences.getDouble(_barYKey) ?? (areaY + areaH - height - 24),
-        areaY + 8,
-        areaY + areaH - height - 8,
-      );
-      return (x: x, y: y, width: width, height: height);
-    }
     if (mode == DisplayMode.panel) {
       final width = (preferences.getDouble(_panelWKey) ?? _panelSize.width)
           .clamp(_panelMinSize.width, areaW - 32)
@@ -344,7 +312,7 @@ class WindowPresenter with WindowListener {
     // 同形态只恢复显示，不重复重建标题栏/尺寸，避免无意义的系统动画。
     if (_currentMode == mode) {
       await windowManager.show();
-      if (mode != DisplayMode.bar) await windowManager.focus();
+      await windowManager.focus();
       _applyLightCaption(hwnd);
       _disableTransitions(hwnd);
       return;
@@ -357,14 +325,6 @@ class WindowPresenter with WindowListener {
         restorePosition: restorePosition,
       );
       switch (mode) {
-        case DisplayMode.bar:
-          await windowManager.setTitleBarStyle(TitleBarStyle.hidden);
-          await windowManager.setAlwaysOnTop(true);
-          await windowManager.setSkipTaskbar(true);
-          await windowManager.setResizable(true);
-          await windowManager.setMinimumSize(_barMinSize);
-          await windowManager.setMaximumSize(_barMaxSize);
-          break;
         case DisplayMode.panel:
           await windowManager.setTitleBarStyle(TitleBarStyle.hidden);
           await windowManager.setAlwaysOnTop(true);
@@ -377,7 +337,7 @@ class WindowPresenter with WindowListener {
           // 隐藏系统标题栏，由界面自己画（和侧栏融为一体，不像网页窗口）。
           await windowManager.setTitleBarStyle(TitleBarStyle.hidden,
               windowButtonVisibility: false);
-          // 主窗口不置顶；只有小窗和悬浮条置顶。
+          // 主窗口不置顶；只有小窗置顶。
           await windowManager.setAlwaysOnTop(false);
           await windowManager.setSkipTaskbar(false);
           await windowManager.setResizable(true);
@@ -388,9 +348,7 @@ class WindowPresenter with WindowListener {
       await windowManager.setSize(Size(target.width, target.height));
       await windowManager.setPosition(Offset(target.x, target.y));
       await windowManager.show();
-      if (mode != DisplayMode.bar) {
-        await windowManager.focus();
-      }
+      await windowManager.focus();
       // 启动阶段窗口可能尚未可见，前面找不到句柄；显示后重新取一次，
       // 确保尺寸、位置、白色标题栏真正落到主窗口上。
       final visibleHwnd = _findFlutterWindow();
@@ -608,7 +566,7 @@ class WindowPresenter with WindowListener {
     win32.SetWindowLongPtr(hwnd, win32.GWL_STYLE,
         (_overlayPrevStyle & ~(win32.WS_VISIBLE | win32.WS_MINIMIZE | win32.WS_MAXIMIZE)) |
             win32.WS_VISIBLE);
-    // 2. 原来的大小和位置；主窗口不置顶，只有小窗 / 悬浮条置顶。
+    // 2. 原来的大小和位置；主窗口不置顶，只有小窗置顶。
     win32.SetWindowPos(
         hwnd,
         _overlayTopmost ? win32.HWND_TOPMOST : win32.HWND_NOTOPMOST,
@@ -687,40 +645,30 @@ class WindowPresenter with WindowListener {
   @override
   void onWindowMove() {
     final mode = _currentMode;
-    if (mode != DisplayMode.bar && mode != DisplayMode.panel) return;
+    if (mode != DisplayMode.panel) return;
     // 拖动过程中事件极密，合并到 250ms 后统一落盘。
     _positionSaveTimer?.cancel();
     _positionSaveTimer = Timer(const Duration(milliseconds: 250), () async {
       final bounds = _windowBoundsDip(_findFlutterWindow());
       if (bounds == null) return;
       final preferences = await SharedPreferences.getInstance();
-      if (mode == DisplayMode.bar) {
-        await preferences.setDouble(_barXKey, bounds.x);
-        await preferences.setDouble(_barYKey, bounds.y);
-      } else {
-        await preferences.setDouble(_panelXKey, bounds.x);
-        await preferences.setDouble(_panelYKey, bounds.y);
-      }
+      await preferences.setDouble(_panelXKey, bounds.x);
+      await preferences.setDouble(_panelYKey, bounds.y);
     });
   }
 
   @override
   void onWindowResize() {
     final mode = _currentMode;
-    if (mode != DisplayMode.bar && mode != DisplayMode.panel) return;
+    if (mode != DisplayMode.panel) return;
     // 缩放事件合并落盘，避免拖拽时高频写磁盘。
     _resizeSaveTimer?.cancel();
     _resizeSaveTimer = Timer(const Duration(milliseconds: 250), () async {
       final bounds = _windowBoundsDip(_findFlutterWindow());
       if (bounds == null) return;
       final preferences = await SharedPreferences.getInstance();
-      if (mode == DisplayMode.bar) {
-        await preferences.setDouble(_barWKey, bounds.width);
-        await preferences.setDouble(_barHKey, bounds.height);
-      } else {
-        await preferences.setDouble(_panelWKey, bounds.width);
-        await preferences.setDouble(_panelHKey, bounds.height);
-      }
+      await preferences.setDouble(_panelWKey, bounds.width);
+      await preferences.setDouble(_panelHKey, bounds.height);
     });
   }
 

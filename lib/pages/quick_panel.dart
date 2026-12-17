@@ -9,11 +9,12 @@ import '../services/app_state.dart';
 import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
 import 'desktop_shell.dart' show DesktopChat;
+import 'phone_recent_dialog.dart';
 import 'window_mode_menu.dart';
 
 /// 悬浮小窗：一个简洁的聊天窗口。
 ///
-/// 顶部一行：设备头像下拉（多台设备时切换）· 名字 · 收起 / 展开 / 形态菜单；
+/// 顶部一行：设备头像下拉（多台设备时切换）· 名字 · 手机最新 / 展开 / 置顶；
 /// 下面直接是聊天（和主窗口同一套：消息、拖文件发送、输入框）。
 /// 顶部空白处可以拖动窗口，右键弹出形态菜单。
 class QuickPanel extends StatefulWidget {
@@ -217,11 +218,16 @@ class _PanelBar extends StatelessWidget {
                       ),
                     ),
             ),
-            _BarButton(
-              icon: Icons.horizontal_rule_rounded,
-              tooltip: '收起为悬浮条',
-              onTap: () => appState.setDisplayMode(DisplayMode.bar),
-            ),
+            if (current != null && current.device.platform != 'windows')
+              _BarButton(
+                icon: Icons.folder_open_rounded,
+                tooltip: '手机最新',
+                onTap: () => unawaited(showDialog<void>(
+                  context: context,
+                  builder: (_) =>
+                      PhoneRecentDialog(appState: appState, device: current),
+                )),
+              ),
             _BarButton(
               icon: Icons.open_in_full_rounded,
               tooltip: '打开主窗口',

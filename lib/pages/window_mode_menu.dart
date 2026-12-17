@@ -6,8 +6,8 @@ import 'package:flutter/material.dart';
 
 import '../services/app_state.dart';
 
-/// 三种窗口形态的快捷入口：主窗、小窗、悬浮条，以及隐藏到托盘。
-enum WindowMenuAction { full, panel, bar, hide }
+/// 两种窗口形态的快捷入口：主窗、小窗，以及隐藏到托盘。
+enum WindowMenuAction { full, panel, hide }
 
 /// [current] 为当前形态：菜单里不再列出它（已经在这个形态了，点了也没意义）。
 List<PopupMenuEntry<WindowMenuAction>> windowModeMenuItems(
@@ -23,7 +23,6 @@ List<PopupMenuEntry<WindowMenuAction>> windowModeMenuItems(
 DisplayMode? _modeOf(WindowMenuAction? action) => switch (action) {
       WindowMenuAction.full => DisplayMode.full,
       WindowMenuAction.panel => DisplayMode.panel,
-      WindowMenuAction.bar => DisplayMode.bar,
       _ => null,
     };
 
@@ -46,15 +45,6 @@ const List<PopupMenuEntry<WindowMenuAction>> _allWindowItems = [
           title: Text('悬浮小窗'),
         ),
       ),
-      PopupMenuItem(
-        value: WindowMenuAction.bar,
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.horizontal_rule, size: 20),
-          title: Text('悬浮条'),
-        ),
-      ),
       PopupMenuDivider(),
       PopupMenuItem(
         value: WindowMenuAction.hide,
@@ -75,9 +65,6 @@ Future<void> _runWindowAction(
       break;
     case WindowMenuAction.panel:
       await appState.setDisplayMode(DisplayMode.panel);
-      break;
-    case WindowMenuAction.bar:
-      await appState.setDisplayMode(DisplayMode.bar);
       break;
     case WindowMenuAction.hide:
       unawaited(appState.hideToTray());

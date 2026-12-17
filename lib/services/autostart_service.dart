@@ -9,7 +9,6 @@ import 'package:win32/win32.dart' as win32;
 /// 开机启动形态。
 enum StartupMode {
   silent('静默驻托盘', '--silent'),
-  floating('显示悬浮条', '--floating'),
   full('显示主界面', '');
 
   const StartupMode(this.label, this.argument);
@@ -20,7 +19,7 @@ enum StartupMode {
 
 /// Windows 开机自启动：写当前用户注册表 Run 键。
 /// 只改 HKCU，不需要管理员权限；卸载/关闭开关即删除键值。
-/// 启动形态（静默/悬浮条/主界面）可在设置里切换，写键时重新生成命令。
+/// 启动形态（静默/主界面）可在设置里切换，写键时重新生成命令。
 class AutostartService {
   AutostartService._();
 

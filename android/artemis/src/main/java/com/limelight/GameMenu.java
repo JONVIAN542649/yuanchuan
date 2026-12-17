@@ -5,13 +5,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
-import android.os.Looper;
 import android.text.TextUtils;
-import android.view.ContextThemeWrapper;
-import android.view.View;
-import android.view.ViewTreeObserver;
-import android.view.Window;
-import android.widget.ArrayAdapter;
 import android.widget.Toast;
 
 import com.limelight.binding.input.GameInputDevice;
@@ -106,50 +100,30 @@ public class GameMenu implements Game.GameMenuCallbacks {
     }
 
     private void showMenuDialog(String title, MenuOption[] options) {
-        int themeResId = game.getApplicationInfo().theme;
-
-        Context themedContext = new ContextThemeWrapper(dialogScreenContext, themeResId);
-        AlertDialog.Builder builder = new AlertDialog.Builder(themedContext);
-        builder.setTitle(title);
-
-        final ArrayAdapter<String> actions = new ArrayAdapter<>(themedContext, android.R.layout.simple_list_item_1);
-
-        builder.setAdapter(actions, (dialog, which) -> {
-            String label = actions.getItem(which);
-            for (MenuOption option : options) {
-                if (label != null && label.equals(option.label)) {
-                    run(option);
-                    break;
-                }
-            }
-        });
-
-        builder.setOnCancelListener(dialog -> hideMenu());
-
-        if (currentDialog != null) {
+        if (currentDialog != null && currentDialog.isShowing()) {
             currentDialog.dismiss();
         }
-        currentDialog = builder.show();
-
-        Window window = currentDialog.getWindow();
-
-        if (window != null) {
-            View decorView = window.getDecorView();
-            decorView.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
-                @Override
-                public void onGlobalLayout() {
-
-                    decorView.getViewTreeObserver().removeOnGlobalLayoutListener(this);
-
-                    new Handler(Looper.getMainLooper()).post(() -> {
-                        for (MenuOption option : options) {
-                            actions.add(option.label);
-                        }
-                        actions.notifyDataSetChanged();
-                    });
-                }
-            });
+        List<MenuOption> filtered = new ArrayList<>();
+        for (MenuOption option : options) {
+            if (option.runnable != null) {
+                filtered.add(option);
+            }
         }
+        String[] labels = new String[filtered.size()];
+        for (int i = 0; i < filtered.size(); i++) {
+            labels[i] = filtered.get(i).label;
+        }
+        currentDialog = StreamDialogs.showList(
+                dialogScreenContext,
+                title,
+                null,
+                labels,
+                which -> {
+                    currentDialog = null;
+                    run(filtered.get(which));
+                },
+                getString(R.string.game_menu_cancel),
+                this::hideMenu);
     }
 
     private void showSpecialKeysMenu() {
@@ -266,9 +240,12 @@ public class GameMenu implements Game.GameMenuCallbacks {
     private void serverCommands() {
         ArrayList<String> commands = game.getServerCmds();
         if (commands == null || commands.isEmpty()) {
-            new AlertDialog.Builder(dialogScreenContext)
-                    .setTitle(R.string.game_dialog_title_server_cmd_empty)
-                    .setMessage(R.string.game_dialog_message_server_cmd_empty).show();
+            StreamDialogs.showMessage(
+                    dialogScreenContext,
+                    getString(R.string.game_dialog_title_server_cmd_empty),
+                    getString(R.string.game_dialog_message_server_cmd_empty),
+                    "知道了",
+                    null);
         } else {
             showServerCmd(commands);
         }

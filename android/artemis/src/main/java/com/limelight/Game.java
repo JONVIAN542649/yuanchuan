@@ -3917,10 +3917,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         }
         final MouseModeOption[] optionArray = options.toArray(new MouseModeOption[0]);
 
-        new AlertDialog.Builder(context)
-                .setTitle(getString(R.string.game_menu_select_mouse_mode))
-                .setItems(labels, (dialog, which) -> {
-                    dialog.dismiss();
+        StreamDialogs.showList(
+                context,
+                getString(R.string.game_menu_select_mouse_mode),
+                null,
+                labels,
+                which -> {
                     MouseModeOption selected = optionArray[which];
                     if (selected.index == -1) {
                         toggleMouseLocalCursor();
@@ -3933,9 +3935,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                                     .apply();
                         }
                     }
-                })
-                .create()
-                .show();
+                },
+                getString(android.R.string.cancel),
+                null);
     }
 
     //本地鼠标光标切换
@@ -4019,19 +4021,21 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 break;
             }
         }
-        new android.app.AlertDialog.Builder(dialogContext)
-                .setTitle("画质与帧率")
-                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+        StreamDialogs.showSingleChoice(
+                dialogContext,
+                "画质与帧率",
+                "保存后重新连接远控生效",
+                labels,
+                checked,
+                which -> {
                     prefs.edit()
                             .putInt("stream_fps", fpsOptions[which])
                             .putInt("stream_height", heightOptions[which])
                             .putString("stream_codec", codecOptions[which])
                             .apply();
-                    dialog.dismiss();
                     Toast.makeText(this, "已保存画质设置，重新连接后生效", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                },
+                getString(android.R.string.cancel));
     }
 
     String performanceHelp() {
@@ -4068,20 +4072,16 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         } else {
             context = this;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(context);
-        builder.setTitle(R.string.game_dialog_title_quit_confirm);
-        builder.setMessage(R.string.game_dialog_message_quit_confirm);
-
-        builder.setPositiveButton(getString(R.string.yes), (dialog, which) -> {
-            quitOnStop = true;
-            dialog.dismiss();
-            finish();
-        });
-
-        builder.setNegativeButton(getString(R.string.no), (dialog, which) -> dialog.dismiss());
-
-        AlertDialog dialog = builder.create();
-        dialog.show();
+        StreamDialogs.showConfirm(
+                context,
+                getString(R.string.game_dialog_title_quit_confirm),
+                getString(R.string.game_dialog_message_quit_confirm),
+                getString(R.string.no),
+                getString(R.string.yes),
+                () -> {
+                    quitOnStop = true;
+                    finish();
+                });
     }
 
     @Override

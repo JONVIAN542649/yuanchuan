@@ -537,7 +537,7 @@ void FlutterWindow::ShowTrayMenu() {
   HMENU menu = ::CreatePopupMenu();
   if (hwnd == nullptr || menu == nullptr) return;
   ::AppendMenuW(menu, MF_STRING, 1, L"显示主界面");
-  ::AppendMenuW(menu, MF_STRING, 2, L"显示悬浮条");
+  ::AppendMenuW(menu, MF_STRING, 2, L"显示悬浮小窗");
   ::AppendMenuW(menu, MF_STRING, 4, L"截图");
   ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   ::AppendMenuW(menu, MF_STRING, 3, L"退出");
@@ -555,7 +555,7 @@ void FlutterWindow::ShowTrayMenu() {
       Notify("open");
       break;
     case 2:
-      Notify("bar");
+      Notify("panel");
       break;
     case 3:
       ::SetTimer(hwnd, kExitTimerId, 4000, nullptr);

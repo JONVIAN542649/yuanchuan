@@ -2,11 +2,10 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-// 桌面端给无边框的悬浮条/小窗补上 8px 透明缩放手柄。
+// 桌面端给无边框的小窗补上 8px 透明缩放手柄。
 // ignore: deprecated_member_use
 import 'package:window_manager/legacy.dart' show DragToResizeArea;
 
-import 'pages/floating_bar.dart';
 import 'pages/desktop_shell.dart';
 import 'pages/mobile_home.dart';
 import 'pages/quick_panel.dart';
@@ -17,8 +16,6 @@ import 'theme/app_theme.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
-  final startInFloatingBar = args
-      .any((argument) => argument == '--floating' || argument == '/floating');
   updateFailedOnLaunch = args.contains('--update-failed');
   for (final argument in args) {
     if (argument.startsWith('--updated-from=')) {
@@ -29,19 +26,16 @@ void main(List<String> args) {
   final startSilent =
       args.any((argument) => argument == '--silent' || argument == '/silent');
   runApp(YuanChuanApp(
-    startInFloatingBar: startInFloatingBar,
     startSilent: startSilent,
   ));
 }
 
 class YuanChuanApp extends StatefulWidget {
   const YuanChuanApp({
-    required this.startInFloatingBar,
     this.startSilent = false,
     super.key,
   });
 
-  final bool startInFloatingBar;
   final bool startSilent;
 
   @override
@@ -55,7 +49,6 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
   void initState() {
     super.initState();
     appState = AppState(
-      startInFloatingBar: widget.startInFloatingBar,
       startSilent: widget.startSilent,
     )..init();
   }
@@ -162,8 +155,6 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
               );
             }
             final content = switch (appState.displayMode) {
-              DisplayMode.bar =>
-                Scaffold(body: FloatingBar(appState: appState)),
               DisplayMode.panel =>
                 Scaffold(body: QuickPanel(appState: appState)),
               // 电脑端用全新的三栏界面；手机端保持原样。
@@ -176,7 +167,7 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
             // 换成遮罩，截完再重新建一遍——所以每次截图后都像“重新加载”了一次
             // （进场动画重播、列表滚动位置丢失）。
             // 截图遮罩已移到 MaterialApp.builder 里（盖在弹窗之上）。
-            // 无边框窗口：Flutter 层透明手柄显式调用系统缩放（主窗口 4px，小窗 / 悬浮条 8px）。
+            // 无边框窗口：Flutter 层透明手柄显式调用系统缩放（主窗口 4px，小窗 8px）。
             return DragToResizeArea(
                 resizeEdgeSize:
                     appState.displayMode == DisplayMode.full ? 4 : 8,

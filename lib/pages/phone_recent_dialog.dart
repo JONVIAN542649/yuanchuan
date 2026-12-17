@@ -81,11 +81,16 @@ class _PhoneRecentDialogState extends State<PhoneRecentDialog> {
   Widget build(BuildContext context) {
     final list = files;
     final sending = choice?.isCompleted == true;
+    final screen = MediaQuery.sizeOf(context);
+    final compact = screen.width < 520 || screen.height < 480;
     return AlertDialog(
+      insetPadding: compact
+          ? const EdgeInsets.symmetric(horizontal: 14, vertical: 16)
+          : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
       title: const Text('手机最新'),
       content: SizedBox(
-        width: 470,
-        height: 340,
+        width: compact ? (screen.width - 76).clamp(200.0, 470.0) : 470,
+        height: compact ? (screen.height - 190).clamp(160.0, 340.0) : 340,
         child: error != null
             ? Center(child: Text(error!))
             : list == null || sending

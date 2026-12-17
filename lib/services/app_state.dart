@@ -30,7 +30,8 @@ import 'tray_service.dart';
 import 'update_service.dart';
 import 'window_presenter.dart';
 
-enum DisplayMode { full, panel, bar }
+/// 应用根导航；接收确认弹窗从任意形态（完整窗/小窗）弹出时使用。
+enum DisplayMode { full, panel }
 
 /// 应用根导航；接收确认弹窗从任意形态（完整窗/小窗/悬浮条）弹出时使用。
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -108,9 +109,8 @@ class PairingOffer {
 }
 
 class AppState extends ChangeNotifier {
-  AppState({bool startInFloatingBar = false, bool startSilent = false})
-      : _startInFloatingBar = startInFloatingBar,
-        _startSilent = startSilent;
+  AppState({bool startSilent = false})
+      : _startSilent = startSilent;
 
   static const _fontScaleKey = 'local_file_drop.display.font_scale';
   static const _askReceiveKey = 'local_file_drop.receive.ask';
@@ -135,7 +135,6 @@ class AppState extends ChangeNotifier {
     _chatStore = chatStore;
   }
   bool _disposed = false;
-  final bool _startInFloatingBar;
 
   /// 应用内字体缩放。独立于系统字体，避免系统超大字号把布局挤坏。
   static double get defaultFontScale => Platform.isAndroid ? 0.9 : 1.0;
@@ -746,10 +745,10 @@ class AppState extends ChangeNotifier {
       if (isDesktop) {
         await WindowPresenter.init();
         await setDisplayMode(
-          _startInFloatingBar ? DisplayMode.bar : DisplayMode.full,
-          restorePosition: !_startInFloatingBar,
+          DisplayMode.full,
+          restorePosition: true,
         );
-        // 系统托盘：拦截关闭改为隐藏，托盘可恢复/切悬浮条/退出。
+        // 系统托盘：拦截关闭改为隐藏，托盘可恢复/切小窗/退出。
         WindowPresenter.onCloseRequested = () => unawaited(hideToTray());
         await WindowPresenter.setPreventClose(true);
         await TrayService.instance.start(
@@ -839,7 +838,7 @@ class AppState extends ChangeNotifier {
       }
       await WindowPresenter.applyMode(
         mode,
-        // 回到主窗始终恢复完整尺寸；小窗和悬浮条保留用户调整过的尺寸。
+        // 回到主窗始终恢复完整尺寸；小窗保留用户调整过的尺寸。
         restorePosition: restorePosition || mode == DisplayMode.full,
       );
     }
@@ -1065,14 +1064,14 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
-  /// 托盘事件：显示主界面 / 悬浮条 / 退出。
+  /// 托盘事件：显示主界面 / 悬浮小窗 / 退出。
   void _onTrayEvent(String event) {
     switch (event) {
       case 'open':
         unawaited(showFromTray(DisplayMode.full));
         break;
-      case 'bar':
-        unawaited(showFromTray(DisplayMode.bar));
+      case 'panel':
+        unawaited(showFromTray(DisplayMode.panel));
         break;
       case 'exit':
         unawaited(exitApp());

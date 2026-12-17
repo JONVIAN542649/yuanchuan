@@ -16,7 +16,6 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -124,7 +123,9 @@ final class StreamToolbar extends LinearLayout {
         int mode = getResources().getConfiguration().uiMode;
         dark = (mode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        setBackground(shape(dark ? 0xff191919 : Color.WHITE, 12));
+        GradientDrawable bg = shape(dark ? 0xff141414 : Color.WHITE, 14);
+        bg.setStroke(Math.max(1, dp(1)), dark ? 0xff262626 : 0xffe8e8e8);
+        setBackground(bg);
     }
 
     @Override protected void onConfigurationChanged(android.content.res.Configuration config) {
@@ -171,7 +172,7 @@ final class StreamToolbar extends LinearLayout {
         }
     }
 
-    private static String iconPath(String id) {
+    static String iconPath(String id) {
         switch (id) {
             case "menu": return "M4 6H20M4 12H20M4 18H20";
             case "collapse": return "M10 6L4 12L10 18M19 6L13 12L19 18";
@@ -182,6 +183,7 @@ final class StreamToolbar extends LinearLayout {
             case "copy": return "M8 8H21V21H8ZM16 5V3H3V16H5";
             case "paste": return "M8 5H4V21H20V5H16M8 3H16V7H8ZM8 12H16M8 16H14";
             case "hud": return "M3 18A10 10 0 1 1 21 18ZM12 15L17 9M6 12H7M12 7V8";
+            case "quality": return "M3 5H21V19H3ZM7 9V15M11 9V15M7 12H11M14 9H16A3 3 0 0 1 16 15H14Z";
             case "mouse": return "M5 9A7 7 0 0 1 19 9V15A7 7 0 0 1 5 15ZM12 6V10";
             case "keys": return "M3 5H21V19H3ZM8 14L12 10L16 14";
             case "shortcuts": return "M8 8H5A3 3 0 1 1 8 5V19A3 3 0 1 1 5 16H19A3 3 0 1 1 16 19V5A3 3 0 1 1 19 8Z";
@@ -194,14 +196,10 @@ final class StreamToolbar extends LinearLayout {
         }
     }
 
-    private AlertDialog.Builder builder() {
-        return new AlertDialog.Builder(game, dark ? android.R.style.Theme_Material_Dialog_Alert
-                : android.R.style.Theme_Material_Light_Dialog_Alert);
-    }
-
     private void help(Action action) {
-        builder().setTitle(action.label).setMessage(action.id.equals("hud") ? game.performanceHelp() : action.help)
-                .setPositiveButton(android.R.string.ok, null).show();
+        StreamDialogs.showMessage(game, action.label,
+                action.id.equals("hud") ? game.performanceHelp() : action.help,
+                "知道了", null);
     }
 
     private void run(Action action) {
@@ -218,67 +216,103 @@ final class StreamToolbar extends LinearLayout {
     }
 
     private void openMenu(boolean editing) {
-        AlertDialog.Builder builder = builder();
-        Context themed = builder.getContext();
-        ScrollView list = new ScrollView(themed);
-        LinearLayout content = new LinearLayout(themed);
+        if (dialog != null && dialog.isShowing()) {
+            dialog.dismiss();
+        }
+        StreamDialogs.Palette p = StreamDialogs.Palette.of(game);
+        LinearLayout content = new LinearLayout(game);
         content.setOrientation(VERTICAL);
-        list.addView(content);
+        content.setPadding(dp(8), dp(8), dp(8), dp(8));
+
         for (Action action : actions.get()) {
-            LinearLayout row = new LinearLayout(themed);
+            if (!editing && "disconnect".equals(action.id)) {
+                View divider = StreamDialogs.makeDivider(game, p);
+                LayoutParams divLp = new LayoutParams(LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+                divLp.setMargins(dp(10), dp(6), dp(10), dp(6));
+                content.addView(divider, divLp);
+            }
+
+            LinearLayout row = new LinearLayout(game);
+            row.setOrientation(HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(20), 0, dp(12), 0);
-            TextView label;
+            row.setPadding(dp(12), 0, dp(4), 0);
+            row.setBackground(StreamDialogs.makeRowBackground(game, p, false));
+
             if (editing) {
-                CheckBox check = new CheckBox(themed);
-                check.setChecked(pinned.contains(action.id));
-                check.setOnCheckedChangeListener((v, checked) -> {
-                    if (checked) pinned.add(action.id);
+                boolean isChecked = pinned.contains(action.id);
+                StreamDialogs.CheckBoxMarkView checkMark = StreamDialogs.makeCheckMark(game, p, isChecked);
+                LayoutParams checkLp = new LayoutParams(dp(20), dp(20));
+                checkLp.rightMargin = dp(12);
+                row.addView(checkMark, checkLp);
+
+                StreamDialogs.VectorIconView iconView = StreamDialogs.makeVectorIcon(game, iconPath(action.id), p.subtle);
+                LayoutParams iconLp = new LayoutParams(dp(18), dp(18));
+                iconLp.rightMargin = dp(10);
+                row.addView(iconView, iconLp);
+
+                TextView label = new TextView(game);
+                label.setText(action.label);
+                label.setTextColor(p.ink);
+                label.setTextSize(15);
+                row.addView(label, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+
+                row.setOnClickListener(v -> {
+                    boolean next = !pinned.contains(action.id);
+                    if (next) pinned.add(action.id);
                     else pinned.remove(action.id);
+                    checkMark.setChecked(next);
                     settings.edit().putStringSet(PINNED, new HashSet<>(pinned)).apply();
                     show(page);
                 });
-                label = check;
             } else {
-                label = new TextView(themed);
-                label.setGravity(Gravity.CENTER_VERTICAL);
-                label.setBackgroundResource(android.R.drawable.list_selector_background);
-                label.setOnClickListener(v -> {
-                    dialog.dismiss();
+                StreamDialogs.VectorIconView iconView = StreamDialogs.makeVectorIcon(game, iconPath(action.id), p.ink);
+                LayoutParams iconLp = new LayoutParams(dp(18), dp(18));
+                iconLp.rightMargin = dp(12);
+                row.addView(iconView, iconLp);
+
+                TextView label = new TextView(game);
+                String title = action.id.equals("hud")
+                        ? (game.isHudVisible() ? "隐藏性能信息" : "显示性能信息") : action.label;
+                label.setText(title);
+                label.setTextColor(p.ink);
+                label.setTextSize(15);
+                row.addView(label, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+
+                row.setOnClickListener(v -> {
+                    if (dialog != null) dialog.dismiss();
                     post(() -> run(action));
                 });
             }
-            String title = action.id.equals("hud") && !editing
-                    ? (game.isHudVisible() ? "隐藏性能信息" : "显示性能信息") : action.label;
-            label.setText(title);
-            label.setTextColor(dark ? Color.WHITE : 0xff171717);
-            label.setTextSize(16);
-            row.addView(label, new LayoutParams(0, dp(48), 1));
+
             if (action.help != null) {
-                TextView info = new TextView(themed);
-                info.setText("?");
-                info.setGravity(Gravity.CENTER);
-                int ink = dark ? 0xffd6d6d6 : 0xff545454;
-                info.setTextColor(ink);
-                GradientDrawable circle = shape(Color.TRANSPARENT, 11);
-                circle.setStroke(dp(1), ink);
-                info.setBackground(new android.graphics.drawable.InsetDrawable(circle, dp(13)));
-                info.setContentDescription(action.label + "说明");
-                info.setOnClickListener(v -> help(action));
-                row.addView(info, new LayoutParams(dp(48), dp(48)));
+                View info = StreamDialogs.makeHelpBadge(game, p, action.label + "说明", v -> help(action));
+                row.addView(info, new LayoutParams(dp(40), dp(40)));
             }
-            content.addView(row);
+            content.addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, dp(46)));
         }
-        builder.setTitle(editing ? "选择左侧常用项" : "更多操作")
-                .setView(list).setPositiveButton(editing ? "完成" : "关闭", null);
-        if (!editing) builder.setNeutralButton("自定义常用项", (d, which) -> post(() -> openMenu(true)));
-        dialog = builder.create();
-        dialog.show();
-        android.view.Window window = dialog.getWindow();
-        if (window != null) {
-            window.setGravity(Gravity.CENTER);
-            window.setLayout(Math.min(dp(350), parent.getWidth() - dp(16)),
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+
+        if (editing) {
+            dialog = StreamDialogs.showCustom(
+                    game,
+                    "选择左侧常用项",
+                    "勾选后将固定显示在左侧悬浮条",
+                    content,
+                    null,
+                    null,
+                    "完成",
+                    null,
+                    null);
+        } else {
+            dialog = StreamDialogs.showCustom(
+                    game,
+                    "更多操作",
+                    null,
+                    content,
+                    "自定义常用项",
+                    () -> post(() -> openMenu(true)),
+                    "关闭",
+                    null,
+                    null);
         }
     }
 

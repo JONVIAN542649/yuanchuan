@@ -713,19 +713,9 @@ class _SettingsPageState extends State<SettingsPage>
               _Row(
                 icon: Icons.picture_in_picture_alt_outlined,
                 title: '窗口形态',
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    OutlinedButton(
-                      onPressed: () => state.setDisplayMode(DisplayMode.panel),
-                      child: const Text('小窗'),
-                    ),
-                    const SizedBox(width: 8),
-                    OutlinedButton(
-                      onPressed: () => state.setDisplayMode(DisplayMode.bar),
-                      child: const Text('悬浮条'),
-                    ),
-                  ],
+                trailing: OutlinedButton(
+                  onPressed: () => state.setDisplayMode(DisplayMode.panel),
+                  child: const Text('悬浮小窗'),
                 ),
               ),
               _SwitchRow(
@@ -738,7 +728,7 @@ class _SettingsPageState extends State<SettingsPage>
                 _Row(
                   icon: Icons.launch_outlined,
                   title: '启动后',
-                  help: '静默驻托盘：不弹窗口，点托盘图标唤出。悬浮条：常驻桌面右下角',
+                  help: '静默驻托盘：不弹窗口，点托盘图标唤出。',
                   trailing: DropdownButton<StartupMode>(
                     value: _startupMode,
                     underline: const SizedBox.shrink(),
