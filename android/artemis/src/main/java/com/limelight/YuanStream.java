@@ -34,6 +34,12 @@ public final class YuanStream {
 
     public static synchronized Intent connect(Context context, String device, String host,
                                               String otp, String passphrase) throws Exception {
+        return connect(context, device, host, otp, passphrase, 0, 0, 0);
+    }
+
+    public static synchronized Intent connect(Context context, String device, String host,
+                                              String otp, String passphrase,
+                                              int width, int height, int fps) throws Exception {
         if (!loaded) loaded = ProfilesManager.getInstance().load(context);
         if (!loaded) throw new IOException("无法读取串流配置");
         var prefs = context.getSharedPreferences("yuan_stream", Context.MODE_PRIVATE);
@@ -71,6 +77,9 @@ public final class YuanStream {
                     .putExtra(Game.EXTRA_PC_UUID, pc.uuid)
                     .putExtra(Game.EXTRA_PC_NAME, pc.name)
                     .putExtra(Game.EXTRA_VDISPLAY, false)
+                    .putExtra(Game.EXTRA_STREAM_WIDTH, width)
+                    .putExtra(Game.EXTRA_STREAM_HEIGHT, height)
+                    .putExtra(Game.EXTRA_STREAM_FPS, fps)
                     .putStringArrayListExtra(Game.EXTRA_SERVER_COMMANDS, new ArrayList<>())
                     .putExtra(Game.EXTRA_SERVER_CERT, cert.getEncoded());
         }

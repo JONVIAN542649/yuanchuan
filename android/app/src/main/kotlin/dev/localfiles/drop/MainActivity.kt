@@ -98,7 +98,10 @@ class MainActivity : FlutterActivity() {
                                 android.os.Process.is64Bit()) { "当前仅支持 ARM64 手机串流" }
                             com.limelight.YuanStream.connect(applicationContext,
                                 args["device"] as String, args["host"] as String,
-                                args["otp"] as String, args["passphrase"] as String)
+                                args["otp"] as String, args["passphrase"] as String,
+                                (args["width"] as? Number)?.toInt() ?: 0,
+                                (args["height"] as? Number)?.toInt() ?: 0,
+                                (args["fps"] as? Number)?.toInt() ?: 0)
                         }
                         runOnUiThread {
                             try {
@@ -189,6 +192,14 @@ class MainActivity : FlutterActivity() {
                 }
                 "stopBackgroundService" -> {
                     stopService(Intent(this, TransferService::class.java))
+                    result.success(null)
+                }
+                "hasAccessibilityScreenshot" -> result.success(ScreenshotAccessibilityService.isAvailable())
+                "requestAccessibilityScreenshot" -> {
+                    startActivity(
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
                     result.success(null)
                 }
                 "hasOverlayPermission" -> result.success(canDrawOverlay())

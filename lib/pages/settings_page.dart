@@ -40,6 +40,7 @@ class _SettingsPageState extends State<SettingsPage>
   StartupMode _startupMode = StartupMode.silent;
   bool _checkingUpdate = false;
   bool _floatingEnabled = false;
+  bool _accessibilityShot = false;
   bool _bootAutostart = false;
   bool _hideRecents = false;
   final _scroll = SmoothScrollController();
@@ -63,6 +64,7 @@ class _SettingsPageState extends State<SettingsPage>
       widget.appState.gateway.isFloatingWindowEnabled(),
       widget.appState.gateway.isBootAutostartEnabled(),
       widget.appState.gateway.isHideFromRecents(),
+      widget.appState.gateway.hasAccessibilityScreenshot(),
     ]);
     var floating = results[0];
     if (_awaitingOverlayPermission &&
@@ -76,6 +78,7 @@ class _SettingsPageState extends State<SettingsPage>
         _floatingEnabled = floating;
         _bootAutostart = results[1];
         _hideRecents = results[2];
+        _accessibilityShot = results[3];
       });
     }
   }
@@ -105,6 +108,15 @@ class _SettingsPageState extends State<SettingsPage>
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('$error')));
       }
+    }
+  }
+
+  Future<void> _openAccessibilitySettings() async {
+    await widget.appState.gateway.requestAccessibilityScreenshot();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('请在无障碍列表中找到“原传快捷截屏”并开启'),
+      ));
     }
   }
 
@@ -600,6 +612,31 @@ class _SettingsPageState extends State<SettingsPage>
                 value: _floatingEnabled,
                 onChanged: _toggleFloatingWindow,
               ),
+              _Row(
+                icon: Icons.screenshot_rounded,
+                title: '免弹窗一键截屏',
+                help: '在系统无障碍中开启“原传快捷截屏”后，单击悬浮球直接截屏发送，无需每次点系统“继续”。不截屏时完全休眠、不读取屏幕内容。录屏受 Android 系统限制仍需每次确认。',
+                trailing: _accessibilityShot
+                    ? OutlinedButton(
+                        onPressed: _openAccessibilitySettings,
+                        child: const Text('已开启'),
+                      )
+                    : FilledButton.tonal(
+                        onPressed: _openAccessibilitySettings,
+                        child: const Text('去开启'),
+                      ),
+              ),
+              if (state.recentAlwaysAllowedCount > 0)
+                _Row(
+                  icon: Icons.folder_shared_outlined,
+                  title: '「最新」免确认共享',
+                  help:
+                      '已允许 ${state.recentAlwaysAllowedCount} 台已配对电脑直接查看手机最近一小时的文件，无需每次弹窗确认。',
+                  trailing: TextButton(
+                    onPressed: () => unawaited(state.clearRecentAlwaysAllow()),
+                    child: const Text('全部取消'),
+                  ),
+                ),
               _SwitchRow(
                 icon: Icons.power_settings_new_rounded,
                 title: '开机后台启动',
@@ -909,6 +946,7 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
   @override
   void initState() {
     super.initState();
+    unawaited(RemoteDesktopService.instance.loadPrefs());
     if (Platform.isWindows) _checkPrivileges();
   }
 
@@ -954,10 +992,14 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
       listenable: Listenable.merge([host, widget.appState]),
       builder: (context, _) {
         final devices = widget.appState.devices;
-        final selected = host.allowedDevice ?? _selection;
-        final current = devices.any((d) => d.device.id == selected)
-            ? selected
-            : null;
+        final current = RemoteDesktopService.resolveDefaultDevice(
+          devices: [
+            for (final d in devices) (id: d.device.id, online: d.online),
+          ],
+          runningDeviceId: host.allowedDevice,
+          manualSelection: _selection,
+          lastDeviceId: host.lastDeviceId,
+        );
         return _Section(
           title: '远程桌面',
           help:
@@ -984,11 +1026,54 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
                   ],
                   onChanged: host.running || host.busy
                       ? null
-                      : (id) => setState(() => _selection = id),
+                      : (id) {
+                          setState(() => _selection = id);
+                          if (id != null) unawaited(host.setLastDevice(id));
+                        },
                 ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    const SizedBox(width: 64, child: Text('帧率')),
+                    SegmentedButton<int>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: 60, label: Text('60')),
+                        ButtonSegment(value: 90, label: Text('90')),
+                        ButtonSegment(value: 120, label: Text('120')),
+                      ],
+                      selected: {host.targetFps},
+                      onSelectionChanged: (s) =>
+                          unawaited(host.setTargetFps(s.first)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    const SizedBox(width: 64, child: Text('分辨率')),
+                    SegmentedButton<int>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: 720, label: Text('720P')),
+                        ButtonSegment(value: 1080, label: Text('1080P')),
+                      ],
+                      selected: {host.targetHeight},
+                      onSelectionChanged: (s) =>
+                          unawaited(host.setTargetHeight(s.first)),
+                    ),
+                  ],
+                ),
+                if (host.running) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '修改帧率或分辨率后，手机重新连接远控生效。',
+                    style: TextStyle(fontSize: 12, color: context.subtle),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 const Text(
-                  '局域网直连 · 1080p · 目标 90 帧/秒\n默认相对触控板，手指落下时保持光标位置。请保持电脑唤醒、显示器开启。',
+                  '默认相对触控板，手指落下时保持光标位置。请保持电脑唤醒、显示器开启。',
                 ),
                 const SizedBox(height: 16),
                 if (_elevated == true)

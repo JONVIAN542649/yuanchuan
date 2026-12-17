@@ -94,7 +94,7 @@ class _PhoneRecentDialogState extends State<PhoneRecentDialog> {
                     children: [
                         const CircularProgressIndicator(),
                         const SizedBox(height: 16),
-                        Text(sending ? '正在通知手机发送…' : '请在手机上打开原传，允许本次共享'),
+                        Text(sending ? '正在通知手机发送…' : '正在连接手机获取最新文件…（未开启“始终允许”时请在手机上确认）'),
                       ])
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.start,

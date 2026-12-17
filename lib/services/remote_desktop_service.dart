@@ -7,6 +7,7 @@ import 'dart:ffi';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:win32/win32.dart' as win;
 
 import 'update_service.dart';
@@ -15,8 +16,20 @@ class RemoteDesktopService extends ChangeNotifier {
   RemoteDesktopService._();
   static final instance = RemoteDesktopService._();
   static const webPort = 47990;
+  static const supportedFps = [60, 90, 120];
+  static const supportedHeights = [720, 1080];
+  static const _fpsKey = 'remote.fps';
+  static const _heightKey = 'remote.height';
+  static const _lastDeviceKey = 'remote.lastDevice';
+
   String? hostName;
   String? allowedDevice;
+  String? lastDeviceId;
+  int targetFps = 90;
+  int targetHeight = 1080;
+  int get targetWidth => targetHeight == 720 ? 1280 : 1920;
+  bool _prefsLoaded = false;
+
   Process? _process;
   int _job = 0;
   bool busy = false;
@@ -24,6 +37,65 @@ class RemoteDesktopService extends ChangeNotifier {
   String? error;
   String _password = '';
   int _generation = 0;
+
+  Future<void> loadPrefs({bool force = false}) async {
+    if (_prefsLoaded && !force) return;
+    _prefsLoaded = true;
+    final prefs = await SharedPreferences.getInstance();
+    final fps = prefs.getInt(_fpsKey);
+    targetFps = supportedFps.contains(fps) ? fps! : 90;
+    final height = prefs.getInt(_heightKey);
+    targetHeight = supportedHeights.contains(height) ? height! : 1080;
+    final savedDevice = prefs.getString(_lastDeviceKey);
+    lastDeviceId =
+        (savedDevice != null && savedDevice.isNotEmpty) ? savedDevice : null;
+    notifyListeners();
+  }
+
+  Future<void> setTargetFps(int fps) async {
+    if (!supportedFps.contains(fps) || targetFps == fps) return;
+    targetFps = fps;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_fpsKey, fps);
+  }
+
+  Future<void> setTargetHeight(int height) async {
+    if (!supportedHeights.contains(height) || targetHeight == height) return;
+    targetHeight = height;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_heightKey, height);
+  }
+
+  Future<void> setLastDevice(String deviceId) async {
+    if (deviceId.isEmpty || lastDeviceId == deviceId) return;
+    lastDeviceId = deviceId;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_lastDeviceKey, deviceId);
+  }
+
+  static String? resolveDefaultDevice({
+    required List<({String id, bool online})> devices,
+    String? runningDeviceId,
+    String? manualSelection,
+    String? lastDeviceId,
+  }) {
+    if (devices.isEmpty) return null;
+    bool exists(String? id) => id != null && devices.any((d) => d.id == id);
+    if (exists(runningDeviceId)) return runningDeviceId;
+    if (exists(manualSelection)) return manualSelection;
+    if (exists(lastDeviceId) &&
+        devices.firstWhere((d) => d.id == lastDeviceId).online) {
+      return lastDeviceId;
+    }
+    for (final d in devices) {
+      if (d.online) return d.id;
+    }
+    if (exists(lastDeviceId)) return lastDeviceId;
+    return devices.first.id;
+  }
 
   // Win64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, LimitFlags at offset 16.
   // Closing the last job handle also stops Apollo on app crash or update.
@@ -62,6 +134,7 @@ class RemoteDesktopService extends ChangeNotifier {
     busy = true;
     error = null;
     allowedDevice = device;
+    unawaited(setLastDevice(device));
     final generation = ++_generation;
     notifyListeners();
     try {
@@ -184,10 +257,17 @@ class RemoteDesktopService extends ChangeNotifier {
     return cleaned.isEmpty ? 'YuanChuan' : cleaned;
   }
 
-  Future<({String? otp, String? passphrase, String? error})> requestOtp(
+  Future<({String? otp, String? passphrase, String? error, int? fps, int? width, int? height})> requestOtp(
       String deviceId, String deviceName) async {
     if (!running || allowedDevice != deviceId) {
-      return (otp: null, passphrase: null, error: '请在电脑原传的远程桌面中选择这台手机并开启');
+      return (
+        otp: null,
+        passphrase: null,
+        error: '请在电脑原传的远程桌面中选择这台手机并开启',
+        fps: null,
+        width: null,
+        height: null,
+      );
     }
     final generation = _generation;
     final random = Random.secure();
@@ -202,13 +282,27 @@ class RemoteDesktopService extends ChangeNotifier {
           client, '/api/login', {'username': 'yuan', 'password': _password});
       await login.drain<void>().timeout(const Duration(seconds: 5));
       if (login.statusCode == 401) {
-        return (otp: null, passphrase: null, error: '远程桌面组件登录失败，请重新开启远程桌面');
+        return (
+          otp: null,
+          passphrase: null,
+          error: '远程桌面组件登录失败，请重新开启远程桌面',
+          fps: null,
+          width: null,
+          height: null,
+        );
       }
       final cookie = login.headers['set-cookie']
           ?.map((c) => c.split(';').first)
           .firstWhere((c) => c.startsWith('auth='), orElse: () => '');
       if (cookie == null || cookie.isEmpty) {
-        return (otp: null, passphrase: null, error: '登录远程桌面组件失败');
+        return (
+          otp: null,
+          passphrase: null,
+          error: '登录远程桌面组件失败',
+          fps: null,
+          width: null,
+          height: null,
+        );
       }
       final response = await _post(client, '/api/otp',
           {'passphrase': passphrase, 'deviceName': deviceName},
@@ -225,12 +319,29 @@ class RemoteDesktopService extends ChangeNotifier {
         return (
           otp: json['otp'] as String,
           passphrase: passphrase,
-          error: null
+          error: null,
+          fps: targetFps,
+          width: targetWidth,
+          height: targetHeight,
         );
       }
-      return (otp: null, passphrase: null, error: '生成配对口令失败');
+      return (
+        otp: null,
+        passphrase: null,
+        error: '生成配对口令失败',
+        fps: null,
+        width: null,
+        height: null,
+      );
     } catch (error) {
-      return (otp: null, passphrase: null, error: '连接远程桌面组件失败：$error');
+      return (
+        otp: null,
+        passphrase: null,
+        error: '连接远程桌面组件失败：$error',
+        fps: null,
+        width: null,
+        height: null,
+      );
     } finally {
       client.close(force: true);
     }

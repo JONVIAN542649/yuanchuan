@@ -108,7 +108,7 @@ class TransferManager extends ChangeNotifier {
   final Future<bool> Function(IncomingOffer offer)? authorizeOffer;
 
   /// 手机要远程桌面的一次性口令：电脑端向 Apollo 申请后回给手机。
-  final Future<({String? otp, String? passphrase, String? error})> Function(
+  final Future<({String? otp, String? passphrase, String? error, int? fps, int? width, int? height})> Function(
       String deviceId, String deviceName)? onRemoteOtp;
 
   /// 对方单独推送头像时回调（PNG base64；空字符串表示对方清除了头像）。
@@ -884,6 +884,9 @@ class TransferManager extends ChangeNotifier {
               'otp': otp.otp,
               'passphrase': otp.passphrase,
               'error': otp.error,
+              if (otp.fps != null) 'fps': otp.fps,
+              if (otp.width != null) 'width': otp.width,
+              if (otp.height != null) 'height': otp.height,
             });
             break;
           case 'avatar':
@@ -1457,27 +1460,54 @@ class TransferManager extends ChangeNotifier {
   }
 
   /// 手机端：向电脑要远程桌面的一次性配对口令。
-  Future<({String? host, String? otp, String? passphrase, String? error})> requestRemoteOtp(
+  Future<({String? host, String? otp, String? passphrase, String? error, int? fps, int? width, int? height})> requestRemoteOtp(
       String deviceId) async {
     SecureChannel? channel;
     try {
       channel = await _openSenderChannel(deviceId, directOnly: true);
       if (channel == null || !isPrivateLan(channel.socket.remoteAddress)) {
-        return (host: null, otp: null, passphrase: null, error: '请让两台设备连接同一局域网或热点');
+        return (
+          host: null,
+          otp: null,
+          passphrase: null,
+          error: '请让两台设备连接同一局域网或热点',
+          fps: null,
+          width: null,
+          height: null,
+        );
       }
       await channel.sendJson('remoteOtp', {'listenPort': serverPort});
       final reply = await channel.read(timeout: const Duration(seconds: 20));
       if (reply.type != 'remoteOtpResult') {
-        return (host: null, otp: null, passphrase: null, error: '电脑上的原传版本太旧，请先更新电脑端');
+        return (
+          host: null,
+          otp: null,
+          passphrase: null,
+          error: '电脑上的原传版本太旧，请先更新电脑端',
+          fps: null,
+          width: null,
+          height: null,
+        );
       }
       return (
         host: channel.socket.remoteAddress.address,
         otp: reply.header['otp'] as String?,
         passphrase: reply.header['passphrase'] as String?,
         error: reply.header['error'] as String?,
+        fps: (reply.header['fps'] as num?)?.toInt(),
+        width: (reply.header['width'] as num?)?.toInt(),
+        height: (reply.header['height'] as num?)?.toInt(),
       );
     } catch (error) {
-      return (host: null, otp: null, passphrase: null, error: '请求失败：$error');
+      return (
+        host: null,
+        otp: null,
+        passphrase: null,
+        error: '请求失败：$error',
+        fps: null,
+        width: null,
+        height: null,
+      );
     } finally {
       await _closeChannel(channel);
     }

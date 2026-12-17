@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_screenshot_label">原传快捷截屏</string>
+    <string name="accessibility_screenshot_desc">仅用于在点击悬浮球时直接截屏并发送到电脑，不读取界面内容，不点击时完全休眠。</string>
+</resources>

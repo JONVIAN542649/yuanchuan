@@ -114,6 +114,7 @@ class AppState extends ChangeNotifier {
 
   static const _fontScaleKey = 'local_file_drop.display.font_scale';
   static const _askReceiveKey = 'local_file_drop.receive.ask';
+  static const _recentAlwaysAllowKey = 'local_file_drop.recent.always_allow';
 
   final IdentityService identityService = IdentityService();
   final PlatformGateway gateway = PlatformGateway();
@@ -136,6 +137,9 @@ class AppState extends ChangeNotifier {
   /// 接收前询问（Quick Share 精华）：开启后每个新会话弹窗确认，默认关闭。
   bool _askBeforeReceive = false;
   bool get askBeforeReceive => _askBeforeReceive;
+
+  /// 「最新」免确认共享：deviceId -> publicKey。
+  final Map<String, String> _recentAlwaysAllow = {};
 
   /// 等待用户确认的接收请求（弹窗在覆盖此列表）。
   final List<ConsentRequest> pendingConsents = [];
@@ -748,6 +752,7 @@ class AppState extends ChangeNotifier {
         TrayService.instance.watchClipboard();
         // 远程桌面只设置主机名，保持手动开启。
         RemoteDesktopService.instance.hostName = identity.name;
+        await RemoteDesktopService.instance.loadPrefs();
         if (_startSilent) {
           // 开机静默启动：只留托盘图标，不显示窗口。
           await WindowPresenter.hideToTray();
@@ -852,6 +857,48 @@ class AppState extends ChangeNotifier {
     final saved = preferences.getDouble(_fontScaleKey) ?? defaultFontScale;
     fontScaleNotifier.value = saved.clamp(0.85, 1.4).toDouble();
     _askBeforeReceive = preferences.getBool(_askReceiveKey) ?? false;
+    _recentAlwaysAllow.clear();
+    final rawRecent = preferences.getString(_recentAlwaysAllowKey);
+    if (rawRecent != null) {
+      try {
+        final decoded = jsonDecode(rawRecent);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (k is String && v is String && k.isNotEmpty && v.isNotEmpty) {
+              _recentAlwaysAllow[k] = v;
+            }
+          });
+        }
+      } catch (_) {}
+    }
+  }
+
+  int get recentAlwaysAllowedCount => _recentAlwaysAllow.entries
+      .where((e) => deviceStore.byId(e.key)?.publicKey == e.value)
+      .length;
+
+  bool isRecentAlwaysAllowed(TrustedDevice peer) =>
+      _recentAlwaysAllow[peer.id] == peer.publicKey &&
+      deviceStore.byId(peer.id)?.publicKey == peer.publicKey;
+
+  Future<void> setRecentAlwaysAllow(TrustedDevice peer, bool allow) async {
+    if (allow) {
+      _recentAlwaysAllow[peer.id] = peer.publicKey;
+    } else {
+      _recentAlwaysAllow.remove(peer.id);
+    }
+    notifyListeners();
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(
+        _recentAlwaysAllowKey, jsonEncode(_recentAlwaysAllow));
+  }
+
+  Future<void> clearRecentAlwaysAllow() async {
+    if (_recentAlwaysAllow.isEmpty) return;
+    _recentAlwaysAllow.clear();
+    notifyListeners();
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.remove(_recentAlwaysAllowKey);
   }
 
   /// 接收前询问开关：开启后每个新会话首个文件弹窗确认。
@@ -866,17 +913,28 @@ class AppState extends ChangeNotifier {
   bool _recentPrompt = false;
 
   Future<bool> _allowRecent(TrustedDevice peer) async {
+    if (!_disposed && isRecentAlwaysAllowed(peer)) return true;
     final navigator = navigatorKey.currentState;
     if (_recentPrompt || navigator == null || _disposed) return false;
     _recentPrompt = true;
-    final route = DialogRoute<bool>(
+    final route = DialogRoute<String>(
       context: navigator.context,
       builder: (ctx) => AlertDialog(
         title: const Text('共享「最新」？'),
-        content: Text('允许 ${peer.name} 本次查看最近一小时的文件名、时间和大小，并取回选中的文件？60 秒内未确认将自动拒绝。'),
+        content: Text(
+          '允许 ${peer.name} 查看最近一小时的文件名、时间和大小，并取回选中的文件？'
+          '选择“始终允许”后，以后该电脑可直接查看，可在设置中随时取消。60 秒内未确认将自动拒绝。',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('拒绝')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('允许一次')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'deny'),
+              child: const Text('拒绝')),
+          OutlinedButton(
+              onPressed: () => Navigator.pop(ctx, 'once'),
+              child: const Text('允许一次')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'always'),
+              child: const Text('始终允许')),
         ],
       ),
     );
@@ -884,9 +942,16 @@ class AppState extends ChangeNotifier {
       if (route.isActive) navigator.removeRoute(route);
     });
     try {
-      final allow = await navigator.push(route);
-      return allow == true && !_disposed &&
-          deviceStore.byId(peer.id)?.publicKey == peer.publicKey;
+      final choice = await navigator.push(route);
+      if (_disposed ||
+          deviceStore.byId(peer.id)?.publicKey != peer.publicKey) {
+        return false;
+      }
+      if (choice == 'always') {
+        await setRecentAlwaysAllow(peer, true);
+        return true;
+      }
+      return choice == 'once';
     } finally {
       timeout.cancel();
       _recentPrompt = false;
@@ -1604,6 +1669,11 @@ class AppState extends ChangeNotifier {
     }
     await deviceStore.remove(id);
     _discovered.remove(id);
+    if (_recentAlwaysAllow.remove(id) != null) {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(
+          _recentAlwaysAllowKey, jsonEncode(_recentAlwaysAllow));
+    }
     notifyListeners();
   }
 

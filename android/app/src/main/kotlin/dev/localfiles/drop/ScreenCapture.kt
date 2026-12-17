@@ -10,6 +10,7 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -60,7 +61,7 @@ object ScreenCapture {
         )
     }
 
-    private fun outputDir(): File {
+    internal fun outputDir(): File {
         val dir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             "YuanChuan/截屏录屏",
@@ -69,7 +70,7 @@ object ScreenCapture {
         return dir
     }
 
-    private fun stamp(): String =
+    internal fun stamp(): String =
         SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(Date())
 
     private fun metrics(context: Context): DisplayMetrics {
@@ -221,7 +222,12 @@ class CapturePermissionActivity : Activity() {
         mode = intent.getStringExtra("mode") ?: ScreenCapture.MODE_SHOT
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         try {
-            startActivityForResult(manager.createScreenCaptureIntent(), request)
+            val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                manager.createScreenCaptureIntent()
+            }
+            startActivityForResult(captureIntent, request)
         } catch (_: Throwable) {
             ScreenCapture.onFinished?.invoke(null, mode == ScreenCapture.MODE_RECORD)
             finish()

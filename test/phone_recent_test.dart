@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_file_drop/models/transfer_models.dart';
+import 'package:local_file_drop/services/app_state.dart';
 import 'package:local_file_drop/services/device_store.dart';
 import 'package:local_file_drop/services/identity_service.dart';
 import 'package:local_file_drop/services/platform_gateway.dart';
@@ -123,5 +124,23 @@ void main() {
     });
     expect(count, 1);
     expect(selected!.single.path, file.path);
+  });
+
+  test('「最新」始终允许按设备与公钥钉住并可全部取消', () async {
+    final app = AppState();
+    addTearDown(app.dispose);
+    const peer = TrustedDevice(id: 'pc-1', name: 'PC', publicKey: 'pk-1');
+    const rotated = TrustedDevice(id: 'pc-1', name: 'PC', publicKey: 'pk-2');
+    await app.deviceStore.addOrUpdate(peer);
+
+    expect(app.isRecentAlwaysAllowed(peer), isFalse);
+    await app.setRecentAlwaysAllow(peer, true);
+    expect(app.isRecentAlwaysAllowed(peer), isTrue);
+    expect(app.recentAlwaysAllowedCount, 1);
+    expect(app.isRecentAlwaysAllowed(rotated), isFalse);
+
+    await app.clearRecentAlwaysAllow();
+    expect(app.isRecentAlwaysAllowed(peer), isFalse);
+    expect(app.recentAlwaysAllowedCount, 0);
   });
 }

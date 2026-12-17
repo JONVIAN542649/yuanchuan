@@ -30,6 +30,9 @@ class RemoteLauncher {
         'device': deviceId,
         'otp': otp.otp,
         'passphrase': otp.passphrase,
+        if (otp.fps != null) 'fps': otp.fps,
+        if (otp.width != null) 'width': otp.width,
+        if (otp.height != null) 'height': otp.height,
       });
     } on PlatformException catch (error) {
       toast(error.message ?? '连接失败，请检查电脑防火墙和局域网');

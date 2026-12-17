@@ -416,7 +416,7 @@ class TransferService : Service() {
         var lastTapAt = 0L
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         // 单击要等一下，确认不是双击的第一下。
-        val singleTap = Runnable { ScreenCapture.request(this, ScreenCapture.MODE_SHOT) }
+        val singleTap = Runnable { takeQuickScreenshot() }
         val longPress = Runnable {
             if (!moved) {
                 longPressed = true
@@ -489,6 +489,38 @@ class TransferService : Service() {
         } catch (error: Throwable) {
             removeFloating()
         }
+    }
+
+    private fun takeQuickScreenshot() {
+        val service = ScreenshotAccessibilityService.instance
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || service == null) {
+            ScreenCapture.request(this, ScreenCapture.MODE_SHOT)
+            return
+        }
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val view = floatingView
+        if (view != null) {
+            hidingForScreenshot = true
+            updateFloatingVisibility()
+        }
+        handler.postDelayed({
+            service.captureToFile(ScreenCapture.outputDir(), "截屏_${ScreenCapture.stamp()}.png") { path ->
+                if (view != null) {
+                    hidingForScreenshot = false
+                    updateFloatingVisibility()
+                }
+                if (path != null) {
+                    MainActivity.notifyCaptured(path, false)
+                    android.widget.Toast.makeText(
+                        this,
+                        "截屏已发送到电脑",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    ScreenCapture.request(this, ScreenCapture.MODE_SHOT)
+                }
+            }
+        }, 150)
     }
 
     private fun startCapture(intent: Intent) {
