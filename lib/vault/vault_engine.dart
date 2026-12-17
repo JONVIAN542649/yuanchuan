@@ -195,6 +195,9 @@ class VaultEngine {
 
   _UnlockedSession? _session;
   bool get isUnlocked => _session != null;
+  bool get hasVault =>
+      _headFile.existsSync() ||
+      (_headersDir.existsSync() && _headersDir.listSync().isNotEmpty);
 
   Directory get _headersDir => Directory('${vaultStoreDir.path}/headers');
   Directory get _manifestsDir => Directory('${vaultStoreDir.path}/manifests');
@@ -611,6 +614,7 @@ class VaultEngine {
       final macKey = sodium.randomBytes(32);
       try {
         AtomicFs.writeBytesAtomic(_watermarkKeyFile, protector.protect(macKey));
+        if (_backoffFile.existsSync()) _backoffFile.deleteSync();
         _writeCounterReserve(
             macKey, header.vaultId, mf.writerIncarnation, mf.writerCounter);
         AtomicFs.writeBytesAtomic(
@@ -1701,6 +1705,7 @@ class VaultEngine {
 
       // Commit local keys & vault_store only after full verification + re-encryption succeed.
       AtomicFs.writeBytesAtomic(_watermarkKeyFile, protector.protect(macKey));
+      if (_backoffFile.existsSync()) _backoffFile.deleteSync();
       AtomicFs.writeBytesAtomic(
           _deviceIdentityFile,
           protector.protect(

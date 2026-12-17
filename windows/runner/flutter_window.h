@@ -49,6 +49,9 @@ class FlutterWindow : public Win32Window {
   HICON tray_icon_ = nullptr;
   UINT taskbar_created_msg_ = 0;
   UINT activate_msg_ = 0;
+  bool wts_registered_ = false;
+  bool suppress_next_clipboard_ = false;
+  DWORD vault_clipboard_seq_ = 0;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

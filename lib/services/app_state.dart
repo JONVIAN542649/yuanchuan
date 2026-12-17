@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
+import '../vault/vault_controller.dart';
 import 'auto_sync.dart';
 import 'chat_store.dart';
 import 'device_store.dart';
@@ -144,6 +145,13 @@ class AppState extends ChangeNotifier {
   final IdentityService identityService = IdentityService();
   final PlatformGateway gateway = PlatformGateway();
   final DeviceStore deviceStore = DeviceStore();
+  late final VaultController vaultController = VaultController(
+    onBeforeCopySecret: (secret) {
+      if (gateway.isAndroid) {
+        autoSync.markClipboardKnown(secret);
+      }
+    },
+  );
   TransferManager? _transferManager;
   ChatStore? _chatStore;
   AutoSyncService? _autoSync;
@@ -1134,6 +1142,9 @@ class AppState extends ChangeNotifier {
       case 'clipboard':
         _onClipboardChanged();
         break;
+      case 'session_lock':
+        unawaited(vaultController.lock());
+        break;
     }
   }
 
@@ -1761,6 +1772,7 @@ class AppState extends ChangeNotifier {
     }
     _chatStore?.dispose();
     _autoSync?.stop();
+    vaultController.dispose();
     unawaited(_discovery?.close());
     if (gateway.isAndroid) unawaited(gateway.stopBackgroundService());
     unawaited(_transferManager?.close());

@@ -348,6 +348,56 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "setCaptureProtected" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        runOnUiThread {
+                            if (enabled) {
+                                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                result.success("secure")
+                            } else {
+                                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                result.success("none")
+                            }
+                        }
+                    }
+                    "copyVaultSecret" -> {
+                        val text = call.argument<String>("text")
+                        if (text == null) {
+                            result.error("BAD_ARGS", "text required", null)
+                        } else {
+                            try {
+                                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                val clip = android.content.ClipData.newPlainText("vault", text)
+                                val extras = android.os.PersistableBundle().apply {
+                                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                                }
+                                clip.description.extras = extras
+                                cm.setPrimaryClip(clip)
+                                result.success(true)
+                            } catch (e: Throwable) {
+                                result.error("CLIPBOARD_SET", e.message, null)
+                            }
+                        }
+                    }
+                    "clearVaultClipboard" -> {
+                        try {
+                            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            val sensitive = cm.primaryClipDescription?.extras?.getBoolean(
+                                "android.content.extra.IS_SENSITIVE",
+                                false,
+                            ) == true
+                            if (sensitive) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                    cm.clearPrimaryClip()
+                                } else {
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+                                }
+                            }
+                            result.success(null)
+                        } catch (_: Throwable) {
+                            result.success(null)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
