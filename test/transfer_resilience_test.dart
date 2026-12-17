@@ -20,10 +20,22 @@ class _Gateway extends PlatformGateway {
   final Directory root;
   final Duration readDelay;
   final void Function(int offset)? onReadChunk;
+  bool _hashing = false;
+
+  @override
+  Future<({String hash, int size})> hashItem(TransferItem item) async {
+    _hashing = true;
+    try {
+      return await super.hashItem(item);
+    } finally {
+      _hashing = false;
+    }
+  }
+
 
   @override
   Future<Uint8List> readChunk(TransferItem item, int offset, int length) async {
-    onReadChunk?.call(offset);
+    if (!_hashing) onReadChunk?.call(offset);
     if (readDelay > Duration.zero) await Future<void>.delayed(readDelay);
     return super.readChunk(item, offset, length);
   }
