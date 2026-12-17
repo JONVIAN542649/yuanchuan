@@ -35,6 +35,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('yc_recent_');
     file = await File(p.join(dir.path, '文档.bin')).writeAsBytes([1, 2, 3]);
+    // Windows CI may report the temporary directory through a path alias.
+    file = File(await file.resolveSymbolicLinks());
   });
   tearDown(() => dir.delete(recursive: true));
 
