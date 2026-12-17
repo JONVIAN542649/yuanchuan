@@ -664,6 +664,11 @@ class AppState extends ChangeNotifier {
         endpointFor: endpointFor,
         authorize: _authorize,
         authorizeOffer: _handleIncomingOffer,
+        onLanContact: _onDiscovered,
+        allowRecent: gateway.isAndroid ? _allowRecent : null,
+        sendRecent: gateway.isAndroid ? (peer, items) async {
+          await chatStore.sendFiles(peer, items);
+        } : null,
         onPeerAvatar: (id, avatar) => unawaited(deviceStore.setAvatar(id, avatar)),
         // 只给本次授权的手机签发远控口令。
         onRemoteOtp: Platform.isWindows
@@ -709,13 +714,24 @@ class AppState extends ChangeNotifier {
         identity: identity,
         port: transferManager.serverPort!,
         onDevice: _onDiscovered,
+        isPaired: (device) =>
+            deviceStore.byId(device.id)?.publicKey == device.publicKey,
       );
       await _discovery!.start();
       if (_disposed) {
         await _discovery?.close();
         return;
       }
-      _onlineTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      _onlineTimer = Timer.periodic(const Duration(seconds: 2), (timer) {
+        if (timer.tick % 4 == 0) {
+          for (final endpoint in _discovered.values.toList()) {
+            if (!endpoint.online && endpoint.host.isNotEmpty &&
+                DateTime.now().difference(endpoint.lastSeen) < const Duration(minutes: 3) &&
+                deviceStore.byId(endpoint.device.id) != null) {
+              unawaited(transferManager.probeLan(endpoint));
+            }
+          }
+        }
         _syncTrayIcon();
         // 仅刷新在线状态；保留配对时的地址，广播暂时不可用时仍可尝试直连。
         notifyListeners();
@@ -847,6 +863,37 @@ class AppState extends ChangeNotifier {
   }
 
   /// 接收确认回调（Quick Share 精华）：询问模式下弹窗，60 秒未回应自动拒绝。
+  bool _recentPrompt = false;
+
+  Future<bool> _allowRecent(TrustedDevice peer) async {
+    final navigator = navigatorKey.currentState;
+    if (_recentPrompt || navigator == null || _disposed) return false;
+    _recentPrompt = true;
+    final route = DialogRoute<bool>(
+      context: navigator.context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('共享「最新」？'),
+        content: Text('允许 ${peer.name} 本次查看最近一小时的文件名、时间和大小，并取回选中的文件？60 秒内未确认将自动拒绝。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('拒绝')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('允许一次')),
+        ],
+      ),
+    );
+    final timeout = Timer(const Duration(seconds: 60), () {
+      if (route.isActive) navigator.removeRoute(route);
+    });
+    try {
+      final allow = await navigator.push(route);
+      return allow == true && !_disposed &&
+          deviceStore.byId(peer.id)?.publicKey == peer.publicKey;
+    } finally {
+      timeout.cancel();
+      _recentPrompt = false;
+    }
+  }
+
+  /// 接收确认回调（Quick Share 精华）：询问模式下每个新会话首个文件弹窗确认。
   Future<bool> _handleIncomingOffer(IncomingOffer offer) async {
     if (!_askBeforeReceive) return true;
     final request = ConsentRequest(offer);

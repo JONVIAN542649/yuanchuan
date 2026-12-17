@@ -10,6 +10,7 @@ import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import '../services/app_state.dart';
 import '../services/chat_store.dart';
+import '../services/recent_files.dart';
 import '../services/identity_service.dart';
 import 'media_util.dart';
 
@@ -106,21 +107,6 @@ class MobileFavorites extends StatelessWidget {
       );
 }
 
-typedef RecentFile = ({String path, int size, DateTime time});
-
-List<RecentFile> recentFiles(Iterable<RecentFile> items, DateTime now) {
-  final files = <String, RecentFile>{};
-  for (final item in items) {
-    final age = now.difference(item.time);
-    if (age.isNegative || age >= const Duration(hours: 1)) continue;
-    final previous = files[item.path];
-    if (previous == null || previous.time.isBefore(item.time)) {
-      files[item.path] = item;
-    }
-  }
-  return files.values.toList()..sort((a, b) => b.time.compareTo(a.time));
-}
-
 class RecentDownloads extends StatefulWidget {
   const RecentDownloads(
       {required this.appState, required this.target, super.key});
@@ -158,24 +144,7 @@ class _RecentDownloadsState extends State<RecentDownloads> {
     String? error;
     try {
       final app = widget.appState;
-      final now = DateTime.now();
-      for (final record in app.transferManager.records) {
-        final path = record.savePath;
-        if (path != null &&
-            record.direction == TransferDirection.receiving &&
-            record.status == TransferStatus.completed &&
-            now.difference(record.updatedAt) < const Duration(hours: 1) &&
-            await File(path).exists()) {
-          all.add((path: path, size: record.size, time: record.updatedAt));
-        }
-      }
-      for (final entry in await app.gateway.recentDownloads()) {
-        all.add((
-          path: entry['path'] as String,
-          size: entry['size'] as int,
-          time: DateTime.fromMillisecondsSinceEpoch(entry['time'] as int)
-        ));
-      }
+      all.addAll(await loadRecentFiles(app.gateway, app.transferManager.records));
       if (!await app.gateway.hasStorageAccess()) error = '未开启文件访问权限，仅显示可读取的文件';
     } catch (_) {
       error = '部分文件无法读取，请检查文件访问权限';

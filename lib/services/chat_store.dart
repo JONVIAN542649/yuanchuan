@@ -98,6 +98,16 @@ class ChatStore extends ChangeNotifier {
     return true;
   }
 
+  void reorderFolder(int from, int to) {
+    if (from == to || from < 0 || to < 0 ||
+        from >= _folders.length || to >= _folders.length) {
+      return;
+    }
+    _folders.insert(to, _folders.removeAt(from));
+    unawaited(_saveFavorites());
+    notifyListeners();
+  }
+
   bool renameFolder(String from, String to) {
     final value = to.trim();
     final index = _folders.indexOf(from);

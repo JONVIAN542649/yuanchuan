@@ -290,7 +290,7 @@ public class GameMenu implements Game.GameMenuCallbacks {
         if (game.allowChangeMouseMode) {
             items.add(new StreamToolbar.Action("mouse", "鼠标模式", "触控板按手指移动距离控制光标。绝对触控会把光标移到落指位置。", () -> game.selectMouseMode(dialogScreenContext)));
         }
-        items.add(new StreamToolbar.Action("hud", "性能信息", "显示或隐藏实际渲染帧率和网络往返延迟。", game::toggleHUD));
+        items.add(new StreamToolbar.Action("hud", "性能信息", game.performanceHelp(), game::toggleHUD));
         items.add(new StreamToolbar.Action("keys", "特殊按键", "在画面上显示或隐藏常用的电脑按键。", game::toggleKeyboardController));
         items.add(new StreamToolbar.Action("shortcuts", "组合键", "选择一组快捷键发送给电脑，例如 Alt + F4。", this::showSpecialKeysMenu));
         items.add(new StreamToolbar.Action("tasks", "任务管理器", null, () -> sendKeys(new short[]{

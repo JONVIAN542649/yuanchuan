@@ -13,12 +13,16 @@ class DiscoveryService {
   DiscoveryService({
     required this.identity,
     required this.onDevice,
+    this.isPaired,
     this.port = transferPort,
     this.prefixLookup = lookupIpv4Prefixes,
   });
 
   final DeviceIdentity identity;
   final int port;
+  final bool Function(TrustedDevice)? isPaired;
+  final _peers = <String, DateTime>{};
+  final _lastReply = <String, DateTime>{};
   final void Function(DiscoveredDevice device) onDevice;
 
   /// 可注入：返回本机 IPv4 → 前缀长度；测试可替掉。
@@ -65,18 +69,16 @@ class DiscoveryService {
       await _refreshPrefixes();
     }
     _announceCount++;
-    final payload = utf8.encode(jsonEncode({
-      'app': 'LocalFileDrop',
-      'version': 1,
-      'id': identity.id,
-      'name': identity.name,
-      'publicKey': identity.publicKeyBase64,
-      'port': port,
-      'platform': Platform.operatingSystem,
-    }));
+    final payload = _announcement();
     final targets = <String, InternetAddress>{
       '255.255.255.255': InternetAddress('255.255.255.255'),
     };
+    // Maintain unicast discovery when a hotspot drops broadcasts in one direction.
+    final now = DateTime.now();
+    _peers.removeWhere((_, seen) => now.difference(seen).inSeconds > 30);
+    for (final host in _peers.keys) {
+      targets[host] = InternetAddress(host);
+    }
     try {
       final interfaces = await NetworkInterface.list(
         includeLoopback: false,
@@ -105,6 +107,17 @@ class DiscoveryService {
     }
   }
 
+  List<int> _announcement({bool reply = false}) => utf8.encode(jsonEncode({
+      'app': 'LocalFileDrop',
+      'version': 1,
+      if (reply) 'reply': true,
+      'id': identity.id,
+      'name': identity.name,
+      'publicKey': identity.publicKeyBase64,
+      'port': port,
+      'platform': Platform.operatingSystem,
+    }));
+
   void _handle(Datagram datagram) {
     try {
       final json =
@@ -117,10 +130,26 @@ class DiscoveryService {
         publicKey: json['publicKey'] as String,
         platform: json['platform'] as String? ?? 'unknown',
       );
+      final port = json['port'] as int;
+      if (port < 1 || port > 65535) return;
+      final host = datagram.address.address;
+      if (_isPrivateIPv4(host) && isPaired?.call(device) == true) {
+        final now = DateTime.now();
+        if (_peers.length < 32 || _peers.containsKey(host)) _peers[host] = now;
+        final last = _lastReply[device.id];
+        if (json['reply'] != true && (last == null || now.difference(last).inSeconds >= 5)) {
+          _lastReply[device.id] = now;
+          try {
+            _socket?.send(_announcement(reply: true), datagram.address, discoveryPort);
+          } on SocketException {
+            // A failed reply must not discard the received announcement.
+          }
+        }
+      }
       onDevice(DiscoveredDevice(
         device: device,
         host: datagram.address.address,
-        port: json['port'] as int,
+        port: port,
         lastSeen: DateTime.now(),
       ));
     } catch (_) {

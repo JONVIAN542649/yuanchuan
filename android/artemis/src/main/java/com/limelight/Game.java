@@ -347,6 +347,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         prefConfig.width = 1920;
         prefConfig.height = 1080;
         prefConfig.fps = 90;
+        prefConfig.videoFormat = PreferenceConfiguration.FormatOption.FORCE_H264;
         prefConfig.bitrate = prefConfig.meteredBitrate = 24000;
         prefConfig.framePacing = PreferenceConfiguration.FRAME_PACING_BALANCED;
         prefConfig.enforceDisplayMode = true;
@@ -678,24 +679,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             }
         } catch (Throwable ignored) {}
 
-// --- latency profile selection ---
-        try {
-            if (prefConfig != null && prefConfig.preferLowerDelays) {
-                // Intermediate: more responsive than Balanced but not 0 µs
-                decoderRenderer.setPreferLowerDelays(true);
-                decoderRenderer.setPreferLowerDelaysTimeoutUs(500);  // 0.5 ms
-                prefConfig.framePacing = PreferenceConfiguration.FRAME_PACING_BALANCED;
-                LimeLog.info("PreferLowerDelays: preferLowerDelays=true, timeout=500us, pacing=BALANCED");
-            } else {
-                // Balanced default
-                decoderRenderer.setPreferLowerDelays(false);
-                decoderRenderer.setPreferLowerDelaysTimeoutUs(2000); // 2 ms
-                prefConfig.framePacing = PreferenceConfiguration.FRAME_PACING_BALANCED;
-                LimeLog.info("Balanced: preferLowerDelays=false, timeout=2000us, pacing=BALANCED");
-            }
-        } catch (Throwable ignored) {}
+        // Keep the decoder on a single presentation path, with one frame of jitter tolerance.
+        decoderRenderer.setPreferLowerDelays(true);
+        decoderRenderer.setPreferLowerDelaysTimeoutUs(2000);
 
-// Don't stream HDR if the decoder can't support it
+        // Don't stream HDR if the decoder can't support it
         if (willStreamHdr && !decoderRenderer.isHevcMain10Hdr10Supported() && !decoderRenderer.isAv1Main10Supported()) {
             willStreamHdr = false;
             Toast.makeText(this, "Decoder does not support HDR10 profile", Toast.LENGTH_LONG).show();
@@ -3986,6 +3974,13 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         // Always exit zoom mode if mouse mode has changed
         isPanZoomMode = false;
         updateZoomButtonAppearance();
+    }
+
+    String performanceHelp() {
+        float hz = getWindowManager().getDefaultDisplay().getRefreshRate();
+        return "顶部显示渲染帧率和网络往返延迟。\n屏幕 " + Math.round(hz) +
+                " Hz · 串流目标 " + Math.round(prefConfig.fps) + " FPS" +
+                (decoderRenderer == null ? "" : decoderRenderer.getStreamSummary());
     }
 
     boolean isHudVisible() {

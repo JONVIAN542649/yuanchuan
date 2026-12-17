@@ -16,6 +16,7 @@ import 'discovery_service.dart';
 import 'identity_service.dart';
 import 'platform_gateway.dart';
 import 'safe_path.dart';
+import 'recent_files.dart';
 import 'secure_channel.dart';
 import 'speed_monitor.dart';
 import 'transfer_history_store.dart';
@@ -79,10 +80,16 @@ class TransferManager extends ChangeNotifier {
     this.authorizeOffer,
     this.onPeerAvatar,
     this.onRemoteOtp,
+    this.onLanContact,
+    this.allowRecent,
+    this.sendRecent,
     this.readTimeout = defaultReadTimeout,
     TransferHistoryStore? historyStore,
   }) : historyStore = historyStore ?? TransferHistoryStore();
 
+  final void Function(DiscoveredDevice peer)? onLanContact;
+  final Future<bool> Function(TrustedDevice peer)? allowRecent;
+  final Future<void> Function(DiscoveredDevice peer, List<TransferItem> files)? sendRecent;
   final DeviceIdentity identity;
   final PlatformGateway gateway;
   final DeviceStore deviceStore;
@@ -650,6 +657,7 @@ class TransferManager extends ChangeNotifier {
     control.channel = channel;
     try {
       await channel.sendJson('offer', {
+        'listenPort': serverPort,
         'id': item.id,
         'name': item.name,
         'relativePath': item.relativePath,
@@ -838,7 +846,23 @@ class TransferManager extends ChangeNotifier {
       );
       while (true) {
         final message = await channel.read(timeout: _idleConnectionTimeout);
+        final trusted = deviceStore.byId(channel.peerId);
+        final privatePeer = !fromRelay && isPrivateLan(socket.remoteAddress) &&
+            trusted != null && trusted.publicKey == base64Encode(channel.peerPublicKey);
+        final port = message.header['listenPort'];
+        final peer = privatePeer && port is int && port > 0 && port <= 65535
+            ? DiscoveredDevice(device: trusted, host: socket.remoteAddress.address,
+                port: port, lastSeen: DateTime.now()) : null;
+        if (peer != null) onLanContact?.call(peer);
         switch (message.type) {
+          case 'recentList':
+            if (peer == null || allowRecent == null || sendRecent == null ||
+                !await allowRecent!(peer.device)) {
+              await channel.sendJson('error', {'message': '手机未允许查看最新文件，请在手机打开原传并确认'});
+              return;
+            }
+            await _serveRecent(channel, peer);
+            return;
           case 'offer':
             await _receiveFile(channel, message.header);
             break;
@@ -878,6 +902,82 @@ class TransferManager extends ChangeNotifier {
     } catch (error) {
       debugPrint('连接处理失败：$error');
     } finally {
+      await _closeChannel(channel);
+    }
+  }
+
+  Future<void> _serveRecent(SecureChannel channel, DiscoveredDevice peer) async {
+    try {
+      final selection = RecentSelection(await loadRecentFiles(gateway, records));
+      final entries = selection.entries;
+      for (var start = 0; start < entries.length; start += 200) {
+        await channel.sendJson('recentPage', {
+          'items': entries.skip(start).take(200).toList(),
+        });
+      }
+      await channel.sendJson('recentEnd', {'access': await gateway.hasStorageAccess()});
+      final choice = await channel.read(timeout: const Duration(minutes: 3));
+      if (choice.type != 'recentGet') return;
+      final files = await selection.resolve((choice.header['ids'] as List).cast<String>());
+      if (deviceStore.byId(peer.device.id)?.publicKey != peer.device.publicKey) return;
+      await sendRecent!(peer, files);
+      await channel.sendJson('recentQueued');
+    } on FileSystemException {
+      await channel.sendJson('error', {'message': '手机文件无法读取，请检查权限'});
+    } on StateError catch (e) {
+      await channel.sendJson('error', {'message': e.message});
+    }
+  }
+
+  Future<int> browseRecent(String deviceId,
+      Future<List<String>> Function(List<RecentEntry>, bool) choose) async {
+    final channel = await _openSenderChannel(deviceId, directOnly: true);
+    if (channel == null) throw StateError('无法直连手机，请确认原传已打开并连接同一热点或局域网');
+    try {
+      if (!isPrivateLan(channel.socket.remoteAddress)) throw StateError('仅支持局域网直连');
+      await channel.sendJson('recentList', {'listenPort': serverPort});
+      final files = <RecentEntry>[];
+      while (true) {
+        final reply = await channel.read(timeout: const Duration(seconds: 75));
+        if (reply.type == 'recentEnd') {
+          final ids = await choose(files, reply.header['access'] == true);
+          if (ids.isEmpty) return 0;
+          await channel.sendJson('recentGet', {'ids': ids});
+          final answer = await channel.read(timeout: const Duration(seconds: 30));
+          if (answer.type != 'recentQueued') throw StateError(answer.header['message'] ?? '手机未能发送，请刷新');
+          return ids.length;
+        }
+        if (reply.type != 'recentPage') {
+          final message = reply.header['message'];
+          throw StateError(message == '不支持的操作' ? '请先更新手机端原传' : message ?? '手机拒绝了请求');
+        }
+        for (final item in reply.header['items'] as List) {
+          files.add((id: item['id'] as String, name: item['name'] as String,
+            size: item['size'] as int, time: DateTime.fromMillisecondsSinceEpoch(item['time'] as int)));
+        }
+      }
+    } finally {
+      await _closeChannel(channel);
+    }
+  }
+
+  final _probing = <String>{};
+  Future<void> probeLan(DiscoveredDevice endpoint) async {
+    final id = endpoint.device.id;
+    if (!_probing.add(id)) return;
+    SecureChannel? channel;
+    try {
+      channel = await _openSenderChannel(id, directOnly: true);
+      if (channel == null || !isPrivateLan(channel.socket.remoteAddress)) return;
+      await channel.sendJson('ping', {'listenPort': serverPort});
+      final response = await channel.read(timeout: const Duration(seconds: 3));
+      if (response.type == 'pong' && endpointFor(id)?.host == endpoint.host) {
+        onLanContact?.call(endpoint.copyWith(lastSeen: DateTime.now()));
+      }
+    } catch (_) {
+      // Discovery continues while the device is away.
+    } finally {
+      _probing.remove(id);
       await _closeChannel(channel);
     }
   }
@@ -1365,7 +1465,7 @@ class TransferManager extends ChangeNotifier {
       if (channel == null || !isPrivateLan(channel.socket.remoteAddress)) {
         return (host: null, otp: null, passphrase: null, error: '请让两台设备连接同一局域网或热点');
       }
-      await channel.sendJson('remoteOtp', const {});
+      await channel.sendJson('remoteOtp', {'listenPort': serverPort});
       final reply = await channel.read(timeout: const Duration(seconds: 20));
       if (reply.type != 'remoteOtpResult') {
         return (host: null, otp: null, passphrase: null, error: '电脑上的原传版本太旧，请先更新电脑端');

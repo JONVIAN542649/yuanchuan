@@ -92,6 +92,9 @@ class RemoteDesktopService extends ChangeNotifier {
         'origin_web_ui_allowed = pc',
         'address_family = ipv4',
         'upnp = disabled',
+        // Apollo selects the hardware encoder compatible with the display adapter.
+        'qsv_preset = faster',
+        'nvenc_preset = 1',
         'lan_encryption_mode = 1',
         'file_state = yuan_state.json',
         'sunshine_name = ${_safeName()}',

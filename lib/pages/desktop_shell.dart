@@ -24,6 +24,7 @@ import '../theme/app_theme.dart';
 import 'devices_page.dart' show showPairingDialog, firewallBanner;
 import 'image_viewer.dart';
 import 'media_util.dart';
+import 'phone_recent_dialog.dart';
 import 'netdisk_page.dart';
 import 'settings_page.dart';
 import 'update_page.dart';
@@ -2003,6 +2004,15 @@ class _ChatHeader extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (device.device.platform != 'windows')
+                  _IconAction(
+                    icon: Icons.folder_open_rounded,
+                    tooltip: '手机最新',
+                    onTap: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => PhoneRecentDialog(appState: appState, device: device),
+                    ),
+                  ),
                 _UnusedButton(appState: appState, device: device),
                 Builder(
               builder: (buttonContext) => _IconAction(
@@ -2875,11 +2885,18 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
       position: RelativeRect.fromRect(
           Rect.fromPoints(position, position), Offset.zero & overlay.size),
       items: const [
+        PopupMenuItem(value: 'up', child: Text('上移')),
+        PopupMenuItem(value: 'down', child: Text('下移')),
         PopupMenuItem(value: 'rename', child: Text('重命名')),
         PopupMenuItem(value: 'delete', child: Text('删除文件夹')),
       ],
     );
     if (!mounted || action == null) return;
+    if (action == 'up' || action == 'down') {
+      final from = store.favoriteFolders.indexOf(name);
+      store.reorderFolder(from, from + (action == 'up' ? -1 : 1));
+      return;
+    }
     if (action == 'rename') {
       final next = await _askName('重命名', initial: name);
       if (next == null || next.trim().isEmpty) return;
@@ -2988,21 +3005,34 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
                         padding: const EdgeInsets.symmetric(vertical: 8),
                         child: Divider(height: 1, color: context.line),
                       ),
-                    for (final name in store.favoriteFolders)
-                      DragTarget<String>(
-                        onAcceptWithDetails: (details) =>
-                            store.moveToFolder(details.data, name),
-                        builder: (context, candidates, _) => _FolderTile(
-                          icon: Icons.folder_outlined,
-                          label: name,
-                          count: _countIn(name),
-                          selected: _folder == name,
-                          highlighted: candidates.isNotEmpty,
-                          onTap: () => setState(() => _folder = name),
-                          onSecondary: (position) =>
-                              unawaited(_folderMenu(name, position)),
-                        ),
-                      ),
+                    ReorderableListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      buildDefaultDragHandles: false,
+                      itemCount: store.favoriteFolders.length,
+                      onReorderItem: store.reorderFolder,
+                      itemBuilder: (context, index) {
+                        final name = store.favoriteFolders[index];
+                        return ReorderableDragStartListener(
+                          key: ValueKey(name),
+                          index: index,
+                          child: DragTarget<String>(
+                            onAcceptWithDetails: (details) =>
+                                store.moveToFolder(details.data, name),
+                            builder: (context, candidates, _) => _FolderTile(
+                              icon: Icons.folder_outlined,
+                              label: name,
+                              count: _countIn(name),
+                              selected: _folder == name,
+                              highlighted: candidates.isNotEmpty,
+                              onTap: () => setState(() => _folder = name),
+                              onSecondary: (position) =>
+                                  unawaited(_folderMenu(name, position)),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                   ],
                 ),
               ),

@@ -200,7 +200,7 @@ final class StreamToolbar extends LinearLayout {
     }
 
     private void help(Action action) {
-        builder().setTitle(action.label).setMessage(action.help)
+        builder().setTitle(action.label).setMessage(action.id.equals("hud") ? game.performanceHelp() : action.help)
                 .setPositiveButton(android.R.string.ok, null).show();
     }
 

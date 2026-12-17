@@ -92,6 +92,24 @@ void main() {
     }
   });
 
+  test('收藏夹移动顺序会持久化，移到边界外不改变顺序', () async {
+    for (final name in ['A', 'B', 'C']) {
+      senderStore.createFolder(name);
+    }
+    senderStore.reorderFolder(0, 2);
+    senderStore.reorderFolder(0, -1);
+    senderStore.reorderFolder(2, 3);
+    expect(senderStore.favoriteFolders, ['B', 'C', 'A']);
+    await senderStore.flush();
+    final restored = ChatStore(transferManager: sender);
+    await restored.load();
+    expect(restored.favoriteFolders, ['B', 'C', 'A']);
+    restored.reorderFolder(2, 0);
+    expect(restored.favoriteFolders, ['A', 'B', 'C']);
+    await restored.flush();
+    restored.dispose();
+  });
+
   test('文字聊天两端消息对齐并自动标记状态', () async {
     await senderStore.sendText(endpoint, '你好，原传聊天！');
     await waitUntil(() =>
