@@ -26,6 +26,7 @@ dependencies:
   win32: ^5.5.0
   desktop_webview_window: ^0.4.3
   ffi: ^2.0.0
+  unorm_dart: ^0.3.4
 
 dev_dependencies:
   flutter_test:

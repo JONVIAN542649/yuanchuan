@@ -23,6 +23,13 @@
 - 原传用 Dart 重新实现（`lib/services/netdisk/`），不包含云析的任何程序文件，
   由原传自行维护，不跟随上游更新。
 
+## libsodium 1.0.20（密码保险箱核心原语，Phase 0）
+
+- 来源：https://github.com/jedisct1/libsodium/releases/download/1.0.20-RELEASE/libsodium-1.0.20-msvc.zip
+- 许可证：ISC License
+- 原压缩包 `libsodium-1.0.20-msvc.zip` SHA-256：`2FF97F9E3F5B341BDC808E698057BEA1AE454F99E29FF6F9B62E14D0EB1B1BAA`
+- 提取文件 `third_party/libsodium/windows/x64/libsodium.dll`（`x64/Release/v143/dynamic/libsodium.dll`）SHA-256：`F1B56EB55A86EDEE37A2614C8BD38272AC325EC6FA6FA7A4088A4D1A42815C4C`
+
 ---
 
 因为原传分发了以上 GPL-3.0 组件，原传本身也以 GPL-3.0 开源（见 LICENSE）。
