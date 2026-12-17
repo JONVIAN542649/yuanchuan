@@ -33,6 +33,7 @@ class NdTask {
   String? error;
 
   DirectLink? _link;
+  NetdiskFile? _savedFile;
   DateTime? _linkAt;
   List<_Chunk> _chunks = [];
   final List<HttpClient> _clients = [];
@@ -261,6 +262,16 @@ class NetdiskDownloader extends ChangeNotifier {
     _pump();
   }
 
+  void resumeSaved(NdTask task, NetdiskFile saved) {
+    if (task.state != NdTaskState.failed || task.session.platform != NetdiskPlatform.baidu ||
+        !BaiduProvider.matchesSavedFile(task.file, saved)) {
+      return;
+    }
+    task._savedFile = saved;
+    task._link = null;
+    resume(task);
+  }
+
   void resume(NdTask task) {
     if (task._removing || !tasks.contains(task)) return;
     if (task.state != NdTaskState.paused && task.state != NdTaskState.failed) {
@@ -327,8 +338,11 @@ class NetdiskDownloader extends ChangeNotifier {
           : DateTime.now().difference(task._linkAt!);
       // 直链一般几个小时内有效，超过 1 小时重新取。
       if (task._link == null || linkAge == null || linkAge.inMinutes > 60) {
-        task._link =
-            await provider(task.session.platform).link(task.session, task.file);
+        final service = provider(task.session.platform);
+        final saved = task._savedFile;
+        task._link = saved != null && service is BaiduProvider
+            ? await service.savedLink(task.file, saved)
+            : await service.link(task.session, task.file);
         task._linkAt = DateTime.now();
       }
       if (task._stop) return;

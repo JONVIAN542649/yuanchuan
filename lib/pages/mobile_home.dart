@@ -11,6 +11,7 @@ import '../theme/app_theme.dart';
 import 'devices_page.dart' show openChat;
 import '../services/update_service.dart';
 import 'settings_page.dart';
+import 'mobile_library.dart';
 import 'update_page.dart';
 
 /// 手机主页（Grok 风格）：大号衬线问候 + 快速发送 + 设备会话列表。
@@ -102,6 +103,13 @@ class _MobileHomeState extends State<MobileHome> {
                                 color: context.ink)),
                         const Spacer(),
                         IconButton(
+                          tooltip: '收藏夹',
+                          onPressed: () => Navigator.push(context, MaterialPageRoute<void>(
+                            builder: (_) => MobileFavorites(appState.chatStore),
+                          )),
+                          icon: Icon(Icons.bookmark_border_rounded, color: context.ink),
+                        ),
+                        IconButton(
                           tooltip: '设置',
                           onPressed: () => _openSettings(context),
                           icon: Icon(Icons.tune_rounded, color: context.ink),
@@ -157,12 +165,11 @@ class _MobileHomeState extends State<MobileHome> {
                     ),
                   ),
                 ),
-                if (devices.isNotEmpty)
-                  SliverToBoxAdapter(
-                    child: _QuickSend(
-                        appState: appState,
-                        target: online.isNotEmpty ? online.first : devices.first),
-                  ),
+                SliverToBoxAdapter(
+                  child: _QuickSend(
+                      appState: appState,
+                      target: online.isNotEmpty ? online.first : devices.firstOrNull),
+                ),
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(24, 30, 24, 10),
@@ -218,9 +225,11 @@ class _QuickSend extends StatelessWidget {
   const _QuickSend({required this.appState, required this.target});
 
   final AppState appState;
-  final DiscoveredDevice target;
+  final DiscoveredDevice? target;
 
   Future<void> _send(BuildContext context, bool images) async {
+    final target = this.target;
+    if (target == null) return;
     final items = images
         ? await appState.gateway.pickImages()
         : await appState.gateway.pickFiles();
@@ -234,7 +243,7 @@ class _QuickSend extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 两个圆角小方块按钮：图标 + 文字横排，不再占一大块。
+
     Widget button(IconData icon, String label, VoidCallback onTap) => Pressable(
           scale: 0.94,
           onTap: onTap,
@@ -263,12 +272,18 @@ class _QuickSend extends StatelessWidget {
         );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24),
-      child: Row(
+      child: Wrap(
+        runSpacing: 8,
         children: [
-          button(Icons.photo_outlined, '照片',
+          if (target != null) button(Icons.photo_outlined, '照片',
               () => unawaited(_send(context, true))),
-          button(Icons.insert_drive_file_outlined, '文件',
+          if (target != null) button(Icons.insert_drive_file_outlined, '文件',
               () => unawaited(_send(context, false))),
+          button(Icons.folder_open_rounded, '最新', () => Navigator.push(
+            context, MaterialPageRoute<void>(
+              builder: (_) => RecentDownloads(appState: appState, target: target),
+            ),
+          )),
         ],
       ),
     );

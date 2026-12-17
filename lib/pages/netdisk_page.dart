@@ -12,11 +12,11 @@ import '../services/netdisk/downloader.dart';
 import '../services/netdisk/web_login.dart';
 import '../theme/app_theme.dart';
 
-Future<void> _showWebsite(BuildContext context, NetdiskPlatform platform) async {
+Future<void> _showWebsite(BuildContext context, NetdiskPlatform platform, {String? shareId}) async {
   String message;
   try {
-    await NetdiskWebLogin.openForVerify(platform);
-    message = '网页已关闭。完成验证后可点击重试或刷新。';
+    await NetdiskWebLogin.openForVerify(platform, shareId: shareId);
+    message = '网页已关闭，请重试或刷新。';
   } catch (error) {
     message = error is NetdiskException ? error.message : '打开网页失败：$error';
   }
@@ -25,11 +25,11 @@ Future<void> _showWebsite(BuildContext context, NetdiskPlatform platform) async 
   }
 }
 
-Widget _verifyButton(BuildContext context, NetdiskPlatform platform, {bool verify = true}) =>
+Widget _verifyButton(BuildContext context, NetdiskPlatform platform, {bool verify = true, String? shareId}) =>
     TextButton.icon(
-      onPressed: () => _showWebsite(context, platform),
+      onPressed: () => _showWebsite(context, platform, shareId: shareId),
       icon: const Icon(Icons.open_in_new_rounded, size: 16),
-      label: Text(verify ? '去网页验证' : '打开网页版查看'),
+      label: Text(verify ? (shareId == null ? '检查登录' : '打开分享页') : '打开网页版查看'),
     );
 
 /// 电脑端“下载”页：粘贴百度 / 夸克 / 迅雷分享链接 → 选文件 → 多线程下载。
@@ -290,7 +290,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
                   style: TextStyle(color: Theme.of(context).colorScheme.error))),
               if (parseShareLink(_link.text)?.platform == NetdiskPlatform.baidu &&
                   BaiduProvider.needsVerification(_error!))
-                _verifyButton(context, NetdiskPlatform.baidu),
+                _verifyButton(context, NetdiskPlatform.baidu, shareId: parseShareLink(_link.text)?.shareId),
             ]),
           ),
         Expanded(
@@ -573,7 +573,10 @@ class _NetdiskPageState extends State<NetdiskPage> {
           const SizedBox(width: 8),
           if (failed && task.session.platform == NetdiskPlatform.baidu &&
               BaiduProvider.needsVerification(detail))
-            _verifyButton(context, NetdiskPlatform.baidu),
+            TextButton(
+              onPressed: () => _openBaiduTask(task),
+              child: const Text('打开分享页'),
+            ),
           if (running)
             IconButton(
               tooltip: '暂停',
@@ -601,6 +604,49 @@ class _NetdiskPageState extends State<NetdiskPage> {
         ],
       ),
     );
+  }
+
+  Future<void> _openBaiduTask(NdTask task) async {
+    final open = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('在百度网盘打开原分享'),
+        content: Text('如网页能正常转存，请将“${task.file.name}”直接保存到“我的网盘 / $netdiskTempDir”，保持文件名不变。关闭网页后可继续下载。手动保存的文件会保留。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('已转存')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('打开分享页')),
+        ],
+      ),
+    );
+    if (!mounted || open == null) return;
+    try {
+      if (open) {
+        await NetdiskWebLogin.openForVerify(NetdiskPlatform.baidu, shareId: task.session.shareId);
+      }
+      if (!mounted || task.state != NdTaskState.failed) return;
+      final files = await _dl.provider(NetdiskPlatform.baidu).listTemp('/$netdiskTempDir');
+      final matches = files.where((item) => BaiduProvider.matchesSavedFile(task.file, item));
+      if (matches.length != 1) {
+        throw NetdiskException('未找到同名且大小一致的文件。请检查转存位置，或点击重试。');
+      }
+      if (!mounted) return;
+      final saved = matches.single;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('使用网盘中的文件继续下载？'),
+          content: Text('${saved.id}\n${formatBytes(saved.size)}\n请确认这是刚保存的文件。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('继续下载')),
+          ],
+        ),
+      );
+      if (mounted && ok == true) _dl.resumeSaved(task, saved);
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+    }
   }
 
   String _shortDir(String path) {
@@ -854,7 +900,7 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
   Future<void> _delete() async {
     final files = _files;
     if (files == null) return;
-    final chosen = files.where((f) => _checked.contains(f.id)).toList();
+    final chosen = files.where((f) => !f.protected && _checked.contains(f.id)).toList();
     if (chosen.isEmpty) return;
     final ok = await showDialog<bool>(
       context: context,
@@ -883,10 +929,11 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
       if (mounted) await _load();
     } catch (error) {
       if (mounted) {
-        setState(() {
-          _loading = false;
-          _error = error is NetdiskException ? error.message : '$error';
-        });
+        final message = error is NetdiskException ? error.message : '$error';
+        await _load();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+        }
       }
     }
   }
@@ -894,7 +941,8 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
   @override
   Widget build(BuildContext context) {
     final files = _files ?? const <NetdiskFile>[];
-    final all = files.isNotEmpty && files.every((f) => _checked.contains(f.id));
+    final selectable = files.where((f) => !f.protected);
+    final all = selectable.isNotEmpty && selectable.every((f) => _checked.contains(f.id));
     return AlertDialog(
       title: const Text('清理网盘'),
       content: SizedBox(
@@ -925,11 +973,11 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
               children: [
                 Checkbox(
                   value: all,
-                  onChanged: files.isEmpty || _loading
+                  onChanged: selectable.isEmpty || _loading
                       ? null
                       : (v) => setState(() {
                             if (v == true) {
-                              _checked.addAll(files.map((f) => f.id));
+                              _checked.addAll(selectable.map((f) => f.id));
                             } else {
                               _checked.clear();
                             }
@@ -1003,7 +1051,7 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
                                     dense: true,
                                     leading: Checkbox(
                                       value: _checked.contains(file.id),
-                                      onChanged: (v) => setState(() {
+                                      onChanged: file.protected ? null : (v) => setState(() {
                                         if (v == true) {
                                           _checked.add(file.id);
                                         } else {
@@ -1030,7 +1078,7 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
                                         ),
                                       ],
                                     ),
-                                    subtitle: file.isDir
+                                    subtitle: file.protected ? const Text("系统目录，仅可进入") : file.isDir
                                         ? null
                                         : Text(formatBytes(file.size)),
                                     trailing: file.isDir

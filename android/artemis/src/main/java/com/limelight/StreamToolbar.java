@@ -44,9 +44,9 @@ final class StreamToolbar extends LinearLayout {
         }
     }
 
-    private enum Page { COMMON, ALL, EDIT, CLOSED }
-    private static final int ACCENT = 0xff9be5ff;
-    private static final int PANEL = 0xed19212e;
+    private enum Page { COMMON, CLOSED }
+    private boolean dark;
+    private AlertDialog dialog;
     private static final int ROW = 38;
     private static final String PINNED = "pinned";
     private final Game game;
@@ -75,7 +75,7 @@ final class StreamToolbar extends LinearLayout {
         if (pinned.removeAll(Arrays.asList("selectionToPhone", "copyToPhone"))) pinned.add("copy");
         if (pinned.removeAll(Arrays.asList("pasteToPc", "copyToPc"))) pinned.add("paste");
         setOrientation(VERTICAL);
-        setBackground(shape(PANEL, 8));
+        updateTheme();
         setElevation(dp(3));
         setClickable(true);
         handle = new Icon("menu", "菜单");
@@ -120,15 +120,17 @@ final class StreamToolbar extends LinearLayout {
         return drawable;
     }
 
-    private TextView text(String value, int size, int color) {
-        TextView label = new TextView(game);
-        label.setGravity(Gravity.CENTER);
-        label.setText(value);
-        label.setTextSize(size);
-        label.setTextColor(color);
-        label.setSingleLine(true);
-        label.setBackgroundResource(android.R.drawable.list_selector_background);
-        return label;
+    private void updateTheme() {
+        int mode = getResources().getConfiguration().uiMode;
+        dark = (mode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        setBackground(shape(dark ? 0xff191919 : Color.WHITE, 12));
+    }
+
+    @Override protected void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        updateTheme();
+        show(page);
     }
 
     private final class Icon extends View {
@@ -148,7 +150,15 @@ final class StreamToolbar extends LinearLayout {
 
         void setIcon(String id, boolean active) {
             path = PathParser.createPathFromPathData(iconPath(id));
-            paint.setColor(active ? ACCENT : Color.WHITE);
+            setSelected(active);
+            paint.setColor(active == dark ? 0xff171717 : Color.WHITE);
+            if (active) {
+                int pad = dp(4);
+                setBackground(new android.graphics.drawable.InsetDrawable(
+                        shape(dark ? Color.WHITE : 0xff171717, 8), pad));
+            } else {
+                setBackgroundResource(android.R.drawable.list_selector_background);
+            }
             invalidate();
         }
 
@@ -176,104 +186,127 @@ final class StreamToolbar extends LinearLayout {
             case "keys": return "M3 5H21V19H3ZM8 14L12 10L16 14";
             case "shortcuts": return "M8 8H5A3 3 0 1 1 8 5V19A3 3 0 1 1 5 16H19A3 3 0 1 1 16 19V5A3 3 0 1 1 19 8Z";
             case "tasks": return "M3 3H21V21H3ZM7 16V11M12 16V7M17 16V13";
-            case "pad": return "M7 6H17Q21 6 22 17Q22 22 16 16H8Q2 22 2 17Q3 6 7 6ZM5 11H9M7 9V13M15 12h.3M18 10h.3";
-            case "sensitivity": return "M3 7H8M12 7H21M3 17H13M17 17H21M8 5H12V9H8ZM13 15H17V19H13Z";
+            case "more": return "M3 7H8M12 7H21M3 17H13M17 17H21M8 5H12V9H8ZM13 15H17V19H13Z";
             case "commands": return "M3 4H21V20H3ZM7 9L10 12L7 15M13 15H17";
             case "disconnect": return "M10 3H4V21H10M10 12H21M16 7L21 12L16 17";
             case "quit": return "M12 2V12M6 6A9 9 0 1 0 18 6";
-            case "edit": return "M4 16L17 3L21 7L8 20L3 21ZM14 6L18 10";
-            case "back": return "M10 5L3 12L10 19M3 12H21";
             default: return "M4 12H5M11 12H12M18 12H19";
         }
     }
 
+    private AlertDialog.Builder builder() {
+        return new AlertDialog.Builder(game, dark ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert);
+    }
+
+    private void help(Action action) {
+        builder().setTitle(action.label).setMessage(action.help)
+                .setPositiveButton(android.R.string.ok, null).show();
+    }
+
+    private void run(Action action) {
+        action.run.run();
+        if (!game.isFinishing()) show(page);
+    }
+
     void toggleAll() {
-        show(page == Page.ALL || page == Page.EDIT ? Page.COMMON : Page.ALL);
+        if (dialog != null && dialog.isShowing()) {
+            dialog.dismiss();
+            return;
+        }
+        openMenu(false);
+    }
+
+    private void openMenu(boolean editing) {
+        AlertDialog.Builder builder = builder();
+        Context themed = builder.getContext();
+        ScrollView list = new ScrollView(themed);
+        LinearLayout content = new LinearLayout(themed);
+        content.setOrientation(VERTICAL);
+        list.addView(content);
+        for (Action action : actions.get()) {
+            LinearLayout row = new LinearLayout(themed);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(20), 0, dp(12), 0);
+            TextView label;
+            if (editing) {
+                CheckBox check = new CheckBox(themed);
+                check.setChecked(pinned.contains(action.id));
+                check.setOnCheckedChangeListener((v, checked) -> {
+                    if (checked) pinned.add(action.id);
+                    else pinned.remove(action.id);
+                    settings.edit().putStringSet(PINNED, new HashSet<>(pinned)).apply();
+                    show(page);
+                });
+                label = check;
+            } else {
+                label = new TextView(themed);
+                label.setGravity(Gravity.CENTER_VERTICAL);
+                label.setBackgroundResource(android.R.drawable.list_selector_background);
+                label.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    post(() -> run(action));
+                });
+            }
+            String title = action.id.equals("hud") && !editing
+                    ? (game.isHudVisible() ? "隐藏性能信息" : "显示性能信息") : action.label;
+            label.setText(title);
+            label.setTextColor(dark ? Color.WHITE : 0xff171717);
+            label.setTextSize(16);
+            row.addView(label, new LayoutParams(0, dp(48), 1));
+            if (action.help != null) {
+                TextView info = new TextView(themed);
+                info.setText("?");
+                info.setGravity(Gravity.CENTER);
+                int ink = dark ? 0xffd6d6d6 : 0xff545454;
+                info.setTextColor(ink);
+                GradientDrawable circle = shape(Color.TRANSPARENT, 11);
+                circle.setStroke(dp(1), ink);
+                info.setBackground(new android.graphics.drawable.InsetDrawable(circle, dp(13)));
+                info.setContentDescription(action.label + "说明");
+                info.setOnClickListener(v -> help(action));
+                row.addView(info, new LayoutParams(dp(48), dp(48)));
+            }
+            content.addView(row);
+        }
+        builder.setTitle(editing ? "选择左侧常用项" : "更多操作")
+                .setView(list).setPositiveButton(editing ? "完成" : "关闭", null);
+        if (!editing) builder.setNeutralButton("自定义常用项", (d, which) -> post(() -> openMenu(true)));
+        dialog = builder.create();
+        dialog.show();
+        android.view.Window window = dialog.getWindow();
+        if (window != null) {
+            window.setGravity(Gravity.CENTER);
+            window.setLayout(Math.min(dp(350), parent.getWidth() - dp(16)),
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
     }
 
     private void show(Page next) {
         page = next;
         rows.removeAllViews();
         footer.removeAllViews();
-        boolean closed = page == Page.CLOSED;
+        boolean closed = next == Page.CLOSED;
         scroll.setVisibility(closed ? GONE : VISIBLE);
         footer.setVisibility(closed ? GONE : VISIBLE);
-        handle.setIcon(closed ? "menu" : "collapse", true);
+        handle.setIcon(closed ? "menu" : "collapse", false);
         handle.setContentDescription(closed ? "展开远控菜单，可拖动" : "收起远控菜单，可拖动");
         if (!closed) {
-            if (page == Page.ALL) {
-                addAction(new Action("edit", "自定义常用项", "选择默认展开的图标。", () -> show(Page.EDIT)));
-            }
             for (Action action : actions.get()) {
-                if (page != Page.COMMON || pinned.contains(action.id) ||
-                        (action.id.equals("zoom") && game.isZoomModeEnabled())) {
-                    addAction(action);
-                }
+                boolean zoom = action.id.equals("zoom") && game.isZoomModeEnabled();
+                if (!pinned.contains(action.id) && !zoom) continue;
+                Icon icon = new Icon(action.id, action.label);
+                icon.setIcon(action.id, zoom || (action.id.equals("hud") && game.isHudVisible()));
+                icon.setOnClickListener(v -> run(action));
+                icon.setOnLongClickListener(v -> { help(action); return true; });
+                rows.addView(icon, new LayoutParams(LayoutParams.MATCH_PARENT, dp(ROW)));
             }
-            if (page == Page.EDIT) {
-                TextView done = text("完成", 14, ACCENT);
-                done.setOnClickListener(v -> show(Page.COMMON));
-                footer.addView(done, new LayoutParams(LayoutParams.MATCH_PARENT, dp(ROW)));
-            } else {
-                boolean common = page == Page.COMMON;
-                Icon more = new Icon(common ? "more" : "back", common ? "全部功能，长按自定义" : "返回常用");
-                more.setOnClickListener(v -> toggleAll());
-                more.setOnLongClickListener(v -> { show(Page.EDIT); return true; });
-                footer.addView(more, new LayoutParams(LayoutParams.MATCH_PARENT, dp(ROW)));
-            }
+            Icon more = new Icon("more", "更多操作");
+            more.setOnClickListener(v -> toggleAll());
+            more.setOnLongClickListener(v -> { openMenu(true); return true; });
+            footer.addView(more, new LayoutParams(LayoutParams.MATCH_PARENT, dp(ROW)));
         }
         resize();
-        scroll.scrollTo(0, 0);
-    }
-
-    private void addAction(Action action) {
-        if (page != Page.EDIT) {
-            Icon icon = new Icon(action.id, action.label);
-            boolean zoom = action.id.equals("zoom");
-            boolean hud = action.id.equals("hud");
-            icon.setIcon(action.id, (zoom && game.isZoomModeEnabled()) || (hud && game.isHudVisible()));
-            icon.setOnClickListener(v -> {
-                action.run.run();
-                if (zoom) show(Page.COMMON);
-                if (hud) icon.setIcon(action.id, game.isHudVisible());
-            });
-            icon.setOnLongClickListener(v -> {
-                new AlertDialog.Builder(game).setTitle(action.label).setMessage(action.help)
-                        .setPositiveButton(android.R.string.ok, null).show();
-                return true;
-            });
-            rows.addView(icon, new LayoutParams(LayoutParams.MATCH_PARENT, dp(ROW)));
-            return;
-        }
-        LinearLayout row = new LinearLayout(game);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(4), 0, dp(4), 0);
-        CheckBox check = new CheckBox(game);
-        check.setText(action.label);
-        check.setTextSize(13);
-        check.setTextColor(Color.WHITE);
-        check.setButtonTintList(android.content.res.ColorStateList.valueOf(ACCENT));
-        check.setChecked(pinned.contains(action.id));
-        check.setOnCheckedChangeListener((view, checked) -> {
-            if (checked) pinned.add(action.id);
-            else pinned.remove(action.id);
-            settings.edit().putStringSet(PINNED, new HashSet<>(pinned)).apply();
-        });
-        row.addView(check, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
-        if (action.help != null) {
-            TextView help = text("?", 13, ACCENT);
-            GradientDrawable circle = shape(Color.TRANSPARENT, 11);
-            circle.setStroke(dp(1), ACCENT);
-            help.setBackground(circle);
-            FrameLayout hitArea = new FrameLayout(game);
-            hitArea.addView(help, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
-            hitArea.setContentDescription(action.label + "说明");
-            hitArea.setOnClickListener(v -> new AlertDialog.Builder(game)
-                    .setTitle(action.label).setMessage(action.help)
-                    .setPositiveButton(android.R.string.ok, null).show());
-            row.addView(hitArea, new LayoutParams(dp(40), LayoutParams.MATCH_PARENT));
-        }
-        rows.addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, dp(ROW)));
     }
 
     private void resize() {
@@ -295,11 +328,6 @@ final class StreamToolbar extends LinearLayout {
         if (scroll.getLayoutParams().height != listHeight) {
             scroll.getLayoutParams().height = listHeight;
             scroll.requestLayout();
-        }
-        int width = dp(page == Page.EDIT ? 194 : ROW);
-        if (getLayoutParams().width != width) {
-            getLayoutParams().width = width;
-            requestLayout();
         }
         position();
     }

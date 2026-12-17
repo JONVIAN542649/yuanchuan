@@ -301,12 +301,26 @@ class XunleiProvider implements NetdiskProvider {
     throw NetdiskException('迅雷验证码刷新后仍然失败');
   }
 
+  static bool protectedFolder(Object? item) {
+    if (jStr(item, 'kind') != 'drive#folder') return false;
+    final params = jMap(item, 'params');
+    for (final fields in [item, params]) {
+      for (final key in ['is_system', 'is_system_folder', 'system_folder']) {
+        if (const {'true', '1'}.contains(jStr(fields, key).toLowerCase())) return true;
+      }
+      if (const {'false', '0'}.contains(jStr(fields, 'can_delete').toLowerCase())) return true;
+      if (jStr(fields, 'folder_type').toUpperCase().contains('SYSTEM')) return true;
+    }
+    return false;
+  }
+
   NetdiskFile _file(Object? item) => NetdiskFile(
         id: jStr(item, 'id'),
         name: jStr(item, 'name'),
         size: jInt(item, 'size'),
         isDir: jStr(item, 'kind') == 'drive#folder',
         parentId: jStr(item, 'parent_id'),
+        protected: protectedFolder(item),
       );
 
   Future<bool> _loggedIn() async =>
@@ -511,13 +525,42 @@ class XunleiProvider implements NetdiskProvider {
 
   @override
   Future<void> deleteTemp(List<NetdiskFile> files) async {
-    if (files.isEmpty) return;
-    await _call(
-        'POST', '$_pan/files:batchDelete', 'POST:/drive/v1/files:batchDelete',
-        body: {
-          'ids': [for (final f in files) f.id],
-          'space': ''
-        });
+    final skipped = await deleteSelection(files, (ids) async {
+      await _call('POST', '$_pan/files:batchDelete', 'POST:/drive/v1/files:batchDelete',
+          body: {'ids': ids, 'space': ''});
+    });
+    if (skipped.isNotEmpty) {
+      throw NetdiskException('已跳过 ${skipped.length} 个受保护项目：${skipped.take(3).join('、')}。可进入目录清理普通文件。');
+    }
+  }
+
+  // 未标记的系统目录也可能被服务端拒绝。只隔离这一类错误，不重试网络或权限错误。
+  static Future<List<String>> deleteSelection(List<NetdiskFile> files,
+      Future<void> Function(List<String>) remove) async {
+    final skipped = <String>[];
+    final regular = <String>[];
+    final folders = <NetdiskFile>[];
+    for (final file in files) {
+      if (file.id.isEmpty || file.protected) {
+        skipped.add(file.name);
+      } else if (file.isDir) {
+        folders.add(file);
+      } else {
+        regular.add(file.id);
+      }
+    }
+    for (var start = 0; start < regular.length; start += 100) {
+      await remove(regular.skip(start).take(100).toList());
+    }
+    for (final folder in folders) {
+      try {
+        await remove([folder.id]);
+      } on NetdiskException catch (error) {
+        if (!error.message.contains('系统文件夹') && !error.message.contains('system_folder')) rethrow;
+        skipped.add(folder.name);
+      }
+    }
+    return skipped;
   }
 
   Future<void> _trash(List<String> ids) async {

@@ -276,7 +276,7 @@ public class GameMenu implements Game.GameMenuCallbacks {
 
     private List<StreamToolbar.Action> actions() {
         List<StreamToolbar.Action> items = new ArrayList<>();
-        items.add(new StreamToolbar.Action("ime", "悬浮键盘", "拖动顶部移动键盘。用电脑输入法打字，按 Win + 空格切换输入法。", game::toggleKeyboard));
+        items.add(new StreamToolbar.Action("ime", "手机键盘", "在手机上选字后发送到电脑。建议在输入法设置里开启悬浮模式。", game::toggleKeyboard));
         items.add(new StreamToolbar.Action("zoom", game.isZoomModeEnabled() ? "返回操控" : "屏幕缩放",
                 "开启后双指缩放、单指平移画面。点返回操控可继续移动鼠标。", game::toggleZoomMode));
         if (dialogScreenContext == game) {
@@ -295,10 +295,6 @@ public class GameMenu implements Game.GameMenuCallbacks {
         items.add(new StreamToolbar.Action("shortcuts", "组合键", "选择一组快捷键发送给电脑，例如 Alt + F4。", this::showSpecialKeysMenu));
         items.add(new StreamToolbar.Action("tasks", "任务管理器", null, () -> sendKeys(new short[]{
                 KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_LSHIFT, KeyboardTranslator.VK_ESCAPE})));
-        if (!game.isOnExternalDisplay()) {
-            items.add(new StreamToolbar.Action("pad", "虚拟手柄", "显示或隐藏触屏游戏手柄。", game::toggleVirtualController));
-        }
-        items.add(new StreamToolbar.Action("sensitivity", "触控灵敏度", "在默认和自定义触控灵敏度之间切换。两者相同时手感相同。", game::switchTouchSensitivity));
         items.add(new StreamToolbar.Action("commands", "主机命令", "只列出电脑预先配置的命令。", this::serverCommands));
         items.add(new StreamToolbar.Action("disconnect", "断开连接", "退出本次连接，电脑端会话可继续使用。", game::disconnect));
         items.add(new StreamToolbar.Action("quit", "终止会话", "请求电脑结束当前串流会话，再次连接时重新启动。", game::quit));

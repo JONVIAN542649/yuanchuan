@@ -358,11 +358,11 @@ class _SettingsPageState extends State<SettingsPage>
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if ((scale - 1.0).abs() > 0.001)
+                    if ((scale - AppState.defaultFontScale).abs() > 0.001)
                       TextButton(
                         style: TextButton.styleFrom(
                             visualDensity: VisualDensity.compact),
-                        onPressed: () => unawaited(state.setFontScale(1.0)),
+                        onPressed: () => unawaited(state.setFontScale(AppState.defaultFontScale)),
                         child: const Text('恢复默认',
                             style: TextStyle(fontSize: 12)),
                       ),

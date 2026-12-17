@@ -177,6 +177,18 @@ public class StreamContainer extends FrameLayout implements SurfaceHolder.Callba
         return commitTextEnabled || super.onCheckIsTextEditor();
     }
 
+    // Some English IMEs send key events instead of commitText(). Keep printable
+    // characters on the UTF-8 path so the host IME does not compose them again.
+    public boolean handleImeKey(android.view.KeyEvent event) {
+        if (!commitTextEnabled || mInputCallbacks == null || event.isCtrlPressed()
+                || event.isAltPressed() || event.isMetaPressed()) return false;
+        int code = event.getUnicodeChar();
+        if (code < 32 || code == 127 || !Character.isValidCodePoint(code)) return false;
+        if (event.getAction() == android.view.KeyEvent.ACTION_UP) return true;
+        return event.getAction() == android.view.KeyEvent.ACTION_DOWN &&
+                mInputCallbacks.handleCommitText(new String(Character.toChars(code)));
+    }
+
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
         if (!commitTextEnabled) {
@@ -187,6 +199,11 @@ public class StreamContainer extends FrameLayout implements SurfaceHolder.Callba
                 | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
         outAttrs.initialSelStart = outAttrs.initialSelEnd = 0;
         return new BaseInputConnection(this, true) {
+            @Override
+            public boolean sendKeyEvent(android.view.KeyEvent event) {
+                return handleImeKey(event) || super.sendKeyEvent(event);
+            }
+
             @Override
             public boolean commitText(CharSequence text, int newCursorPosition) {
                 if (mInputCallbacks == null || !mInputCallbacks.handleCommitText(text)) {

@@ -16,6 +16,18 @@ class BaiduProvider implements NetdiskProvider {
   String? _bdstoken;
   String? _tokenCookie;
 
+  static String sharePage(String shareId) {
+    if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(shareId)) {
+      throw NetdiskException('百度分享链接无效，请重新解析');
+    }
+    return 'https://pan.baidu.com/s/1$shareId';
+  }
+
+  static bool matchesSavedFile(NetdiskFile source, NetdiskFile saved) =>
+      !saved.isDir && saved.size == source.size && saved.name == source.name &&
+      !{'', '.', '..'}.contains(saved.name) && !saved.name.contains('/') &&
+      saved.id == '/$netdiskTempDir/${saved.name}';
+
   static bool needsVerification(String message) =>
       RegExp(r'errno=(9013|9019|8888|-6)\b').hasMatch(message) ||
       message.contains('百度登录已失效') ||
@@ -78,7 +90,9 @@ class BaiduProvider implements NetdiskProvider {
         break;
       case 9013:
       case 9019:
-        message = '百度拒绝转存：这个账号可能需要验证（打开百度网盘网页版看看有没有提示），或者今天转存次数用完了';
+        _bdstoken = null;
+        final reason = jStr(json, 'show_msg').trim();
+        message = '百度拒绝了请求（$fallback）${reason.isEmpty ? '' : '：$reason'}';
         break;
       case 4:
       case 120:
@@ -202,6 +216,9 @@ class BaiduProvider implements NetdiskProvider {
     if (!cookie.contains('BDUSS=')) {
       throw NetdiskException('百度网盘必须登录才能下载，请先在“账号”里登录');
     }
+    if (session.extra['renew'] == '1') {
+      session = await open(ParsedShare(platform, session.shareId, session.pwd), session.pwd);
+    }
     if (session.extra['share_id'] == null) await list(session, '');
     final shareId = session.extra['share_id'] ?? '';
     final uk = session.extra['uk'] ?? '';
@@ -221,10 +238,14 @@ class BaiduProvider implements NetdiskProvider {
           'Cookie': authCookie,
           'User-Agent': _uaWeb,
           'Origin': 'https://pan.baidu.com',
-          'Referer': 'https://pan.baidu.com/s/',
+          'Referer': sharePage(session.shareId),
+          'X-Requested-With': 'XMLHttpRequest',
         },
         form: 'fsidlist=${Uri.encodeQueryComponent('["${file.id}"]')}'
             '&path=${Uri.encodeQueryComponent(dir)}');
+    if (const {9013, 9019}.contains(jInt(transfer, 'errno'))) {
+      session.extra['renew'] = '1';
+    }
     _check(transfer, '转存失败');
     final first = jList(jMap(transfer, 'extra'), 'list');
     final path = first.isEmpty ? '' : jStr(first.first, 'to');
@@ -233,16 +254,19 @@ class BaiduProvider implements NetdiskProvider {
       throw NetdiskException('百度返回的转存位置异常，请在网页版检查文件');
     }
 
-    try {
-      final url = await _locate(path, cookie);
-      return DirectLink(url: url, headers: {
-        'User-Agent': _uaNetdisk,
-        'Cookie': cookie,
-      });
-    } finally {
-      // 直链自带签名，删掉转存文件也能下。
-      unawaited(_delete([path], cookie, bdstoken));
-    }
+    final url = await _locate(path, cookie);
+    return DirectLink(url: url, headers: {
+      'User-Agent': _uaNetdisk,
+      'Cookie': cookie,
+    }, cleanup: () => _delete([path], cookie, bdstoken));
+  }
+
+  // 只使用用户在网页中手动保存并确认的文件，不自动删除。
+  Future<DirectLink> savedLink(NetdiskFile source, NetdiskFile saved) async {
+    if (!matchesSavedFile(source, saved)) throw NetdiskException('转存文件与任务不匹配');
+    final cookie = await _cookie();
+    final url = await _locate(saved.id, cookie);
+    return DirectLink(url: url, headers: {'User-Agent': _uaNetdisk, 'Cookie': cookie});
   }
 
   Future<String> _locate(String path, String cookie) async {

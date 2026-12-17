@@ -130,7 +130,9 @@ class AppState extends ChangeNotifier {
   final bool _startInFloatingBar;
 
   /// 应用内字体缩放。独立于系统字体，避免系统超大字号把布局挤坏。
-  final ValueNotifier<double> fontScaleNotifier = ValueNotifier(1.0);
+  static double get defaultFontScale => Platform.isAndroid ? 0.9 : 1.0;
+  static String? get defaultFontFamily => Platform.isAndroid ? 'serif' : null;
+  final ValueNotifier<double> fontScaleNotifier = ValueNotifier(defaultFontScale);
   double get fontScale => fontScaleNotifier.value;
 
   /// 接收前询问（Quick Share 精华）：开启后每个新会话弹窗确认，默认关闭。
@@ -186,7 +188,7 @@ class AppState extends ChangeNotifier {
   static const _avatarKey = 'local_file_drop.self.avatar';
 
   /// 界面字体；null 为默认。
-  final ValueNotifier<String?> fontFamilyNotifier = ValueNotifier(null);
+  final ValueNotifier<String?> fontFamilyNotifier = ValueNotifier(defaultFontFamily);
 
   /// 深浅色：跟随系统 / 浅色 / 深色。
   final ValueNotifier<ThemeMode> themeModeNotifier =
@@ -279,7 +281,7 @@ class AppState extends ChangeNotifier {
     fontFamilyNotifier.value = family;
     final preferences = await SharedPreferences.getInstance();
     if (family == null) {
-      await preferences.remove(_fontFamilyKey);
+      await preferences.setString(_fontFamilyKey, '');
     } else {
       await preferences.setString(_fontFamilyKey, family);
     }
@@ -818,7 +820,8 @@ class AppState extends ChangeNotifier {
   Future<void> _loadFontScale() async {
     final preferences = await SharedPreferences.getInstance();
     if (_disposed) return;
-    fontFamilyNotifier.value = preferences.getString(_fontFamilyKey);
+    final family = preferences.getString(_fontFamilyKey) ?? defaultFontFamily;
+    fontFamilyNotifier.value = family == '' ? null : family;
     final savedMode = preferences.getString(_themeModeKey);
     themeModeNotifier.value = ThemeMode.values.firstWhere(
         (mode) => mode.name == savedMode,
@@ -830,7 +833,7 @@ class AppState extends ChangeNotifier {
     };
     selfAvatar = preferences.getString(_avatarKey);
     SecureChannel.localAvatar = selfAvatar;
-    final saved = preferences.getDouble(_fontScaleKey) ?? 1.0;
+    final saved = preferences.getDouble(_fontScaleKey) ?? defaultFontScale;
     fontScaleNotifier.value = saved.clamp(0.85, 1.4).toDouble();
     _askBeforeReceive = preferences.getBool(_askReceiveKey) ?? false;
   }

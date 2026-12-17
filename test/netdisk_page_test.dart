@@ -53,7 +53,7 @@ void main() {
     await tester
         .pumpWidget(const MaterialApp(home: Scaffold(body: NetdiskPage())));
     await tester.pumpAndSettle();
-    expect(find.text('去网页验证'), findsOneWidget);
+    expect(find.text('打开分享页'), findsOneWidget);
     expect(find.byTooltip('重试'), findsOneWidget);
     await tester.tap(find.text('清理网盘'));
     await tester.pumpAndSettle();
@@ -62,7 +62,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
         find.descendant(
-            of: find.byType(AlertDialog), matching: find.text('去网页验证')),
+            of: find.byType(AlertDialog), matching: find.text('检查登录')),
         findsOneWidget);
     await tester.tap(find.text('迅雷云盘'));
     await tester.pumpAndSettle();

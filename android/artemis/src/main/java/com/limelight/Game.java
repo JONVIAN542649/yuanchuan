@@ -100,6 +100,10 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.view.inputmethod.InputMethodManager;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import android.widget.ImageButton;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
@@ -220,7 +224,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private int requestedNotificationOverlayVisibility = View.GONE;
     private View performanceOverlayView;
     private boolean hudVisible;
-    private FloatingKeyboard floatingKeyboard;
+    private boolean keyboardPending;
 
     private TextView performanceOverlayLite;
 
@@ -351,7 +355,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         prefConfig.touchscreenTrackpad = true;
         prefConfig.enablePerfOverlay = prefConfig.enablePerfOverlayLite = true;
         prefConfig.enablePip = false;
-        prefConfig.enableCommitText = false;
+        prefConfig.enableCommitText = true;
         prefConfig.videoScaleMode = PreferenceConfiguration.ScaleMode.FIT;
         hudVisible = getSharedPreferences("yuan_stream_toolbar", MODE_PRIVATE).getBoolean("hud", true);
         prefConfig.enableBackMenu = true;
@@ -1020,7 +1024,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     public void toggleFullKeyboard() {
-        if (floatingKeyboard != null) floatingKeyboard.setVisibility(View.GONE);
+        hidePhoneKeyboard();
         if (isOnExternalDisplay()) {
             ExternalDisplayControlActivity.toggleFullKeyboard();
             return;
@@ -1293,6 +1297,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && keyboardPending) streamContainer.post(showPhoneKeyboard);
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
         this.modifierFlags = 0;
@@ -1634,6 +1639,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     protected void onPause() {
+        if (streamContainer != null) cancelKeyboardRequest();
         for (TouchContext touch : touchContextMap) {
             if (touch != null) touch.cancelTouch();
         }
@@ -1930,6 +1936,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyDown(KeyEvent event) {
+        if ((event.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) != 0 &&
+                streamContainer.handleImeKey(event)) return true;
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -2021,6 +2029,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyUp(KeyEvent event) {
+        if ((event.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) != 0 &&
+                streamContainer.handleImeKey(event)) return true;
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -2149,12 +2159,55 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void toggleKeyboard() {
-        if (isKeyboardLayoutVisible()) keyBoardLayoutController.hide();
-        if (floatingKeyboard == null) {
-            floatingKeyboard = new FloatingKeyboard(this, (FrameLayout) rootView);
+        if (keyboardPending || keyboardVisible()) {
+            hidePhoneKeyboard();
+            return;
         }
-        floatingKeyboard.toggle();
+        if (isKeyboardLayoutVisible()) keyBoardLayoutController.hide();
+        keyboardPending = true;
+        streamContainer.requestFocus();
+        streamContainer.post(showPhoneKeyboard);
     }
+
+    private boolean keyboardVisible() {
+        WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(streamContainer);
+        return insets != null && insets.isVisible(WindowInsetsCompat.Type.ime());
+    }
+
+    private void cancelKeyboardRequest() {
+        keyboardPending = false;
+        streamContainer.removeCallbacks(showPhoneKeyboard);
+        streamContainer.removeCallbacks(retryPhoneKeyboard);
+    }
+
+    private void hidePhoneKeyboard() {
+        cancelKeyboardRequest();
+        WindowCompat.getInsetsController(getWindow(), streamContainer).hide(WindowInsetsCompat.Type.ime());
+    }
+
+    private final Runnable showPhoneKeyboard = () -> {
+        if (!keyboardPending || !hasWindowFocus() || !streamContainer.isAttachedToWindow()) return;
+        streamContainer.requestFocus();
+        InputMethodManager ime = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (!ime.isActive(streamContainer)) ime.restartInput(streamContainer);
+        WindowCompat.getInsetsController(getWindow(), streamContainer).show(WindowInsetsCompat.Type.ime());
+        android.content.SharedPreferences settings = getSharedPreferences("yuan_stream_toolbar", MODE_PRIVATE);
+        if (!settings.getBoolean("ime_hint", false)) {
+            Toast.makeText(this, "在手机输入法里开启悬浮模式，可以少挡住电脑画面", Toast.LENGTH_LONG).show();
+            settings.edit().putBoolean("ime_hint", true).apply();
+        }
+        streamContainer.removeCallbacks(this.retryPhoneKeyboard);
+        streamContainer.postDelayed(this.retryPhoneKeyboard, 400);
+    };
+
+    private final Runnable retryPhoneKeyboard = () -> {
+        if (!keyboardPending) return;
+        keyboardPending = false;
+        if (!hasWindowFocus() || keyboardVisible() || !streamContainer.isAttachedToWindow()) return;
+        streamContainer.requestFocus();
+        InputMethodManager ime = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        ime.showSoftInput(streamContainer, 0);
+    };
 
     private byte getLiTouchTypeFromEvent(MotionEvent event) {
         switch (event.getActionMasked()) {
@@ -3710,8 +3763,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void onBackPressed() {
-        if (floatingKeyboard != null && floatingKeyboard.isShown()) {
-            floatingKeyboard.toggle();
+        if (keyboardPending || keyboardVisible()) {
+            hidePhoneKeyboard();
             return;
         }
         if(prefConfig.enableBackMenu){

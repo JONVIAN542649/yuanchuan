@@ -72,6 +72,7 @@ class NetdiskFile {
     required this.size,
     required this.isDir,
     this.parentId = '',
+    this.protected = false,
     this.token = '',
   });
 
@@ -81,6 +82,7 @@ class NetdiskFile {
   final int size;
   final bool isDir;
   final String parentId;
+  final bool protected;
 
   /// 夸克的 share_fid_token。
   final String token;
@@ -91,6 +93,7 @@ class NetdiskFile {
         'size': size,
         'isDir': isDir,
         'parentId': parentId,
+        if (protected) 'protected': true,
         'token': token,
       };
 
@@ -99,6 +102,7 @@ class NetdiskFile {
         name: json['name'] as String,
         size: (json['size'] as num?)?.toInt() ?? 0,
         isDir: json['isDir'] == true,
+        protected: json['protected'] == true,
         parentId: json['parentId'] as String? ?? '',
         token: json['token'] as String? ?? '',
       );

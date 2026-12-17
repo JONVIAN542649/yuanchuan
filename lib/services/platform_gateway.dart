@@ -22,6 +22,12 @@ class PlatformGateway {
 
   bool get isAndroid => !kIsWeb && Platform.isAndroid;
 
+  Future<List<Map<String, dynamic>>> recentDownloads() async {
+    if (!isAndroid) return [];
+    final rows = await _channel.invokeListMethod<dynamic>('recentDownloads');
+    return [for (final row in rows ?? const []) Map<String, dynamic>.from(row as Map)];
+  }
+
   Future<List<TransferItem>> pickFiles() async {
     if (isAndroid) {
       final result = await _channel.invokeListMethod<dynamic>('pickFiles');

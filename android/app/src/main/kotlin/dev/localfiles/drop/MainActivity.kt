@@ -105,6 +105,14 @@ class MainActivity : FlutterActivity() {
                         }
                     }.start()
                 }
+                "recentDownloads" -> thread {
+                    try {
+                        val files = recentDownloads()
+                        mainHandler.post { result.success(files) }
+                    } catch (e: Exception) {
+                        mainHandler.post { result.error("downloads", "无法读取最近下载", null) }
+                    }
+                }
                 "pickFiles" -> pickFiles(result)
                 "pickImages" -> pickImages(result)
                 "pickFolder" -> pickFolder(result)
@@ -218,6 +226,39 @@ class MainActivity : FlutterActivity() {
             intent.removeExtra("boot_start")
             mainHandler.postDelayed({ moveTaskToBack(true) }, 1500)
         }
+    }
+
+    // MediaStore records when an item was added, even if it retained an old modification time.
+    private fun recentDownloads(): List<Map<String, Any>> {
+        val now = System.currentTimeMillis()
+        val since = now - 3600000L
+        val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val files = linkedMapOf<String, Map<String, Any>>()
+        fun add(file: java.io.File, time: Long) {
+            if (time !in since..now || !file.isFile || !file.canRead() || file.isHidden) return
+            val path = file.absolutePath
+            if (path in files || file.extension.lowercase() in setOf("part", "crdownload", "download", "tmp")) return
+            files[path] = mapOf("path" to path, "size" to file.length(), "time" to time)
+        }
+        try {
+            val table = android.provider.MediaStore.Files.getContentUri("external")
+            val filter = if (Build.VERSION.SDK_INT >= 29)
+                "date_added >= ? AND is_pending = 0 AND (is_download = 1 OR media_type IN (1,3) OR _data LIKE ?)"
+                else "date_added >= ? AND (media_type IN (1,3) OR _data LIKE ?)"
+            contentResolver.query(table, arrayOf("_data", "date_added"), filter,
+                arrayOf((since / 1000).toString(), root.absolutePath + "/%"), null)?.use { rows ->
+                while (rows.moveToNext()) {
+                    val path = rows.getString(0) ?: continue
+                    add(java.io.File(path), rows.getLong(1) * 1000L)
+                }
+            }
+        } catch (_: RuntimeException) {
+            // Some Android providers do not expose the download flag.
+        }
+        // Include documents and unindexed files. Do not follow symlinked directories.
+        root.walkTopDown().onEnter { !it.isHidden && it.canonicalPath == it.absolutePath }
+            .onFail { _, _ -> }.forEach { add(it, it.lastModified()) }
+        return files.values.toList()
     }
 
     private fun pickFiles(result: MethodChannel.Result) {

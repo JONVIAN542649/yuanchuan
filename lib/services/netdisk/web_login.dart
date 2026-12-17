@@ -79,7 +79,7 @@ class NetdiskWebLogin {
   }
 
   /// 复用网页登录目录。验证窗口由用户关闭，期间只在内存里保留最新的 Cookie。
-  static Future<void> openForVerify(NetdiskPlatform platform) =>
+  static Future<void> openForVerify(NetdiskPlatform platform, {String? shareId}) =>
       _exclusive(platform, () async {
         final webview = await _open(platform, login: false);
         final baidu = platform == NetdiskPlatform.baidu;
@@ -90,7 +90,7 @@ class NetdiskWebLogin {
         String? latest;
         try {
           await webview.launch(
-              baidu ? 'https://pan.baidu.com/disk/main' : _urls[platform]!);
+              baidu ? (shareId == null ? 'https://pan.baidu.com/disk/main' : BaiduProvider.sharePage(shareId)) : _urls[platform]!);
           while (baidu && !closed) {
             try {
               final cookie = await _cookieString(webview, platform)
