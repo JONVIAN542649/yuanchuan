@@ -40,7 +40,7 @@ class RemoteDesktopService extends ChangeNotifier {
   int _generation = 0;
 
   Future<void> loadPrefs({bool force = false}) async {
-    RemoteCursor.recoverIfNeeded();
+    RemoteCursor.restoreIfNeeded();
     if (_prefsLoaded && !force) return;
     _prefsLoaded = true;
     final prefs = await SharedPreferences.getInstance();
@@ -120,7 +120,7 @@ class RemoteDesktopService extends ChangeNotifier {
   }
 
   void stop() {
-    RemoteCursor.restore();
+    RemoteCursor.restoreIfNeeded();
     _generation++;
     final child = _process;
     _process = null;
@@ -231,7 +231,6 @@ class RemoteDesktopService extends ChangeNotifier {
       for (var i = 0; i < 60; i++) {
         if (_process != child) return;
         if (await _webAlive()) {
-          RemoteCursor.enable();
           return;
         }
         await Future<void>.delayed(const Duration(milliseconds: 350));
