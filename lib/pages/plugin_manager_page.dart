@@ -4,16 +4,22 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../reminders/page.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
 import 'schedule_page.dart';
 
-/// 打开某个插件（两端共用的手机端入口）。目前只有课表。
+/// 打开某个插件（两端共用的手机端入口）。
 Future<void> openPlugin(
   BuildContext context,
   AppState appState,
   String pluginId,
 ) {
+  if (pluginId == 'ai_reminders') {
+    return Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => ReminderPage(completion: appState.aiCompletion),
+    ));
+  }
   if (pluginId != 'schedule') return Future<void>.value();
   return Navigator.of(context).push(MaterialPageRoute<void>(
     builder: (_) => SchedulePage(appState: appState),
@@ -256,8 +262,8 @@ class PluginManagerList extends StatelessWidget {
             const SizedBox(height: 20),
             Text(
               desktop
-                  ? '隐藏（移进「更多」）只会把插件从左栏拿掉，课表数据不会删除；随时可以从左栏「更多」打开。'
-                  : '隐藏只会把插件从首页拿掉，课表数据不会删除。',
+                  ? '隐藏（移进「更多」）只会把插件从左栏拿掉，插件数据保留，已设提醒仍有效；随时可以从左栏「更多」打开。'
+                  : '隐藏只会把插件从首页拿掉，插件数据保留，已设提醒仍有效。',
               style: TextStyle(fontSize: 12, color: context.subtle),
             ),
           ],
@@ -268,6 +274,7 @@ class PluginManagerList extends StatelessWidget {
 }
 
 IconData _pluginIcon(String id) => switch (id) {
+      'ai_reminders' => Icons.notifications_active_outlined,
       'schedule' => Icons.calendar_today_outlined,
       _ => Icons.widgets_outlined,
     };

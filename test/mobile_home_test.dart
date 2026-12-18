@@ -1,3 +1,6 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:local_file_drop/reminders/assistant.dart';
 import 'dart:convert';
 
 // Keep the Material API used by this Flutter stable project.
@@ -26,6 +29,7 @@ class _Harness {
 }
 
 Future<_Harness> _createHarness({
+  Completion completion = complete,
   List<PluginDescriptor>? catalog,
   List<TrustedDevice> devices = const [],
   List<ChatMessage> messages = const [],
@@ -36,7 +40,7 @@ Future<_Harness> _createHarness({
         jsonEncode([for (final m in messages) m.toJson()]);
   }
   SharedPreferences.setMockInitialValues(prefs);
-  final appState = AppState(pluginCatalog: catalog);
+  final appState = AppState(pluginCatalog: catalog, aiCompletion: completion);
   final identity = await DeviceIdentity.generate('测试手机');
   appState.identityService.identity = identity;
   final store = ScheduleStore(localDeviceId: identity.id);
@@ -70,6 +74,64 @@ void _phoneViewport(WidgetTester tester) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('首页通过插件添加 AI 提醒、配置并查看创建结果', (tester) async {
+    _phoneViewport(tester);
+    FlutterSecureStorage.setMockInitialValues({});
+    const channel = MethodChannel('local_file_drop/reminders');
+    final rows = <Map>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'pending') return rows;
+      expect(call.method, 'create');
+      rows.add(call.arguments as Map);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final h = await _createHarness(completion: (config, request) async {
+      expect(config.model, 'demo');
+      expect(request['tools'].single['function']['name'], 'create_reminder');
+      return {
+        'tool_calls': [
+          {
+            'type': 'function',
+            'function': {
+              'name': 'create_reminder',
+              'arguments': jsonEncode({'title': '交实验报告'}),
+            }
+          }
+        ]
+      };
+    });
+    addTearDown(h.appState.dispose);
+    await tester.pumpWidget(MaterialApp(home: MobileHome(appState: h.appState)));
+    await tester.pumpAndSettle();
+    for (final target in [
+      find.byKey(const ValueKey('nav-plugins')),
+      find.text('AI 提醒'),
+      find.byKey(const ValueKey('nav-home')),
+      find.text('AI 提醒'),
+      find.byTooltip('AI 设置'),
+    ]) {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    final fields = find.descendant(
+        of: find.byType(AlertDialog), matching: find.byType(TextField));
+    await tester.enterText(fields.at(0), 'https://example.invalid/completions');
+    await tester.enterText(fields.at(1), 'demo');
+    await tester.enterText(fields.at(2), 'fake');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '周五晚上 8 点提醒我交实验报告');
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    expect(rows.single['title'], '交实验报告');
+    expect(find.textContaining('已创建提醒', findRichText: true), findsWidgets);
+    await tester.tap(find.byTooltip('待提醒'));
+    await tester.pumpAndSettle();
+    expect(find.text('交实验报告'), findsOneWidget);
+  });
 
   final pc = TrustedDevice(
       id: 'pc-1', name: '书房电脑', publicKey: 'pc-key', platform: 'windows');

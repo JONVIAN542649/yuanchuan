@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
+import '../reminders/assistant.dart' show Completion, complete;
 import '../vault/vault_controller.dart';
 import 'auto_sync.dart';
 import 'chat_store.dart';
@@ -135,7 +136,10 @@ class PairingOffer {
 }
 
 class AppState extends ChangeNotifier {
-  AppState({bool startSilent = false, List<PluginDescriptor>? pluginCatalog})
+  AppState(
+      {bool startSilent = false,
+      List<PluginDescriptor>? pluginCatalog,
+      this.aiCompletion = complete})
       : _startSilent = startSilent,
         pluginRegistry = PluginRegistry(catalog: pluginCatalog);
 
@@ -164,6 +168,7 @@ class AppState extends ChangeNotifier {
 
   /// 插件注册表（哪些插件已添加、顺序、是否显示在首页 / 左栏）。
   final PluginRegistry pluginRegistry;
+  final Completion aiCompletion;
 
   /// 课表插件数据。设备 id 在 [init] 里拿到后再绑定。
   ScheduleStore? _scheduleStore;

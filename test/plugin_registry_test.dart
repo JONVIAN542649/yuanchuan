@@ -14,12 +14,12 @@ const _catalog = [
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('默认目录只有真实存在的课表，没有假占位', () {
-    expect(availablePlugins.map((p) => p.id).toList(), ['schedule']);
+  test('默认目录包含课表与 AI 提醒', () {
+    expect(availablePlugins.map((p) => p.id).toList(), ['schedule', 'ai_reminders']);
     expect(pluginById('schedule')?.name, '课表');
     expect(pluginById('unknown'), isNull);
     final registry = PluginRegistry();
-    expect(registry.catalog.map((p) => p.id).toList(), ['schedule']);
+    expect(registry.catalog.map((p) => p.id).toList(), ['schedule', 'ai_reminders']);
     expect(registry.addedIds, isEmpty);
     expect(registry.visiblePlugins, isEmpty);
     expect(registry.hiddenPlugins, isEmpty);

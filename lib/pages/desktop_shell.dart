@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
+import '../reminders/page.dart';
 import '../services/app_state.dart';
 import '../services/chat_store.dart';
 import '../services/plugin_registry.dart';
@@ -707,7 +708,7 @@ class _Rail extends StatelessWidget {
             selected: pane == _Pane.favorites,
             onTap: () => onSelect(_Pane.favorites),
           ),
-          if (Platform.isWindows) ...[
+          if (Theme.of(context).platform == TargetPlatform.windows) ...[
             const SizedBox(height: 4),
             _RailButton(
               icon: Icons.cloud_download_outlined,
@@ -954,6 +955,7 @@ class _RailButtonState extends State<_RailButton> {
 // ───────────────────────── 插件（左栏入口 + 面板） ─────────────────────────
 
 IconData _pluginRailIcon(String id, {bool active = false}) => switch (id) {
+      'ai_reminders' => Icons.notifications_active_outlined,
       'schedule' => active
           ? Icons.calendar_today_rounded
           : Icons.calendar_today_outlined,
@@ -1019,7 +1021,7 @@ class _PluginsPane extends StatelessWidget {
   }
 }
 
-/// 打开某个插件本身（目前只有课表）。
+/// 打开某个插件本身。
 class _PluginHost extends StatelessWidget {
   const _PluginHost({
     required this.appState,
@@ -1033,6 +1035,9 @@ class _PluginHost extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (pluginId == 'ai_reminders') {
+      return ReminderPage(onBack: onBack, completion: appState.aiCompletion);
+    }
     if (pluginId == 'schedule') {
       return Center(
         child: ConstrainedBox(

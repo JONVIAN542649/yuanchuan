@@ -322,6 +322,7 @@ class _PluginRow extends StatelessWidget {
   final VoidCallback onTap;
 
   IconData get _icon => switch (plugin.id) {
+        'ai_reminders' => Icons.notifications_active_outlined,
         'schedule' => Icons.calendar_today_outlined,
         _ => Icons.widgets_outlined,
       };

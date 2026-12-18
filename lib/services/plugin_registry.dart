@@ -15,10 +15,11 @@ class PluginDescriptor {
   final String name;
 }
 
-/// 插件目录：本轮只有课表一个真实插件。
+/// 内置插件目录。
 /// 学习通 / 教务入口留给后续扩展，这里不放「假的已添加项」。
 const List<PluginDescriptor> availablePlugins = [
   PluginDescriptor(id: 'schedule', name: '课表'),
+  PluginDescriptor(id: 'ai_reminders', name: 'AI 提醒'),
 ];
 
 PluginDescriptor? pluginById(String id) {

@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -47,13 +48,35 @@ void _desktopViewport(WidgetTester tester) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('Windows 插件左栏打开 AI 提醒，缺少配置明确提示', (tester) async {
+    _desktopViewport(tester);
+    FlutterSecureStorage.setMockInitialValues({});
+    final appState = await _createAppState();
+    addTearDown(appState.dispose);
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.windows),
+        home: DesktopShell(appState: appState)));
+    await tester.pumpAndSettle();
+    for (final target in [
+      find.byTooltip('插件'),
+      find.text('AI 提醒'),
+      find.byTooltip('AI 提醒'),
+    ]) {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('尚未配置 AI，点此设置'), findsOneWidget);
+    expect(find.byTooltip('待提醒'), findsOneWidget);
+  });
+
   testWidgets('Windows 左栏：远程桌面下面有「插件」，添加后默认进左栏，可移进更多再从更多打开', (tester) async {
     _desktopViewport(tester);
     final appState = await _createAppState();
     addTearDown(appState.dispose);
 
-    await tester
-        .pumpWidget(MaterialApp(home: DesktopShell(appState: appState)));
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.windows),
+        home: DesktopShell(appState: appState)));
     await tester.pumpAndSettle();
 
     // 左栏入口位置：远程桌面 → 插件。
@@ -89,7 +112,7 @@ void main() {
     // 关闭插件视图回到管理面板。
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
-    expect(find.text('可添加'), findsNothing); // 已添加，不再出现在可添加里
+    expect(find.text('AI 提醒'), findsOneWidget); // 仍可添加第二个插件
     expect(find.byTooltip('移进「更多」'), findsOneWidget);
 
     // 移进「更多」：左栏不再常驻图标，但「更多」出现，且能从里面打开。
@@ -128,8 +151,9 @@ void main() {
     await registry.reorder(2, 0); // 计时, 课表, 笔记
     await registry.setShown('notes', false); // 笔记 → 更多
 
-    await tester
-        .pumpWidget(MaterialApp(home: DesktopShell(appState: appState)));
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.windows),
+        home: DesktopShell(appState: appState)));
     await tester.pumpAndSettle();
 
     expect(find.byTooltip('计时'), findsOneWidget);
