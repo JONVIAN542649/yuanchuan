@@ -73,7 +73,7 @@ class _HomePageState extends State<HomePage> {
     widget.appState.onUpdateAvailable = (release) {
       if (_updateShown || !mounted) return;
       _updateShown = true;
-      showDialog<void>(
+      showDialog<bool>(
         context: context,
         builder: (_) => UpdateDialog(release: release, beforeInstall: widget.appState.flushPending),
       );

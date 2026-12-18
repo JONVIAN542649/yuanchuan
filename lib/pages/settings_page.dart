@@ -188,7 +188,7 @@ class _SettingsPageState extends State<SettingsPage>
           const SnackBar(content: Text('当前已是最新版本')),
         );
       } else {
-        await showDialog<void>(
+        await showDialog<bool>(
           context: context,
           builder: (_) => UpdateDialog(release: release, beforeInstall: widget.appState.flushPending),
         );

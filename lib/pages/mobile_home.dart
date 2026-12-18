@@ -44,7 +44,7 @@ class _MobileHomeState extends State<MobileHome> {
     appState.onUpdateAvailable = (release) {
       if (_updateShown || !mounted) return;
       _updateShown = true;
-      showDialog<void>(
+      showDialog<bool>(
         context: context,
         builder: (_) => UpdateDialog(release: release, beforeInstall: widget.appState.flushPending),
       );
@@ -102,6 +102,7 @@ class _MobileHomeState extends State<MobileHome> {
                                 fontWeight: FontWeight.w600,
                                 color: context.ink)),
                         const Spacer(),
+                        MobileUpdateButton(beforeInstall: appState.flushPending),
                         IconButton(
                           tooltip: '收藏夹',
                           onPressed: () => Navigator.push(context, MaterialPageRoute<void>(

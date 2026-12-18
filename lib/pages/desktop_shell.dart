@@ -100,7 +100,19 @@ class _DesktopShellState extends State<DesktopShell> {
   }
 
   AppState get app => widget.appState;
-  bool _updateShown = false;
+  Future<void> _openUpdate() async {
+    final release = app.desktopUpdate;
+    if (release == null) return;
+    final skipped = await showDialog<bool>(
+      context: context,
+      builder: (_) => UpdateDialog(
+        release: release,
+        beforeInstall: app.flushPending,
+        startImmediately: true,
+      ),
+    );
+    if (skipped == true && mounted) app.dismissDesktopUpdate(release);
+  }
 
   @override
   void initState() {
@@ -142,19 +154,11 @@ class _DesktopShellState extends State<DesktopShell> {
         );
       });
     }
-    app.onUpdateAvailable = (release) {
-      if (_updateShown || !mounted) return;
-      _updateShown = true;
-      showDialog<void>(
-        context: context,
-        builder: (_) => UpdateDialog(release: release, beforeInstall: widget.appState.flushPending),
-      );
-    };
+
   }
 
   @override
   void dispose() {
-    app.onUpdateAvailable = null;
     openNetdiskLink = null;
     super.dispose();
   }
@@ -356,7 +360,10 @@ class _DesktopShellState extends State<DesktopShell> {
         }
         return Column(
           children: [
-            _CaptionBar(appState: app),
+            _CaptionBar(
+              appState: app,
+              onUpdate: _openUpdate,
+            ),
             Expanded(
               child: Row(
           children: [
@@ -420,9 +427,13 @@ class _DesktopShellState extends State<DesktopShell> {
 /// 自绘标题栏：和界面同一个底色，没有分隔线，像 Claude 一样融为一体。
 /// 空白处拖动窗口、双击最大化；右边是最小化 / 最大化 / 关闭（关闭 = 收进托盘）。
 class _CaptionBar extends StatefulWidget {
-  const _CaptionBar({required this.appState});
+  const _CaptionBar({
+    required this.appState,
+    required this.onUpdate,
+  });
 
   final AppState appState;
+  final VoidCallback onUpdate;
 
   @override
   State<_CaptionBar> createState() => _CaptionBarState();
@@ -475,6 +486,13 @@ class _CaptionBarState extends State<_CaptionBar> {
                   ],
                 ),
               ),
+            ),
+          ),
+          ListenableBuilder(
+            listenable: widget.appState,
+            builder: (context, _) => DesktopUpdateButton(
+              release: widget.appState.desktopUpdate,
+              onPressed: widget.onUpdate,
             ),
           ),
           AnimatedBuilder(
