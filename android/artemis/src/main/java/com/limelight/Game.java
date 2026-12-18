@@ -1601,6 +1601,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
+        if (remoteCursorAppearance != null) {
+            remoteCursorAppearance.close();
+            remoteCursorAppearance = null;
+        }
         super.onDestroy();
 
         instance = null;
@@ -3464,6 +3468,16 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         });
     }
 
+    private RemoteCursorAppearance remoteCursorAppearance;
+
+    boolean hasRemoteCursorAppearance() {
+        return remoteCursorAppearance != null && remoteCursorAppearance.isSupported();
+    }
+
+    void showRemoteCursorAppearance(Context context) {
+        if (remoteCursorAppearance != null && connected) remoteCursorAppearance.show(context);
+    }
+
     @Override
     public void connectionStarted() {
         runOnUiThread(new Runnable() {
@@ -3476,6 +3490,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
                 connected = true;
                 connecting = false;
+                if (httpConn != null && !isInputOnly && !isFinishing()) {
+                    if (remoteCursorAppearance != null) remoteCursorAppearance.close();
+                    remoteCursorAppearance = new RemoteCursorAppearance(this, httpConn,
+                            getIntent().getStringExtra(EXTRA_PC_UUID));
+                    remoteCursorAppearance.detect();
+                }
                 if (gameMenuCallbacks instanceof GameMenu && !isFinishing()) {
                     ((GameMenu) gameMenuCallbacks).attachToolbar((FrameLayout) rootView);
                 }

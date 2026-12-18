@@ -185,6 +185,7 @@ final class StreamToolbar extends LinearLayout {
             case "hud": return "M3 18A10 10 0 1 1 21 18ZM12 15L17 9M6 12H7M12 7V8";
             case "quality": return "M3 5H21V19H3ZM7 9V15M11 9V15M7 12H11M14 9H16A3 3 0 0 1 16 15H14Z";
             case "mouse": return "M5 9A7 7 0 0 1 19 9V15A7 7 0 0 1 5 15ZM12 6V10";
+            case "cursor": return "M5 3L19 13L12 14L9 21Z";
             case "keys": return "M3 5H21V19H3ZM8 14L12 10L16 14";
             case "shortcuts": return "M8 8H5A3 3 0 1 1 8 5V19A3 3 0 1 1 5 16H19A3 3 0 1 1 16 19V5A3 3 0 1 1 19 8Z";
             case "tasks": return "M3 3H21V21H3ZM7 16V11M12 16V7M17 16V13";

@@ -1,0 +1,325 @@
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index e6df1c0..4d61c10 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -22,4 +22,6 @@
+ // local includes
+ #include "config.h"
++#include "cursor_style_state.h"
++#include <cstdlib>
+ #include "display_device.h"
+ #include "file_handler.h"
+@@ -1334,4 +1336,5 @@ namespace nvhttp {
+     tree.put("root.gamesession", 1);
+
++    yuan::stream_cursor::reset();
+     rtsp_stream::launch_session_raise(launch_session);
+   }
+@@ -1433,4 +1436,5 @@ namespace nvhttp {
+     tree.put("root.resume", 1);
+
++    yuan::stream_cursor::reset();
+     rtsp_stream::launch_session_raise(launch_session);
+
+@@ -1507,4 +1511,30 @@ namespace nvhttp {
+   }
+
++  void cursorStyle(bool write, resp_https_t response, req_https_t request) {
++    using namespace yuan::stream_cursor;
++    response->close_connection_after_response = true;
++    const auto cert = get_verified_cert(request);
++    const auto sessions = rtsp_stream::get_all_session_uuids();
++    if (!cert || !(cert->perm & PERM::_allow_view) || sessions.size() != 1 ||
++        sessions.front() != cert->uuid) {
++      response->write(SimpleWeb::StatusCode::client_error_forbidden);
++      return;
++    }
++    if (!enabled.load() || active_duplication_backends.load() != 1) {
++      response->write(SimpleWeb::StatusCode::client_error_not_found);
++      return;
++    }
++    if (write) {
++      const auto args = request->parse_query_string();
++      style settings;
++      if (!parse(get_arg(args, "scale", ""), get_arg(args, "color", ""), settings)) {
++        response->write(SimpleWeb::StatusCode::client_error_bad_request);
++        return;
++      }
++      current.store(pack(settings));
++    }
++    response->write("yuan-cursor-v1");
++  }
++
+   void getClipboard(resp_https_t response, req_https_t request) {
+     print_req<SunshineHTTPS>(request);
+@@ -1712,4 +1742,12 @@ namespace nvhttp {
+     https_server.resource["^/actions/clipboard$"]["GET"] = getClipboard;
+     https_server.resource["^/actions/clipboard$"]["POST"] = setClipboard;
++#ifdef _WIN32
++    const char *cursor_opt_in = std::getenv("YUANCHUAN_STREAM_CURSOR");
++    yuan::stream_cursor::enabled.store(cursor_opt_in != nullptr && std::string_view(cursor_opt_in) == "1");
++    if (yuan::stream_cursor::enabled.load()) {
++      https_server.resource["^/actions/yuanchuan-cursor-style$"]["GET"] = [](auto resp, auto req) { cursorStyle(false, resp, req); };
++      https_server.resource["^/actions/yuanchuan-cursor-style$"]["POST"] = [](auto resp, auto req) { cursorStyle(true, resp, req); };
++    }
++#endif
+
+     https_server.config.reuse_address = true;
+diff --git a/src/platform/windows/display.h b/src/platform/windows/display.h
+index 74c4be7..c84413a 100644
+--- a/src/platform/windows/display.h
++++ b/src/platform/windows/display.h
+@@ -6,4 +6,5 @@
+
+ // platform includes
++#include "src/cursor_style_state.h"
+ #include <d3d11.h>
+ #include <d3d11_4.h>
+@@ -104,4 +105,10 @@ namespace platf::dxgi {
+     }
+
++    void set_render_size(LONG texture_width, LONG texture_height) {
++      this->texture_width = texture_width;
++      this->texture_height = texture_height;
++      update_viewport();
++    }
++
+     void update_viewport() {
+       switch (display_rotation) {
+@@ -138,13 +145,13 @@ namespace platf::dxgi {
+
+     texture2d_t texture;
+-    LONG texture_width;
+-    LONG texture_height;
++    LONG texture_width {};
++    LONG texture_height {};
+
+-    LONG topleft_x;
+-    LONG topleft_y;
++    LONG topleft_x {};
++    LONG topleft_y {};
+
+-    LONG display_width;
+-    LONG display_height;
+-    DXGI_MODE_ROTATION display_rotation;
++    LONG display_width {};
++    LONG display_height {};
++    DXGI_MODE_ROTATION display_rotation = DXGI_MODE_ROTATION_IDENTITY;
+
+     shader_res_t input_res;
+@@ -152,5 +159,5 @@ namespace platf::dxgi {
+     D3D11_VIEWPORT cursor_view;
+
+-    bool visible;
++    bool visible {};
+   };
+
+@@ -308,5 +315,7 @@ namespace platf::dxgi {
+
+     duplication_t dup;
+-    cursor_t cursor;
++    cursor_t cursor {};
++    yuan::stream_cursor::capture_support cursor_style_supported;
++    std::uint64_t applied_cursor_style = yuan::stream_cursor::pack({});
+   };
+
+@@ -332,4 +341,11 @@ namespace platf::dxgi {
+     gpu_cursor_t cursor_alpha;
+     gpu_cursor_t cursor_xor;
++    yuan::stream_cursor::capture_support cursor_style_supported;
++    std::uint64_t applied_cursor_style = yuan::stream_cursor::pack({});
++    std::optional<util::buffer_t<std::uint8_t>> original_cursor_pixels;
++    DXGI_OUTDUPL_POINTER_SHAPE_INFO original_cursor_shape {};
++    LONG original_cursor_x {};
++    LONG original_cursor_y {};
++    bool original_cursor_visible {};
+
+     texture2d_t old_surface_delayed_destruction;
+diff --git a/src/platform/windows/display_ram.cpp b/src/platform/windows/display_ram.cpp
+index e8ec540..8064b53 100644
+--- a/src/platform/windows/display_ram.cpp
++++ b/src/platform/windows/display_ram.cpp
+@@ -4,4 +4,5 @@
+  */
+ // local includes
++#include <cstring>
+ #include "display.h"
+ #include "misc.h"
+@@ -169,7 +170,52 @@ namespace platf::dxgi {
+   }
+
++  bool blend_styled_cursor(const cursor_t &cursor, img_t &img, yuan::stream_cursor::style appearance) {
++    using namespace yuan::stream_cursor;
++    if (appearance.percent == default_scale && appearance.rgb == 0) return false;
++    pixel_kind kind;
++    switch (cursor.shape_info.Type) {
++      case DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR: kind = pixel_kind::color; break;
++      case DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR: kind = pixel_kind::masked_color; break;
++      case DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME: kind = pixel_kind::monochrome; break;
++      default: return false;
++    }
++    const int width = static_cast<int>(cursor.shape_info.Width);
++    const int height = static_cast<int>(cursor.shape_info.Height / (kind == pixel_kind::monochrome ? 2 : 1));
++    const std::size_t pitch = cursor.shape_info.Pitch;
++    if (!raster_fits(kind, width, height, pitch, cursor.img_data.size()) || img.pixel_pitch != 4) return false;
++    const auto rect = geometry({cursor.x, cursor.y, width, height,
++        static_cast<int>(cursor.shape_info.HotSpot.x), static_cast<int>(cursor.shape_info.HotSpot.y)}, appearance);
++    for (int y = std::max(0, -rect.y); y < std::min(rect.height, img.height - rect.y); ++y) {
++      const auto sy = nearest(y, height, rect.height);
++      const auto *row = cursor.img_data.data() + sy * pitch;
++      auto *out = img.data + static_cast<std::ptrdiff_t>(rect.y + y) * img.row_pitch;
++      for (int x = std::max(0, -rect.x); x < std::min(rect.width, img.width - rect.x); ++x) {
++        const auto sx = nearest(x, width, rect.width);
++        std::uint32_t pixel = 0;
++        bool and_bit = false, xor_bit = false;
++        if (kind == pixel_kind::monochrome) {
++          const unsigned mask = 0x80u >> (sx % 8);
++          and_bit = (row[sx / 8] & mask) != 0;
++          xor_bit = (row[height * pitch + sx / 8] & mask) != 0;
++        } else {
++          std::memcpy(&pixel, row + sx * 4, sizeof(pixel));
++        }
++        auto *where = out + (rect.x + x) * 4;
++        std::uint32_t base;
++        std::memcpy(&base, where, sizeof(base));
++        const auto result = composite(base, pixel, kind, and_bit, xor_bit, appearance);
++        std::memcpy(where, &result, sizeof(result));
++      }
++    }
++    return true;
++  }
++
+   capture_e display_ddup_ram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
+     HRESULT status;
+-    DXGI_OUTDUPL_FRAME_INFO frame_info;
++    DXGI_OUTDUPL_FRAME_INFO frame_info {};
++    using namespace yuan::stream_cursor;
++    const auto requested = enabled.load() ? current.load() : pack({});
++    const bool style_changed = requested != applied_cursor_style;
++    const auto appearance = unpack(requested);
+
+     resource_t::pointer res_p {};
+@@ -177,5 +223,5 @@ namespace platf::dxgi {
+     resource_t res {res_p};
+
+-    if (capture_status != capture_e::ok) {
++    if (capture_status != capture_e::ok && !(capture_status == capture_e::timeout && style_changed && cursor.visible)) {
+       return capture_status;
+     }
+@@ -183,5 +229,5 @@ namespace platf::dxgi {
+     const bool mouse_update_flag = frame_info.LastMouseUpdateTime.QuadPart != 0 || frame_info.PointerShapeBufferSize > 0;
+     const bool frame_update_flag = frame_info.AccumulatedFrames != 0 || frame_info.LastPresentTime.QuadPart != 0;
+-    const bool update_flag = mouse_update_flag || frame_update_flag;
++    const bool update_flag = mouse_update_flag || frame_update_flag || style_changed;
+
+     if (!update_flag) {
+@@ -305,7 +351,8 @@ namespace platf::dxgi {
+     }
+
+-    if (cursor_visible && cursor.visible) {
++    if (cursor_visible && cursor.visible && !blend_styled_cursor(cursor, *img, appearance)) {
+       blend_cursor(cursor, *img);
+     }
++    applied_cursor_style = requested;
+
+     if (img) {
+diff --git a/src/platform/windows/display_vram.cpp b/src/platform/windows/display_vram.cpp
+index 7a8b070..82d15d4 100644
+--- a/src/platform/windows/display_vram.cpp
++++ b/src/platform/windows/display_vram.cpp
+@@ -5,4 +5,5 @@
+ // standard includes
+ #include <cmath>
++#include <cstring>
+
+ // platform includes
+@@ -1144,5 +1145,9 @@ namespace platf::dxgi {
+   capture_e display_ddup_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
+     HRESULT status;
+-    DXGI_OUTDUPL_FRAME_INFO frame_info;
++    DXGI_OUTDUPL_FRAME_INFO frame_info {};
++    using namespace yuan::stream_cursor;
++    const auto requested = enabled.load() ? current.load() : pack({});
++    const bool style_changed = requested != applied_cursor_style;
++    const auto appearance = unpack(requested);
+
+     resource_t::pointer res_p {};
+@@ -1150,5 +1155,5 @@ namespace platf::dxgi {
+     resource_t res {res_p};
+
+-    if (capture_status != capture_e::ok) {
++    if (capture_status != capture_e::ok && !(capture_status == capture_e::timeout && style_changed && original_cursor_pixels)) {
+       return capture_status;
+     }
+@@ -1156,5 +1161,5 @@ namespace platf::dxgi {
+     const bool mouse_update_flag = frame_info.LastMouseUpdateTime.QuadPart != 0 || frame_info.PointerShapeBufferSize > 0;
+     const bool frame_update_flag = frame_info.LastPresentTime.QuadPart != 0;
+-    const bool update_flag = mouse_update_flag || frame_update_flag;
++    const bool update_flag = mouse_update_flag || frame_update_flag || style_changed;
+
+     if (!update_flag) {
+@@ -1169,21 +1174,27 @@ namespace platf::dxgi {
+
+     if (frame_info.PointerShapeBufferSize > 0) {
+-      DXGI_OUTDUPL_POINTER_SHAPE_INFO shape_info {};
+-
+-      util::buffer_t<std::uint8_t> img_data {frame_info.PointerShapeBufferSize};
+-
+-      UINT dummy;
+-      status = dup.dup->GetFramePointerShape(img_data.size(), std::begin(img_data), &dummy, &shape_info);
++      original_cursor_pixels.emplace(frame_info.PointerShapeBufferSize);
++      UINT actual;
++      status = dup.dup->GetFramePointerShape(original_cursor_pixels->size(),
++          std::begin(*original_cursor_pixels), &actual, &original_cursor_shape);
+       if (FAILED(status)) {
+         BOOST_LOG(error) << "Failed to get new pointer shape [0x"sv << util::hex(status).to_string_view() << ']';
+-
+         return capture_e::error;
+       }
++    }
+
+-      auto alpha_cursor_img = make_cursor_alpha_image(img_data, shape_info);
+-      auto xor_cursor_img = make_cursor_xor_image(img_data, shape_info);
+-
+-      if (!set_cursor_texture(device.get(), cursor_alpha, std::move(alpha_cursor_img), shape_info) ||
+-          !set_cursor_texture(device.get(), cursor_xor, std::move(xor_cursor_img), shape_info)) {
++    if (original_cursor_pixels && (frame_info.PointerShapeBufferSize > 0 || style_changed)) {
++      auto alpha_cursor_img = make_cursor_alpha_image(*original_cursor_pixels, original_cursor_shape);
++      auto xor_cursor_img = make_cursor_xor_image(*original_cursor_pixels, original_cursor_shape);
++      if (appearance.rgb != 0) {
++        for (std::size_t i = 0; i + 4 <= alpha_cursor_img.size(); i += 4) {
++          std::uint32_t pixel;
++          std::memcpy(&pixel, std::begin(alpha_cursor_img) + i, sizeof(pixel));
++          pixel = tint_pixel(pixel, appearance, true);
++          std::memcpy(std::begin(alpha_cursor_img) + i, &pixel, sizeof(pixel));
++        }
++      }
++      if (!set_cursor_texture(device.get(), cursor_alpha, std::move(alpha_cursor_img), original_cursor_shape) ||
++          !set_cursor_texture(device.get(), cursor_xor, std::move(xor_cursor_img), original_cursor_shape)) {
+         return capture_e::error;
+       }
+@@ -1191,8 +1202,20 @@ namespace platf::dxgi {
+
+     if (frame_info.LastMouseUpdateTime.QuadPart) {
+-      cursor_alpha.set_pos(frame_info.PointerPosition.Position.x, frame_info.PointerPosition.Position.y, width, height, display_rotation, frame_info.PointerPosition.Visible);
+-
+-      cursor_xor.set_pos(frame_info.PointerPosition.Position.x, frame_info.PointerPosition.Position.y, width, height, display_rotation, frame_info.PointerPosition.Visible);
+-    }
++      original_cursor_x = frame_info.PointerPosition.Position.x;
++      original_cursor_y = frame_info.PointerPosition.Position.y;
++      original_cursor_visible = frame_info.PointerPosition.Visible;
++    }
++    if (original_cursor_pixels && (style_changed || mouse_update_flag)) {
++      const auto w = static_cast<int>(original_cursor_shape.Width);
++      const auto h = static_cast<int>(original_cursor_shape.Height /
++          (original_cursor_shape.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME ? 2 : 1));
++      const auto rect = geometry({original_cursor_x, original_cursor_y, w, h,
++          static_cast<int>(original_cursor_shape.HotSpot.x), static_cast<int>(original_cursor_shape.HotSpot.y)}, appearance);
++      for (auto *layer : {&cursor_alpha, &cursor_xor}) {
++        layer->set_render_size(rect.width, rect.height);
++        layer->set_pos(rect.x, rect.y, width, height, display_rotation, original_cursor_visible);
++      }
++    }
++    applied_cursor_style = requested;
+
+     const bool blend_mouse_cursor_flag = (cursor_alpha.visible || cursor_xor.visible) && cursor_visible;

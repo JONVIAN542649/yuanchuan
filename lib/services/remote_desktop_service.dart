@@ -223,7 +223,9 @@ class RemoteDesktopService extends ChangeNotifier {
         throw StateError('初始化内置远控失败');
       }
       if (generation != _generation) return;
-      final child = await Process.start(exe, [], workingDirectory: dir);
+      final child = await Process.start(exe, [],
+          workingDirectory: dir,
+          environment: const {'YUANCHUAN_STREAM_CURSOR': '1'});
       if (generation != _generation) {
         child.kill();
         return;

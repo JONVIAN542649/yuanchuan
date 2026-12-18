@@ -934,6 +934,21 @@ public class NvHTTP {
         return true;
     }
 
+    public boolean hasYuanCursorStyle() throws IOException {
+        if (serverCert == null) return false;
+        return "yuan-cursor-v1".equals(openHttpConnectionToString(httpClientShortConnectTimeout,
+                getHttpsUrl(false), "actions/yuanchuan-cursor-style"));
+    }
+
+    public boolean setYuanCursorStyle(int scale, String color) throws IOException {
+        if (serverCert == null || scale < 50 || scale > 200 ||
+                !color.matches("original|[0-9a-f]{6}")) return false;
+        return "yuan-cursor-v1".equals(openHttpConnectionToString(httpClientShortConnectTimeout,
+                getHttpsUrl(false), "actions/yuanchuan-cursor-style",
+                "scale=" + scale + "&color=" + color,
+                RequestBody.create("", MediaType.parse("text/plain"))));
+    }
+
     public String getClipboard() throws IOException {
         // Add type for future-proof
         // Might return arbitrary type from host if not set
