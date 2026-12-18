@@ -107,9 +107,21 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
 
-# Apollo portable user-session runtime.
-install(DIRECTORY
-  "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/apollo/runtime/"
+# Verified Apollo portable runtime from validation run 50305926587.
+set(APOLLO_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/apollo/apollo-cursor-runtime-6c7aa3c.zip")
+set(APOLLO_EXPECTED "90b8db0be71c0c637d87bf79d00e677d76d35050516ac83bda63fe9e498fcc4f")
+file(SHA256 "${APOLLO_ARCHIVE}" APOLLO_ACTUAL)
+if(NOT APOLLO_ACTUAL STREQUAL APOLLO_EXPECTED)
+  message(FATAL_ERROR "Verified Apollo runtime checksum mismatch")
+endif()
+set(APOLLO_STAGED "${CMAKE_CURRENT_BINARY_DIR}/apollo-${APOLLO_EXPECTED}")
+file(MAKE_DIRECTORY "${APOLLO_STAGED}")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf "${APOLLO_ARCHIVE}"
+  WORKING_DIRECTORY "${APOLLO_STAGED}" RESULT_VARIABLE APOLLO_EXTRACT_RESULT)
+if(NOT APOLLO_EXTRACT_RESULT STREQUAL "0")
+  message(FATAL_ERROR "Could not extract verified Apollo runtime")
+endif()
+install(DIRECTORY "${APOLLO_STAGED}/"
   DESTINATION "${CMAKE_INSTALL_PREFIX}/remote"
   COMPONENT Runtime)
 
