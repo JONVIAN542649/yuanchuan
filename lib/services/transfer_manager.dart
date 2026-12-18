@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import 'connection_path.dart';
 import 'crypto_pool.dart';
@@ -20,6 +21,8 @@ import 'recent_files.dart';
 import 'secure_channel.dart';
 import 'speed_monitor.dart';
 import 'transfer_history_store.dart';
+
+part 'favorite_transfer.dart';
 
 /// 流水线窗口深度：发送端最多同时在途的分块数，接收端仍逐块回执。
 /// 对端为旧版本时通过 offer/accept 协商自动退回逐块确认（深度 1）。
@@ -85,6 +88,8 @@ class TransferManager extends ChangeNotifier {
     this.applyFavorites,
     this.readSchedule,
     this.applySchedule,
+    this.favoriteMessage,
+    this.attachFavorite,
     this.allowRecent,
     this.sendRecent,
     this.readTimeout = defaultReadTimeout,
@@ -93,6 +98,9 @@ class TransferManager extends ChangeNotifier {
 
   final Map<String,dynamic> Function(String peer)? readFavorites;
   final void Function(String peer, Map<String,dynamic> data)? applyFavorites;
+  final ChatMessage? Function(String peer, String id)? favoriteMessage;
+  final Future<void> Function(String peer, String id, TransferRecord record)? attachFavorite;
+  bool get _supportsBodies => favoriteMessage != null && attachFavorite != null;
   final _syncing = <String>{};
 
   /// 课表插件：读本机课表载荷 / 合并对端载荷。两者都为 null 表示本端没装课表。
@@ -870,16 +878,29 @@ class TransferManager extends ChangeNotifier {
         switch (message.type) {
           case 'favoritesV1':
             if(peer==null || readFavorites==null || applyFavorites==null) return;
-            final local=readFavorites!(channel.peerId);
-            if(message.header['digest']==_favoriteDigest(local)){
-              await channel.sendJson('favoritesEqual');
-              return;
-            }
-            await channel.sendJson('favoritesPage',local);
-            final remote=await channel.read(timeout: const Duration(seconds:10));
-            if(remote.type=='favoritesPage'){
-              applyFavorites!(channel.peerId,remote.header);
-              await channel.sendJson('favoritesDone');
+            final id = channel.peerId;
+            if (!_syncing.add(id)) return;
+            try {
+              final local = readFavorites!(id);
+              final bodies = _supportsBodies && message.header['bodies'] == true;
+              if (message.header['digest'] == _favoriteDigest(local) &&
+                  message.header['missing'] != true &&
+                  (await _missing(id, local)).isEmpty) {
+                await channel.sendJson('favoritesEqual');
+                return;
+              }
+              await channel.sendJson('favoritesPage', {...local, 'bodies': bodies});
+              final remote = await channel.read(timeout: readTimeout);
+              if (remote.type != 'favoritesPage') return;
+              applyFavorites!(id, remote.header);
+              var complete = true;
+              if (bodies) {
+                await _serveBodies(channel);
+                complete = await _pullBodies(channel);
+              }
+              await channel.sendJson('favoritesDone', {'complete': complete});
+            } finally {
+              _syncing.remove(id);
             }
             return;
           case 'scheduleV1':
@@ -993,11 +1014,15 @@ class TransferManager extends ChangeNotifier {
     }
   }
 
-  String _favoriteDigest(Map<String,dynamic> data) {
-    final stable = {for(final e in data.entries) e.key:{
-      for(final key in ((e.value as Map).keys.cast<String>().toList()..sort()))
-        key:e.value[key],
-    }};
+  String _favoriteDigest(Map<String, dynamic> data) {
+    // 收发时间由本机记录。只比较版本、备注和目录，另行检查正文可用性。
+    final stable = {
+      for (final name in ['notes', 'folders'])
+        name: {
+          for (final key in ((data[name] as Map).keys.cast<String>().toList()..sort()))
+            key: data[name][key],
+        },
+    };
     return sha256.convert(utf8.encode(jsonEncode(stable))).toString();
   }
 
@@ -1015,14 +1040,26 @@ class TransferManager extends ChangeNotifier {
          !isPrivateLan(channel.socket.remoteAddress)) {
         return false;
       }
-      final local=readFavorites!(id);
-      await channel.sendJson('favoritesV1',{'listenPort':serverPort,'digest':_favoriteDigest(local)});
-      final reply=await channel.read(timeout:const Duration(seconds:10));
-      if(reply.type=='favoritesEqual')return true;
-      if(reply.type!='favoritesPage')return false;
-      await channel.sendJson('favoritesPage',local);
-      applyFavorites!(id,reply.header);
-      return (await channel.read(timeout:const Duration(seconds:10))).type=='favoritesDone';
+      final local = readFavorites!(id);
+      final missing = await _missing(id, local);
+      await channel.sendJson('favoritesV1', {
+        'listenPort': serverPort, 'digest': _favoriteDigest(local),
+        'bodies': _supportsBodies, 'missing': missing.isNotEmpty,
+      });
+      final reply = await channel.read(timeout: readTimeout);
+      if (reply.type == 'favoritesEqual') return missing.isEmpty;
+      if (reply.type != 'favoritesPage') return false;
+      await channel.sendJson('favoritesPage', local);
+      applyFavorites!(id, reply.header);
+      final bool complete;
+      if (_supportsBodies && reply.header['bodies'] == true) {
+        complete = await _pullBodies(channel);
+        await _serveBodies(channel);
+      } else {
+        complete = (await _missing(id, readFavorites!(id))).isEmpty;
+      }
+      final done = await channel.read(timeout: readTimeout);
+      return complete && done.type == 'favoritesDone' && done.header['complete'] != false;
     }catch(_){
       // Old clients and interrupted transfers are retried on the next LAN poll.
       return false;
