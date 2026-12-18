@@ -13,7 +13,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
-import '../reminders/assistant.dart' show Completion, complete;
 import '../reminders/store.dart' show ReminderStore;
 import 'any_config.dart';
 import 'any_harness.dart' show AnyCompletionFn;
@@ -145,7 +144,6 @@ class AppState extends ChangeNotifier {
   AppState(
       {bool startSilent = false,
       List<PluginDescriptor>? pluginCatalog,
-      this.aiCompletion = complete,
       this.anyCompletion,
       this.aiReminderStore})
       : _startSilent = startSilent,
@@ -177,7 +175,6 @@ class AppState extends ChangeNotifier {
 
   /// 插件注册表（哪些插件已添加、顺序、是否显示在首页 / 左栏）。
   final PluginRegistry pluginRegistry;
-  final Completion aiCompletion;
   final AnyCompletionFn? anyCompletion;
   final ReminderStore? aiReminderStore;
 

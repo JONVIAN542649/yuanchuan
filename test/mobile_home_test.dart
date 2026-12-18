@@ -1,6 +1,5 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:local_file_drop/reminders/assistant.dart';
 import 'package:local_file_drop/reminders/store.dart';
 import 'dart:convert';
 
@@ -32,7 +31,6 @@ class _Harness {
 }
 
 Future<_Harness> _createHarness({
-  Completion completion = complete,
   AnyCompletionFn? anyCompletion,
   ReminderStore? reminderBackend,
   List<PluginDescriptor>? catalog,
@@ -47,7 +45,6 @@ Future<_Harness> _createHarness({
   SharedPreferences.setMockInitialValues(prefs);
   final appState = AppState(
     pluginCatalog: catalog,
-    aiCompletion: completion,
     anyCompletion: anyCompletion,
     aiReminderStore: reminderBackend,
   );

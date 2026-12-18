@@ -189,4 +189,96 @@ void main() {
     expect(sent, '手机:晚上好');
     mem.dispose();
   });
+
+  test('AnyHarness 待办改/完成/删除与记忆检索端到端', () async {
+    final memDir = await Directory.systemTemp.createTemp('any_tool_mem_');
+    final todoDir = await Directory.systemTemp.createTemp('any_tool_todo_');
+    addTearDown(() => memDir.delete(recursive: true));
+    addTearDown(() => todoDir.delete(recursive: true));
+    final now = DateTime(2026, 12, 19, 10);
+    final mem = AnyMemoryStore(
+      localDeviceId: 'pc',
+      directory: memDir,
+      now: () => now,
+    );
+    await mem.load();
+    await mem.add('我习惯晚上八点去图书馆学习');
+    final todos = WindowsReminders(
+      directory: todoDir,
+      now: () => now,
+      alert: (_) async {},
+    );
+    addTearDown(todos.stop);
+    await todos.create(Reminder('交实验报告', now.add(const Duration(hours: 2))));
+
+    final ctx = AnyToolContext(
+      reminderStore: todos,
+      memoryStore: mem,
+      searchConfig: const AnySearchConfig(),
+      now: () => now,
+    );
+    const provider = AnyProvider(
+      id: 'p1',
+      presetId: 'openai',
+      name: 'Mock',
+      baseUrl: 'https://example.invalid/v1',
+      apiKey: 'k',
+      models: ['m'],
+    );
+
+    Future<AnyTurnResult> run(String tool, Map<String, dynamic> args) async {
+      var step = 0;
+      final harness = AnyHarness(
+        completion: (p, m, req, {onDelta}) async {
+          step++;
+          if (step == 1) {
+            return {
+              'role': 'assistant',
+              'content': '',
+              'tool_calls': [
+                {
+                  'id': 'call-1',
+                  'type': 'function',
+                  'function': {'name': tool, 'arguments': jsonEncode(args)},
+                }
+              ],
+            };
+          }
+          return {'role': 'assistant', 'content': '好的。'};
+        },
+      );
+      return harness.runTurn(
+        provider: provider,
+        modelId: 'm',
+        assistantName: 'Any',
+        workMode: false,
+        history: const [],
+        userText: '帮我处理一下',
+        ctx: ctx,
+      );
+    }
+
+    final updated = await run('todo_update', {
+      'match': '交实验报告',
+      'title': '交周报',
+    });
+    expect(updated.evidence.single.label, contains('已更新待办'));
+    expect((await todos.pending()).single.title, '交周报');
+
+    final completed = await run('todo_complete', {'match': '交周报'});
+    expect(completed.evidence.single.label, contains('已完成待办'));
+    expect((await todos.pending()).single.done, isTrue);
+
+    final removed = await run('todo_delete', {'match': '交周报'});
+    expect(removed.evidence.single.label, contains('已删除待办'));
+    expect(await todos.pending(), isEmpty);
+
+    final found = await run('memory_search', {'query': '图书馆学习'});
+    expect(found.evidence.single.label, contains('记忆'));
+    expect(found.evidence.single.detail, contains('图书馆'));
+
+    final missing = await run('todo_delete', {'match': '不存在的待办'});
+    expect(missing.evidence.single.label, contains('未找到待办'));
+    mem.dispose();
+  });
 }

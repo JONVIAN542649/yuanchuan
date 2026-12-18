@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
-import 'assistant.dart';
 import 'store.dart';
 
 /// 独立「待办」插件页：专注待办事项管理（新增、编辑、完成、删除）。
@@ -12,12 +11,10 @@ class ReminderPage extends StatefulWidget {
   const ReminderPage({
     super.key,
     this.onBack,
-    this.completion,
     this.store,
   });
 
   final VoidCallback? onBack;
-  final Completion? completion;
   final ReminderStore? store;
 
   @override

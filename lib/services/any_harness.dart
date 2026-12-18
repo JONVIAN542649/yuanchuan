@@ -4,7 +4,7 @@ import 'dart:io';
 
 import '../models/chat_models.dart';
 import '../models/schedule_models.dart';
-import '../reminders/assistant.dart' show resolveTime;
+import '../reminders/time_parser.dart' show resolveTime;
 import '../reminders/store.dart';
 import 'any_config.dart';
 import 'any_memory.dart';
