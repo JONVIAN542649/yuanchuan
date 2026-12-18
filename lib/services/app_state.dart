@@ -15,7 +15,6 @@ import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import '../reminders/assistant.dart' show Completion, complete;
 import '../reminders/store.dart' show ReminderStore;
-import '../vault/vault_controller.dart';
 import 'auto_sync.dart';
 import 'chat_store.dart';
 import 'device_store.dart';
@@ -150,17 +149,12 @@ class AppState extends ChangeNotifier {
   static const _autoZoomOnMaximizeKey = 'local_file_drop.display.auto_zoom_maximize';
   static const _askReceiveKey = 'local_file_drop.receive.ask';
   static const _recentAlwaysAllowKey = 'local_file_drop.recent.always_allow';
+  static const _recentAlwaysAllowAllKey =
+      'local_file_drop.recent.always_allow_all';
 
   final IdentityService identityService = IdentityService();
   final PlatformGateway gateway = PlatformGateway();
   final DeviceStore deviceStore = DeviceStore();
-  late final VaultController vaultController = VaultController(
-    onBeforeCopySecret: (secret) {
-      if (gateway.isAndroid) {
-        autoSync.markClipboardKnown(secret);
-      }
-    },
-  );
   TransferManager? _transferManager;
   ChatStore? _chatStore;
   AutoSyncService? _autoSync;
@@ -206,6 +200,7 @@ class AppState extends ChangeNotifier {
   bool get askBeforeReceive => _askBeforeReceive;
 
   /// 「最新」免确认共享：deviceId -> publicKey。
+  bool _recentAlwaysAllowAll = false;
   final Map<String, String> _recentAlwaysAllow = {};
 
   /// 等待用户确认的接收请求（弹窗在覆盖此列表）。
@@ -573,7 +568,11 @@ class AppState extends ChangeNotifier {
   }
 
   /// 框选结束。[region] 为 null 表示取消；[send] 为 false 时只复制。
-  Future<void> finishScreenshot(ui.Rect? region, {bool send = true}) async {
+  Future<void> finishScreenshot(
+    ui.Rect? region, {
+    bool send = true,
+    Uint8List? editedPng,
+  }) async {
     final image = screenshotImage;
     // 先盖上定格幕布，再让遮罩透明、切回原来的界面：中间过程全在幕布后面。
     await WindowPresenter.showFreeze();
@@ -594,7 +593,9 @@ class AppState extends ChangeNotifier {
       return;
     }
     try {
-      final path = await ScreenshotService.saveRegion(image, region);
+      final path = editedPng != null
+          ? await ScreenshotService.savePngBytes(editedPng)
+          : await ScreenshotService.saveRegion(image, region);
       // 和微信一样：截图同时放进剪贴板，可直接粘贴到别处。
       await WindowPresenter.copyFilesToClipboard([path])
           .catchError((Object _) {});
@@ -793,6 +794,7 @@ class AppState extends ChangeNotifier {
         await transferManager.close();
         return;
       }
+      chatStore.onFavoritesChanged = _scheduleFavoritesSync;
       transferManager.addListener(notifyListeners);
       // 聊天层挂在传输引擎上：启动后的新接收记录自动入会话。
       _chatStore = ChatStore(transferManager: transferManager);
@@ -872,10 +874,11 @@ class AppState extends ChangeNotifier {
         // 系统托盘：拦截关闭改为隐藏，托盘可恢复/切小窗/退出。
         WindowPresenter.onCloseRequested = () => unawaited(hideToTray());
         await WindowPresenter.setPreventClose(true);
+        final lightTaskbar = await TrayService.instance.isTaskbarLight();
         await TrayService.instance.start(
           _onTrayEvent,
           tooltip: '原传',
-          iconPath: _trayIconPath(),
+          iconPath: _trayIconPath(lightTaskbar: lightTaskbar),
         );
         await _loadHotkeys();
         TrayService.instance.watchClipboard();
@@ -902,11 +905,7 @@ class AppState extends ChangeNotifier {
         onInactive: isDesktop ? onAppBackground : null,
         onHide: () {
           if (isDesktop) onAppBackground();
-          unawaited(vaultController.lock());
           unawaited(flushPending());
-        },
-        onPause: () {
-          unawaited(vaultController.lock());
         },
       );
       initialized = true;
@@ -994,6 +993,8 @@ class AppState extends ChangeNotifier {
     autoZoomOnMaximizeNotifier.value =
         preferences.getBool(_autoZoomOnMaximizeKey) ?? true;
     _askBeforeReceive = preferences.getBool(_askReceiveKey) ?? false;
+    _recentAlwaysAllowAll =
+        preferences.getBool(_recentAlwaysAllowAllKey) ?? false;
     _recentAlwaysAllow.clear();
     final rawRecent = preferences.getString(_recentAlwaysAllowKey);
     if (rawRecent != null) {
@@ -1014,9 +1015,33 @@ class AppState extends ChangeNotifier {
       .where((e) => deviceStore.byId(e.key)?.publicKey == e.value)
       .length;
 
+  bool get recentAlwaysAllowEnabled =>
+      _recentAlwaysAllowAll || recentAlwaysAllowedCount > 0;
+
   bool isRecentAlwaysAllowed(TrustedDevice peer) =>
-      _recentAlwaysAllow[peer.id] == peer.publicKey &&
-      deviceStore.byId(peer.id)?.publicKey == peer.publicKey;
+      _recentAlwaysAllowAll ||
+      (_recentAlwaysAllow[peer.id] == peer.publicKey &&
+          deviceStore.byId(peer.id)?.publicKey == peer.publicKey);
+
+  Future<void> setRecentAlwaysAllowEnabled(bool enabled) async {
+    _recentAlwaysAllowAll = enabled;
+    if (enabled) {
+      for (final device in deviceStore.devices) {
+        _recentAlwaysAllow[device.id] = device.publicKey;
+      }
+    } else {
+      _recentAlwaysAllow.clear();
+    }
+    notifyListeners();
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool(_recentAlwaysAllowAllKey, enabled);
+    if (enabled) {
+      await preferences.setString(
+          _recentAlwaysAllowKey, jsonEncode(_recentAlwaysAllow));
+    } else {
+      await preferences.remove(_recentAlwaysAllowKey);
+    }
+  }
 
   Future<void> setRecentAlwaysAllow(TrustedDevice peer, bool allow) async {
     if (allow) {
@@ -1200,20 +1225,43 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 托盘图标路径：优先用安装目录旁的 ico（打包时随 EXE 一起放），
-  /// 开发运行时回退到项目 assets 目录。
-  String? _trayIconPath({bool unread = false}) {
+  Timer? _favoritesSyncTimer;
+
+  void _scheduleFavoritesSync() {
+    _favoritesSyncTimer?.cancel();
+    _favoritesSyncTimer = Timer(const Duration(milliseconds: 500), () {
+      if (_disposed || !initialized) return;
+      for (final peer in onlineDevices) {
+        unawaited(transferManager.syncFavorites(peer.device.id));
+      }
+    });
+  }
+
+  /// 托盘图标路径：按任务栏深浅自动选择单色图标（浅色任务栏用深色线条，
+  /// 深色任务栏用纯白线条），优先用安装目录旁的 ico，开发时回退到 assets。
+  String? _trayIconPath({bool unread = false, bool? lightTaskbar}) {
     if (!Platform.isWindows) return null;
     final exeDir = File(Platform.resolvedExecutable).parent.path;
-    const name = 'tray_icon.ico';
-    final candidates = <String>[
-      '$exeDir${Platform.pathSeparator}$name',
-      '${Directory.current.path}${Platform.pathSeparator}assets${Platform.pathSeparator}$name',
-    ];
-    for (final path in candidates) {
-      if (File(path).existsSync()) return path;
+    final primary = lightTaskbar == null
+        ? 'tray_icon.ico'
+        : TrayService.selectTrayIconName(taskbarLight: lightTaskbar);
+    for (final name in <String>[primary, 'tray_icon.ico']) {
+      final candidates = <String>[
+        '$exeDir${Platform.pathSeparator}$name',
+        '${Directory.current.path}${Platform.pathSeparator}assets${Platform.pathSeparator}$name',
+      ];
+      for (final path in candidates) {
+        if (File(path).existsSync()) return path;
+      }
     }
     return null;
+  }
+
+  Future<void> _refreshTrayThemeIcon() async {
+    if (!Platform.isWindows) return;
+    final lightTaskbar = await TrayService.instance.isTaskbarLight();
+    final path = _trayIconPath(lightTaskbar: lightTaskbar);
+    if (path != null) TrayService.instance.setIcon(path);
   }
 
   /// 托盘事件：显示主界面 / 悬浮小窗 / 退出。
@@ -1234,8 +1282,8 @@ class AppState extends ChangeNotifier {
       case 'clipboard':
         _onClipboardChanged();
         break;
-      case 'session_lock':
-        unawaited(vaultController.lock());
+      case 'theme':
+        unawaited(_refreshTrayThemeIcon());
         break;
     }
   }
@@ -1855,6 +1903,7 @@ class AppState extends ChangeNotifier {
     deviceStore.removeListener(notifyListeners);
     _transferManager?.removeListener(notifyListeners);
     _onlineTimer?.cancel();
+    _favoritesSyncTimer?.cancel();
     _lifecycle?.dispose();
     _copyTimer?.cancel();
     _transferManager?.removeListener(_onTransfersForAutoCopy);
@@ -1868,7 +1917,6 @@ class AppState extends ChangeNotifier {
     pluginRegistry.dispose();
     _scheduleStore?.removeListener(notifyListeners);
     _scheduleStore?.dispose();
-    vaultController.dispose();
     unawaited(_discovery?.close());
     if (gateway.isAndroid) unawaited(gateway.stopBackgroundService());
     unawaited(_transferManager?.close());

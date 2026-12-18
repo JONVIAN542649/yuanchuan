@@ -21,6 +21,7 @@ import '../services/update_service.dart';
 import '../services/tray_service.dart';
 import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
+import 'ai_assistant_page.dart';
 import 'devices_page.dart' show showPairingDialog, firewallBanner;
 import 'image_viewer.dart';
 import 'media_util.dart';
@@ -30,7 +31,6 @@ import 'plugin_manager_page.dart';
 import 'schedule_page.dart';
 import 'settings_page.dart';
 import 'update_page.dart';
-import 'vault_page.dart';
 import 'window_mode_menu.dart';
 import '../theme/smooth_scroll.dart';
 
@@ -49,7 +49,7 @@ Widget _stackLayout(Widget? current, List<Widget> previous) => Stack(
       children: [...previous, if (current != null) current],
     );
 
-enum _Pane { chats, favorites, downloads, remote, plugins, vault, settings }
+enum _Pane { chats, favorites, ai, downloads, remote, plugins, settings }
 
 /// 聊天里点“用网盘下载”时，切到下载页并填好链接。
 void Function(String text)? openNetdiskLink;
@@ -229,10 +229,10 @@ class _DesktopShellState extends State<DesktopShell> {
             key: const ValueKey('settings'),
             child: _SettingsPane(appState: app),
           );
-        } else if (_pane == _Pane.vault) {
+        } else if (_pane == _Pane.ai) {
           content = KeyedSubtree(
-            key: const ValueKey('vault'),
-            child: VaultPage(controller: app.vaultController, embedded: true),
+            key: const ValueKey('ai-assistant'),
+            child: AiAssistantPage(appState: app, embedded: true),
           );
         } else if (_pane == _Pane.remote) {
           content = KeyedSubtree(
@@ -262,7 +262,7 @@ class _DesktopShellState extends State<DesktopShell> {
           content = KeyedSubtree(
             key: ValueKey('plugins-${activePlugin ?? 'manage'}'),
             child: activePlugin == null
-                ? _PluginsPane(appState: app)
+                ? _PluginsPane(appState: app, onOpenPlugin: _openPlugin)
                 : _PluginHost(
                     appState: app,
                     pluginId: activePlugin,
@@ -648,7 +648,7 @@ class _CaptionButtonState extends State<_CaptionButton> {
 
 // ───────────────────────── 左侧窄栏 ─────────────────────────
 
-class _Rail extends StatelessWidget {
+class _Rail extends StatefulWidget {
   const _Rail({
     required this.appState,
     required this.pane,
@@ -672,18 +672,170 @@ class _Rail extends StatelessWidget {
   final Widget? collapsedChats;
 
   @override
+  State<_Rail> createState() => _RailState();
+}
+
+class _RailState extends State<_Rail> {
+  static const _orderKey = 'local_file_drop.desktop.rail_order.v1';
+  static const _defaultOrder = <String>[
+    'chats',
+    'favorites',
+    'ai',
+    'downloads',
+    'remote',
+    'plugins',
+  ];
+
+  List<String> _order = List<String>.of(_defaultOrder);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadOrder());
+  }
+
+  Future<void> _loadOrder() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getStringList(_orderKey);
+    if (saved == null || !mounted) return;
+    final next = <String>[
+      for (final id in saved)
+        if (_defaultOrder.contains(id)) id,
+      for (final id in _defaultOrder)
+        if (!saved.contains(id)) id,
+    ];
+    setState(() => _order = next);
+  }
+
+  Future<void> _saveOrder() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_orderKey, _order);
+  }
+
+  void _onReorderRail(String dragged, String target) {
+    if (dragged == target) return;
+    if (dragged.startsWith('plugin:') && target.startsWith('plugin:')) {
+      final fromId = dragged.substring(7);
+      final toId = target.substring(7);
+      final added = widget.appState.pluginRegistry.addedIds;
+      final fromIdx = added.indexOf(fromId);
+      final toIdx = added.indexOf(toId);
+      if (fromIdx >= 0 && toIdx >= 0) {
+        unawaited(widget.appState.pluginRegistry.reorder(fromIdx, toIdx));
+      }
+      return;
+    }
+    if (!dragged.startsWith('plugin:') && !target.startsWith('plugin:')) {
+      final from = _order.indexOf(dragged);
+      final to = _order.indexOf(target);
+      if (from >= 0 && to >= 0) {
+        setState(() => _order.insert(to, _order.removeAt(from)));
+        unawaited(_saveOrder());
+      }
+    }
+  }
+
+  Widget _wrapDraggable(String dragKey, Widget child) {
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (d) =>
+          d.data != dragKey &&
+          d.data.startsWith('plugin:') == dragKey.startsWith('plugin:'),
+      onAcceptWithDetails: (d) => _onReorderRail(d.data, dragKey),
+      builder: (context, candidateData, _) {
+        final hovered = candidateData.isNotEmpty;
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          decoration: hovered
+              ? BoxDecoration(
+                  border: Border(
+                    top: BorderSide(color: context.accent, width: 2),
+                  ),
+                )
+              : null,
+          child: LongPressDraggable<String>(
+            data: dragKey,
+            delay: const Duration(milliseconds: 220),
+            axis: Axis.vertical,
+            feedback: Material(
+              color: Colors.transparent,
+              child: Opacity(opacity: 0.85, child: child),
+            ),
+            childWhenDragging: Opacity(opacity: 0.3, child: child),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildNavButton(BuildContext context, String id) {
+    return switch (id) {
+      'chats' => _RailButton(
+          icon: Icons.chat_bubble_outline_rounded,
+          activeIcon: Icons.chat_bubble_rounded,
+          tooltip: '消息',
+          selected: widget.pane == _Pane.chats,
+          badge: widget.unread,
+          onTap: () => widget.onSelect(_Pane.chats),
+        ),
+      'favorites' => _RailButton(
+          icon: Icons.bookmarks_outlined,
+          activeIcon: Icons.bookmarks_rounded,
+          tooltip: '收藏夹',
+          selected: widget.pane == _Pane.favorites,
+          onTap: () => widget.onSelect(_Pane.favorites),
+        ),
+      'ai' => _RailButton(
+          icon: Icons.auto_awesome_outlined,
+          activeIcon: Icons.auto_awesome,
+          tooltip: 'AI 助手',
+          selected: widget.pane == _Pane.ai,
+          onTap: () => widget.onSelect(_Pane.ai),
+        ),
+      'downloads' => _RailButton(
+          icon: Icons.cloud_download_outlined,
+          activeIcon: Icons.cloud_download_rounded,
+          tooltip: '网盘下载',
+          selected: widget.pane == _Pane.downloads,
+          onTap: () => widget.onSelect(_Pane.downloads),
+        ),
+      'remote' => _RailButton(
+          icon: Icons.desktop_windows_outlined,
+          activeIcon: Icons.desktop_windows_rounded,
+          tooltip: '远程桌面',
+          selected: widget.pane == _Pane.remote,
+          onTap: () => widget.onSelect(_Pane.remote),
+        ),
+      'plugins' => _RailButton(
+          icon: Icons.extension_outlined,
+          activeIcon: Icons.extension_rounded,
+          tooltip: '插件',
+          selected:
+              widget.pane == _Pane.plugins && widget.activePluginId == null,
+          onTap: () => widget.onSelect(_Pane.plugins),
+        ),
+      _ => const SizedBox.shrink(),
+    };
+  }
+
+  @override
   Widget build(BuildContext context) {
     // 插件列表随注册表变化（添加 / 隐藏 / 排序）即时刷新左栏。
     return ListenableBuilder(
-      listenable: appState.pluginRegistry,
+      listenable: widget.appState.pluginRegistry,
       builder: (context, _) => _buildRail(context),
     );
   }
 
   Widget _buildRail(BuildContext context) {
-    final registry = appState.pluginRegistry;
+    final isWin = Theme.of(context).platform == TargetPlatform.windows;
+    final registry = widget.appState.pluginRegistry;
     final visiblePlugins = registry.visiblePlugins;
     final hiddenPlugins = registry.hiddenPlugins;
+    final navIds = _order
+        .where((id) =>
+            isWin || (id == 'chats' || id == 'favorites' || id == 'ai'))
+        .toList();
     return Container(
       width: 64,
       // Claude 的侧栏比内容区稍深一点，靠底色区分层次，不用重边框。
@@ -691,58 +843,24 @@ class _Rail extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
         children: [
-          const SizedBox(height: 4),
-          _RailButton(
-            icon: Icons.chat_bubble_outline_rounded,
-            activeIcon: Icons.chat_bubble_rounded,
-            tooltip: '消息',
-            selected: pane == _Pane.chats,
-            badge: unread,
-            onTap: () => onSelect(_Pane.chats),
-          ),
-          const SizedBox(height: 4),
-          _RailButton(
-            icon: Icons.bookmarks_outlined,
-            activeIcon: Icons.bookmarks_rounded,
-            tooltip: '收藏夹',
-            selected: pane == _Pane.favorites,
-            onTap: () => onSelect(_Pane.favorites),
-          ),
-          if (Theme.of(context).platform == TargetPlatform.windows) ...[
+          for (final id in navIds) ...[
             const SizedBox(height: 4),
-            _RailButton(
-              icon: Icons.cloud_download_outlined,
-              activeIcon: Icons.cloud_download_rounded,
-              tooltip: '网盘下载',
-              selected: pane == _Pane.downloads,
-              onTap: () => onSelect(_Pane.downloads),
-            ),
-            const SizedBox(height: 4),
-            _RailButton(
-              icon: Icons.desktop_windows_outlined,
-              activeIcon: Icons.desktop_windows_rounded,
-              tooltip: '远程桌面',
-              selected: pane == _Pane.remote,
-              onTap: () => onSelect(_Pane.remote),
-            ),
-            // 插件入口：在「远程桌面」下面；打开的是管理面板。
-            const SizedBox(height: 4),
-            _RailButton(
-              icon: Icons.extension_outlined,
-              activeIcon: Icons.extension_rounded,
-              tooltip: '插件',
-              selected: pane == _Pane.plugins && activePluginId == null,
-              onTap: () => onSelect(_Pane.plugins),
-            ),
-            // 已添加且显示在左栏的插件，每个一行图标。
+            _wrapDraggable(id, _buildNavButton(context, id)),
+          ],
+          if (isWin) ...[
+            // 已添加且显示在左栏的插件，每个一行图标，可长按拖拽排序。
             for (final plugin in visiblePlugins) ...[
               const SizedBox(height: 4),
-              _RailButton(
-                icon: _pluginRailIcon(plugin.id),
-                activeIcon: _pluginRailIcon(plugin.id, active: true),
-                tooltip: plugin.name,
-                selected: pane == _Pane.plugins && activePluginId == plugin.id,
-                onTap: () => onOpenPlugin(plugin.id),
+              _wrapDraggable(
+                'plugin:${plugin.id}',
+                _RailButton(
+                  icon: _pluginRailIcon(plugin.id),
+                  activeIcon: _pluginRailIcon(plugin.id, active: true),
+                  tooltip: plugin.name,
+                  selected: widget.pane == _Pane.plugins &&
+                      widget.activePluginId == plugin.id,
+                  onTap: () => widget.onOpenPlugin(plugin.id),
+                ),
               ),
             ],
             // 被隐藏（移进「更多」）的插件仍能从「更多」里直接打开。
@@ -750,7 +868,7 @@ class _Rail extends StatelessWidget {
               const SizedBox(height: 4),
               _RailMoreButton(
                 plugins: hiddenPlugins,
-                onOpen: onOpenPlugin,
+                onOpen: widget.onOpenPlugin,
               ),
             ],
           ],
@@ -776,7 +894,7 @@ class _Rail extends StatelessWidget {
                 alignment: Alignment.topCenter,
                 children: [...previous, if (current != null) current],
               ),
-              child: collapsedChats == null
+              child: widget.collapsedChats == null
                   ? const SizedBox(key: ValueKey('rail-empty'), width: 64)
                   : KeyedSubtree(
                       key: const ValueKey('rail-chats'),
@@ -794,39 +912,33 @@ class _Rail extends StatelessWidget {
                                     color: context.line),
                               ),
                             ),
-                            collapsedChats!,
+                            widget.collapsedChats!,
                           ],
                         ),
                       ),
                     ),
             ),
           ),
-          _RailButton(
-            icon: Icons.lock_outline_rounded,
-            activeIcon: Icons.lock_rounded,
-            tooltip: '密码箱',
-            selected: pane == _Pane.vault,
-            onTap: () => onSelect(_Pane.vault),
-          ),
           const SizedBox(height: 4),
           _RailButton(
             icon: Icons.tune_outlined,
             activeIcon: Icons.tune_rounded,
             tooltip: '设置',
-            selected: pane == _Pane.settings,
-            onTap: () => onSelect(_Pane.settings),
+            selected: widget.pane == _Pane.settings,
+            onTap: () => widget.onSelect(_Pane.settings),
           ),
           const SizedBox(height: 10),
           Tooltip(
-            message: '${appState.identityService.identity.name}（点击修改个人资料）',
+            message:
+                '${widget.appState.identityService.identity.name}（点击修改个人资料）',
             waitDuration: const Duration(milliseconds: 400),
             child: Pressable(
               scale: 0.88,
-              onTap: () => showProfileDialog(context, appState),
+              onTap: () => showProfileDialog(context, widget.appState),
               child: DeviceAvatar(
                 size: 34,
                 icon: Icons.computer,
-                bytes: appState.selfAvatarBytes,
+                bytes: widget.appState.selfAvatarBytes,
               ),
             ),
           ),
@@ -955,7 +1067,7 @@ class _RailButtonState extends State<_RailButton> {
 // ───────────────────────── 插件（左栏入口 + 面板） ─────────────────────────
 
 IconData _pluginRailIcon(String id, {bool active = false}) => switch (id) {
-      'ai_reminders' => Icons.notifications_active_outlined,
+      'reminders' || 'ai_reminders' => Icons.notifications_active_outlined,
       'schedule' => active
           ? Icons.calendar_today_rounded
           : Icons.calendar_today_outlined,
@@ -998,9 +1110,10 @@ class _RailMoreButton extends StatelessWidget {
 
 /// 左栏「插件」面板：插件管理列表（添加 / 排序 / 移进更多 / 移除）。
 class _PluginsPane extends StatelessWidget {
-  const _PluginsPane({required this.appState});
+  const _PluginsPane({required this.appState, required this.onOpenPlugin});
 
   final AppState appState;
+  final ValueChanged<String> onOpenPlugin;
 
   @override
   Widget build(BuildContext context) {
@@ -1012,7 +1125,11 @@ class _PluginsPane extends StatelessWidget {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
-              child: PluginManagerList(appState: appState, desktop: true),
+              child: PluginManagerList(
+                appState: appState,
+                desktop: true,
+                onOpenPlugin: onOpenPlugin,
+              ),
             ),
           ),
         ),
@@ -1035,10 +1152,9 @@ class _PluginHost extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (pluginId == 'ai_reminders') {
+    if (pluginId == 'reminders' || pluginId == 'ai_reminders') {
       return ReminderPage(
         onBack: onBack,
-        completion: appState.aiCompletion,
         store: appState.aiReminderStore,
       );
     }
@@ -1673,11 +1789,6 @@ class _DesktopChatState extends State<DesktopChat> {
     }
   }
 
-  Future<void> _screenshot() async {
-    await app.captureAndSendScreenshot(widget.device);
-    _toBottom();
-  }
-
   // ───── 框选 ─────
 
   bool get _selecting => _selected.isNotEmpty || _boxStart != null;
@@ -2199,11 +2310,17 @@ class _DesktopChatState extends State<DesktopChat> {
                       onTap: () =>
                           unawaited(_sendItems(app.gateway.pickImages)),
                     ),
-                    if (Platform.isWindows)
+                    if (widget.device.device.platform != 'windows')
                       _IconAction(
-                        icon: Icons.crop_rounded,
-                        tooltip: '截图（${app.screenshotHotkeyLabel}）',
-                        onTap: () => unawaited(_screenshot()),
+                        icon: Icons.folder_open_rounded,
+                        tooltip: '手机最新',
+                        onTap: () => unawaited(showDialog<void>(
+                          context: context,
+                          builder: (_) => PhoneRecentDialog(
+                            appState: app,
+                            device: widget.device,
+                          ),
+                        )),
                       ),
                     const Spacer(),
                     _SendButton(
@@ -2363,15 +2480,6 @@ class _ChatHeader extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (device.device.platform != 'windows')
-                  _IconAction(
-                    icon: Icons.folder_open_rounded,
-                    tooltip: '手机最新',
-                    onTap: () => showDialog<void>(
-                      context: context,
-                      builder: (_) => PhoneRecentDialog(appState: appState, device: device),
-                    ),
-                  ),
                 _UnusedButton(appState: appState, device: device),
                 Builder(
               builder: (buttonContext) => _IconAction(

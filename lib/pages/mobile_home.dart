@@ -7,6 +7,7 @@ import '../models/transfer_models.dart';
 import '../services/app_state.dart';
 import '../services/plugin_registry.dart';
 import '../theme/app_theme.dart';
+import 'ai_assistant_page.dart';
 import 'devices_page.dart' show openChat;
 import '../services/update_service.dart';
 import 'settings_page.dart';
@@ -105,6 +106,7 @@ class _MobileHomeState extends State<MobileHome> {
                         greeting: _greeting(),
                         onOpenSettings: () => _openSettings(context),
                       ),
+                      AiAssistantPage(appState: appState, embedded: true),
                       PluginManagerPage(appState: appState, embedded: true),
                     ],
                   ),
@@ -322,7 +324,7 @@ class _PluginRow extends StatelessWidget {
   final VoidCallback onTap;
 
   IconData get _icon => switch (plugin.id) {
-        'ai_reminders' => Icons.notifications_active_outlined,
+        'reminders' || 'ai_reminders' => Icons.notifications_active_outlined,
         'schedule' => Icons.calendar_today_outlined,
         _ => Icons.widgets_outlined,
       };
@@ -353,7 +355,7 @@ class _PluginRow extends StatelessWidget {
   }
 }
 
-/// 底部固定两项：首页 / 插件。透明背景、单色线框，用颜色与字重区分选中。
+/// 底部固定三项：首页 / AI 助手 / 插件。透明背景、单色线框，用颜色与字重区分选中。
 class _BottomBar extends StatelessWidget {
   const _BottomBar({required this.index, required this.onSelect});
 
@@ -385,11 +387,20 @@ class _BottomBar extends StatelessWidget {
               ),
               Expanded(
                 child: _BarItem(
+                  key: const ValueKey('nav-ai'),
+                  icon: Icons.auto_awesome_outlined,
+                  label: 'AI 助手',
+                  selected: index == 1,
+                  onTap: () => onSelect(1),
+                ),
+              ),
+              Expanded(
+                child: _BarItem(
                   key: const ValueKey('nav-plugins'),
                   icon: Icons.grid_view_outlined,
                   label: '插件',
-                  selected: index == 1,
-                  onTap: () => onSelect(1),
+                  selected: index == 2,
+                  onTap: () => onSelect(2),
                 ),
               ),
             ],

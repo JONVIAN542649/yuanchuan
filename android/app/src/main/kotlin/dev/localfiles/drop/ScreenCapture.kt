@@ -201,8 +201,11 @@ object ScreenCapture {
             shotReader = reader
             val timeout = Runnable {
                 if (shotReader === reader) {
-                    releaseShotSession()
-                    onFinished?.invoke(null, false, "截屏超时，请重新授权")
+                    shotReader = null
+                    reader.setOnImageAvailableListener(null, null)
+                    runCatching { vd.setSurface(null) }
+                    runCatching { reader.close() }
+                    onFinished?.invoke(null, false, "当前画面暂无变化，请轻滑屏幕后再试")
                 }
             }
             reader.setOnImageAvailableListener({ source ->

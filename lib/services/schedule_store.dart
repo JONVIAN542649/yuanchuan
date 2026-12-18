@@ -24,8 +24,8 @@ class ScheduleStore extends ChangeNotifier {
   static const _syncedKey = 'local_file_drop.schedule.synced';
   static const _clearedKey = 'local_file_drop.schedule.cleared';
 
-  /// 导入文件的大小上限：课表是纯文本，200KB 已经非常宽裕。
-  static const maxImportBytes = 200 * 1024;
+  /// 导入文件的大小上限：2 MiB，覆盖 CSV / HTML / .xlsx 课表。
+  static const maxImportBytes = 2 * 1024 * 1024;
 
   List<ScheduleCourse> _courses = const [];
   String _revision = '';

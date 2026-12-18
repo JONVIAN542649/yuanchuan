@@ -3471,7 +3471,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private RemoteCursorAppearance remoteCursorAppearance;
 
     boolean hasRemoteCursorAppearance() {
-        return remoteCursorAppearance != null && remoteCursorAppearance.isSupported();
+        if (remoteCursorAppearance == null) return false;
+        if (!remoteCursorAppearance.isSupported()) {
+            remoteCursorAppearance.probeNow();
+            return false;
+        }
+        return true;
     }
 
     void showRemoteCursorAppearance(Context context) {

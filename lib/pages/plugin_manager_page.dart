@@ -15,10 +15,9 @@ Future<void> openPlugin(
   AppState appState,
   String pluginId,
 ) {
-  if (pluginId == 'ai_reminders') {
+  if (pluginId == 'reminders' || pluginId == 'ai_reminders') {
     return Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => ReminderPage(
-        completion: appState.aiCompletion,
         store: appState.aiReminderStore,
       ),
     ));
@@ -67,6 +66,7 @@ class PluginManagerList extends StatelessWidget {
     required this.appState,
     this.desktop = false,
     this.embeddedHeader = false,
+    this.onOpenPlugin,
     super.key,
   });
 
@@ -77,6 +77,9 @@ class PluginManagerList extends StatelessWidget {
 
   /// 手机端内嵌标签页：顶部自己画一行大标题（没有 AppBar）。
   final bool embeddedHeader;
+
+  /// 点击已添加插件卡片时的打开回调（桌面切到插件面板；手机默认 push 打开）。
+  final void Function(String pluginId)? onOpenPlugin;
 
   @override
   Widget build(BuildContext context) {
@@ -137,91 +140,106 @@ class PluginManagerList extends StatelessWidget {
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: context.line),
                     ),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
-                      child: Row(
-                        children: [
-                          ReorderableDragStartListener(
-                            index: index,
-                            child: Tooltip(
-                              message: '拖动排序',
-                              waitDuration: const Duration(milliseconds: 500),
-                              child: Icon(Icons.drag_indicator_rounded,
-                                  size: 18, color: context.subtle),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(plugin.name,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                      color: context.ink,
-                                    )),
-                                const SizedBox(height: 2),
-                                Text(shown ? shownWhere : '只在插件页',
-                                    style: TextStyle(
-                                        fontSize: 12, color: context.subtle)),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          if (onOpenPlugin != null) {
+                            onOpenPlugin!(id);
+                          } else {
+                            unawaited(openPlugin(context, appState, id));
+                          }
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+                          child: Row(
+                            children: [
+                              ReorderableDragStartListener(
+                                index: index,
+                                child: Tooltip(
+                                  message: '拖动排序',
+                                  waitDuration:
+                                      const Duration(milliseconds: 500),
+                                  child: Icon(Icons.drag_indicator_rounded,
+                                      size: 18, color: context.subtle),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(plugin.name,
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                          color: context.ink,
+                                        )),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                        shown
+                                            ? shownWhere
+                                            : (desktop ? '已隐藏到「更多」' : '仅在插件页'),
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: context.subtle)),
+                                  ],
+                                ),
+                              ),
+                              if (desktop) ...[
+                                IconButton(
+                                  tooltip: '上移',
+                                  onPressed: index == 0
+                                      ? null
+                                      : () => unawaited(
+                                          registry.reorder(index, index - 1)),
+                                  icon: const Icon(
+                                      Icons.keyboard_arrow_up_rounded,
+                                      size: 20),
+                                ),
+                                IconButton(
+                                  tooltip: '下移',
+                                  onPressed: index == added.length - 1
+                                      ? null
+                                      : () => unawaited(
+                                          registry.reorder(index, index + 1)),
+                                  icon: const Icon(
+                                      Icons.keyboard_arrow_down_rounded,
+                                      size: 20),
+                                ),
                               ],
-                            ),
+                              IconButton(
+                                key: ValueKey('plugin-eye-$id'),
+                                tooltip: shown
+                                    ? (desktop ? '隐藏到「更多」' : '隐藏到插件页')
+                                    : shownWhere,
+                                onPressed: () =>
+                                    unawaited(registry.setShown(id, !shown)),
+                                icon: Icon(
+                                  shown
+                                      ? Icons.visibility_outlined
+                                      : Icons.visibility_off_outlined,
+                                  size: 20,
+                                  color: shown ? context.ink : context.subtle,
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: desktop ? '移除插件' : '移除',
+                                onPressed: () async {
+                                  await registry.remove(id);
+                                },
+                                icon: Icon(
+                                  desktop
+                                      ? Icons.delete_outline_rounded
+                                      : Icons.remove_circle_outline,
+                                  size: 20,
+                                  color: context.subtle,
+                                ),
+                              ),
+                            ],
                           ),
-                          if (desktop) ...[
-                            IconButton(
-                              tooltip: '上移',
-                              onPressed: index == 0
-                                  ? null
-                                  : () => unawaited(
-                                      registry.reorder(index, index - 1)),
-                              icon: const Icon(Icons.keyboard_arrow_up_rounded,
-                                  size: 20),
-                            ),
-                            IconButton(
-                              tooltip: '下移',
-                              onPressed: index == added.length - 1
-                                  ? null
-                                  : () => unawaited(
-                                      registry.reorder(index, index + 1)),
-                              icon: const Icon(
-                                  Icons.keyboard_arrow_down_rounded,
-                                  size: 20),
-                            ),
-                          ],
-                          Switch(
-                            value: shown,
-                            onChanged: (value) =>
-                                unawaited(registry.setShown(id, value)),
-                          ),
-                          if (desktop) ...[
-                            IconButton(
-                              tooltip: '移进「更多」',
-                              onPressed: shown
-                                  ? () =>
-                                      unawaited(registry.setShown(id, false))
-                                  : null,
-                              icon: Icon(Icons.visibility_off_outlined,
-                                  size: 20, color: context.subtle),
-                            ),
-                            IconButton(
-                              tooltip: '移除插件',
-                              onPressed: () async {
-                                await registry.remove(id);
-                              },
-                              icon: Icon(Icons.delete_outline_rounded,
-                                  size: 20, color: context.subtle),
-                            ),
-                          ] else
-                            IconButton(
-                              tooltip: '移除',
-                              onPressed: () async {
-                                await registry.remove(id);
-                              },
-                              icon: Icon(Icons.remove_circle_outline,
-                                  size: 20, color: context.subtle),
-                            ),
-                        ],
+                        ),
                       ),
                     ),
                   );
@@ -277,7 +295,7 @@ class PluginManagerList extends StatelessWidget {
 }
 
 IconData _pluginIcon(String id) => switch (id) {
-      'ai_reminders' => Icons.notifications_active_outlined,
+      'reminders' || 'ai_reminders' => Icons.notifications_active_outlined,
       'schedule' => Icons.calendar_today_outlined,
       _ => Icons.widgets_outlined,
     };

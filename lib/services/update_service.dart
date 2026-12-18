@@ -17,8 +17,8 @@ import '../vault/update_verifier.dart';
 import '../vault/windows_dpapi.dart';
 
 /// 当前版本与构建号。发版时与 pubspec.yaml 保持一致。
-const appVersion = '0.15.2';
-const appBuildNumber = 58;
+const appVersion = '0.15.3';
+const appBuildNumber = 59;
 
 /// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
 bool updateFailedOnLaunch = false;

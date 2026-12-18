@@ -175,6 +175,18 @@ class MainActivity : FlutterActivity() {
                 "pickImages" -> pickImages(result)
                 "pickFolder" -> pickFolder(result)
                 "readChunk" -> readChunk(call, result)
+                "decodeGb18030" -> {
+                    val data = call.argument<ByteArray>("bytes")
+                    if (data == null) {
+                        result.success(null)
+                    } else {
+                        try {
+                            result.success(String(data, java.nio.charset.Charset.forName("GB18030")))
+                        } catch (_: Throwable) {
+                            result.success(null)
+                        }
+                    }
+                }
                 "hasStorageAccess" -> result.success(hasStorageAccess())
                 "requestStorageAccess" -> {
                     requestStorageAccess()

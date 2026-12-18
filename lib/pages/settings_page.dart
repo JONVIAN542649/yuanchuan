@@ -520,10 +520,10 @@ class _SettingsPageState extends State<SettingsPage>
               ),
             _SwitchRow(
               icon: Icons.mark_chat_read_outlined,
-              title: '接收前询问',
-              help: '每次有新文件发来都弹窗确认，60 秒不处理自动拒绝。关闭则自动接收',
-              value: state.askBeforeReceive,
-              onChanged: (value) => state.setAskBeforeReceive(value),
+              title: '始终允许接收',
+              help: '开启后自动接收已配对设备发来的文件；关闭则每次新会话弹窗确认（60 秒不处理自动拒绝）',
+              value: !state.askBeforeReceive,
+              onChanged: (value) => state.setAskBeforeReceive(!value),
             ),
             _SwitchRow(
               icon: Icons.content_paste_go_rounded,
@@ -670,17 +670,14 @@ class _SettingsPageState extends State<SettingsPage>
                 value: _floatingEnabled,
                 onChanged: _toggleFloatingWindow,
               ),
-              if (state.recentAlwaysAllowedCount > 0)
-                _Row(
-                  icon: Icons.folder_shared_outlined,
-                  title: '「最新」免确认共享',
-                  help:
-                      '已允许 ${state.recentAlwaysAllowedCount} 台已配对电脑直接查看手机最近一小时的文件，无需每次弹窗确认。',
-                  trailing: TextButton(
-                    onPressed: () => unawaited(state.clearRecentAlwaysAllow()),
-                    child: const Text('全部取消'),
-                  ),
-                ),
+              _SwitchRow(
+                icon: Icons.folder_shared_outlined,
+                title: '免确认共享',
+                help: '允许已配对电脑直接查看手机最近一小时的文件，无需每次弹窗确认',
+                value: state.recentAlwaysAllowEnabled,
+                onChanged: (value) =>
+                    unawaited(state.setRecentAlwaysAllowEnabled(value)),
+              ),
               _SwitchRow(
                 icon: Icons.power_settings_new_rounded,
                 title: '开机后台启动',
@@ -1307,8 +1304,10 @@ class _Row extends StatelessWidget {
                   ],
                 ),
               ),
-              if (trailing != null)
+              if (trailing != null) ...[
+                const SizedBox(width: 16),
                 Align(alignment: Alignment.centerRight, child: trailing!),
+              ],
             ],
           ),
           ),

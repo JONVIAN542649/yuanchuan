@@ -81,7 +81,8 @@ void _phoneViewport(WidgetTester tester) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('首页通过插件添加 AI 提醒、配置并查看创建结果', (tester) async {
+  testWidgets('底栏 AI 助手独立入口可配置 AI 并创建提醒，提醒插件页独立展示列表',
+      (tester) async {
     _phoneViewport(tester);
     FlutterSecureStorage.setMockInitialValues({});
     const channel = MethodChannel('local_file_drop/reminders');
@@ -115,16 +116,12 @@ void main() {
     addTearDown(h.appState.dispose);
     await tester.pumpWidget(MaterialApp(home: MobileHome(appState: h.appState)));
     await tester.pumpAndSettle();
-    for (final target in [
-      find.byKey(const ValueKey('nav-plugins')),
-      find.text('AI 提醒'),
-      find.byKey(const ValueKey('nav-home')),
-      find.text('AI 提醒'),
-      find.byTooltip('AI 设置'),
-    ]) {
-      await tester.tap(target);
-      await tester.pumpAndSettle();
-    }
+
+    // 底栏中间 Tab 打开 AI 助手并完成配置与发送。
+    await tester.tap(find.byKey(const ValueKey('nav-ai')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('AI 设置'));
+    await tester.pumpAndSettle();
     final fields = find.descendant(
         of: find.byType(AlertDialog), matching: find.byType(TextField));
     await tester.enterText(fields.at(0), 'https://example.invalid/completions');
@@ -137,7 +134,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(rows.single['title'], '交实验报告');
     expect(find.textContaining('已创建提醒', findRichText: true), findsWidgets);
-    await tester.tap(find.byTooltip('待提醒'));
+
+    // 切到「插件」添加「提醒」，点击卡片打开即可看到已创建的提醒。
+    await tester.tap(find.byKey(const ValueKey('nav-plugins')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('提醒'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('plugin-reminders')));
     await tester.pumpAndSettle();
     expect(find.text('交实验报告'), findsOneWidget);
   });
@@ -194,16 +197,17 @@ void main() {
     // 可见的「插件」文字只有底栏那一个入口。
     expect(find.text('插件'), findsOneWidget);
 
-    // 底栏固定两项。
+    // 底栏固定三项：首页 / AI 助手 / 插件。
     final bar = find.byKey(const ValueKey('mobile-bottom-bar'));
     expect(bar, findsOneWidget);
     expect(find.descendant(of: bar, matching: find.byType(Icon)),
-        findsNWidgets(2));
+        findsNWidgets(3));
     expect(find.descendant(of: bar, matching: find.text('首页')), findsOneWidget);
+    expect(find.descendant(of: bar, matching: find.text('AI 助手')), findsOneWidget);
     expect(find.descendant(of: bar, matching: find.text('插件')), findsOneWidget);
   });
 
-  testWidgets('首页插件区按用户顺序竖排显示全部可见插件，底栏仍只有两项', (tester) async {
+  testWidgets('首页插件区按用户顺序竖排显示全部可见插件，底栏固定三项', (tester) async {
     _phoneViewport(tester);
     const catalog = [
       PluginDescriptor(id: 'schedule', name: '课表'),
@@ -241,7 +245,7 @@ void main() {
     // 插件区在会话列表之后、底栏之上。
     final bar = find.byKey(const ValueKey('mobile-bottom-bar'));
     expect(find.descendant(of: bar, matching: find.byType(Icon)),
-        findsNWidgets(2));
+        findsNWidgets(3));
     expect(tester.getBottomLeft(find.text('课表')).dy,
         lessThan(tester.getTopLeft(bar).dy));
   });
@@ -260,7 +264,11 @@ void main() {
     void checkBar() {
       final decoration = tester.widget<Container>(bar).decoration as BoxDecoration;
       expect(decoration.color, Colors.transparent);
-      for (final icon in [Icons.home_outlined, Icons.grid_view_outlined]) {
+      for (final icon in [
+        Icons.home_outlined,
+        Icons.auto_awesome_outlined,
+        Icons.grid_view_outlined,
+      ]) {
         expect(find.descendant(of: bar, matching: find.byIcon(icon)),
             findsOneWidget);
       }
@@ -281,9 +289,9 @@ void main() {
     expect(h.appState.pluginRegistry.isAdded('schedule'), isTrue);
     expect(h.appState.pluginRegistry.isShown('schedule'), isTrue);
     expect(find.text('显示在首页'), findsOneWidget);
-    // 底栏始终两项——插件多了、切了标签页也不多出第三项。
+    // 底栏始终三项——插件多了、切了标签页也不变。
     expect(find.descendant(of: bar, matching: find.byType(Icon)),
-        findsNWidgets(2));
+        findsNWidgets(3));
 
     // 回首页：插件分隔标题 + 课表一行。
     await tester.tap(find.byKey(const ValueKey('nav-home')));

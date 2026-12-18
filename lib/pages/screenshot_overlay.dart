@@ -30,7 +30,44 @@ class ScreenshotOverlay extends StatefulWidget {
   State<ScreenshotOverlay> createState() => _ScreenshotOverlayState();
 }
 
-enum _Drag { none, create, move, handle }
+enum _Drag { none, create, move, handle, annotate }
+
+enum _EditTool { pen, rect, arrow, text }
+
+sealed class _Annotation {
+  const _Annotation(this.color);
+  final Color color;
+}
+
+class _PenAnnotation extends _Annotation {
+  const _PenAnnotation(super.color, this.points);
+  final List<Offset> points;
+}
+
+class _RectAnnotation extends _Annotation {
+  const _RectAnnotation(super.color, this.start, this.end);
+  final Offset start;
+  final Offset end;
+}
+
+class _ArrowAnnotation extends _Annotation {
+  const _ArrowAnnotation(super.color, this.start, this.end);
+  final Offset start;
+  final Offset end;
+}
+
+class _TextAnnotation extends _Annotation {
+  const _TextAnnotation(super.color, this.position, this.text);
+  final Offset position;
+  final String text;
+}
+
+const List<Color> _editColors = [
+  Color(0xFFE53935),
+  Color(0xFF111111),
+  Color(0xFFFFFFFF),
+  Color(0xFF1E88E5),
+];
 
 class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
   final _focus = FocusNode();
@@ -47,6 +84,16 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
   bool _moved = false;
   bool _busy = false;
   List<Rect> _windows = const [];
+
+  bool _editing = false;
+  _EditTool _tool = _EditTool.pen;
+  Color _editColor = _editColors.first;
+  final List<_Annotation> _annotations = [];
+  _Annotation? _draft;
+  Offset? _textAnchor;
+  final _textController = TextEditingController();
+  final _textFocus = FocusNode();
+  final _annoTick = ValueNotifier<int>(0);
 
   @override
   void initState() {
@@ -79,6 +126,9 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
       widget.appState.onScreenshotKeyAgain = null;
     }
     _focus.dispose();
+    _textController.dispose();
+    _textFocus.dispose();
+    _annoTick.dispose();
     _view.dispose();
     _frameView.dispose();
     _cursorNotifier.dispose();
@@ -141,6 +191,11 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
   MouseCursor _cursorFor(Offset p) {
     final r = _selection;
     if (r == null) return SystemMouseCursors.precise;
+    if (_editing && r.contains(p)) {
+      return _tool == _EditTool.text
+          ? SystemMouseCursors.text
+          : SystemMouseCursors.precise;
+    }
     switch (_hitHandle(p)) {
       case 0:
       case 4:
@@ -174,12 +229,59 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
   final _cursorNotifier =
       ValueNotifier<MouseCursor>(SystemMouseCursors.precise);
 
+  void _commitPendingText() {
+    final anchor = _textAnchor;
+    final text = _textController.text.trim();
+    if (anchor != null && text.isNotEmpty) {
+      _annotations.add(_TextAnnotation(_editColor, anchor, text));
+      _annoTick.value++;
+    }
+    _textAnchor = null;
+    _textController.clear();
+    _focus.requestFocus();
+    setState(() {});
+  }
+
+  void _undoAnnotation() {
+    if (_textAnchor != null) {
+      setState(() {
+        _textAnchor = null;
+        _textController.clear();
+      });
+      _focus.requestFocus();
+      return;
+    }
+    if (_annotations.isEmpty) return;
+    _annotations.removeLast();
+    _annoTick.value++;
+    setState(() {});
+  }
+
   void _onDown(PointerDownEvent e) {
     if (e.buttons != kPrimaryButton || _busy) return;
     final p = e.localPosition;
     _dragOrigin = p;
     _moved = false;
     final sel = _selection;
+    if (_editing && sel != null && sel.contains(p)) {
+      if (_tool == _EditTool.text) {
+        if (_textAnchor != null) _commitPendingText();
+        setState(() => _textAnchor = p);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _textFocus.requestFocus();
+        });
+        return;
+      }
+      _drag = _Drag.annotate;
+      _draft = switch (_tool) {
+        _EditTool.pen => _PenAnnotation(_editColor, [p]),
+        _EditTool.rect => _RectAnnotation(_editColor, p, p),
+        _EditTool.arrow => _ArrowAnnotation(_editColor, p, p),
+        _EditTool.text => null,
+      };
+      _annoTick.value++;
+      return;
+    }
     if (sel != null) {
       _handle = _hitHandle(p);
       if (_handle >= 0) {
@@ -201,6 +303,21 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
   void _onMove(PointerMoveEvent e) {
     if (_drag == _Drag.none) return;
     final p = e.localPosition;
+    if (_drag == _Drag.annotate) {
+      final sel = _selection;
+      if (sel == null) return;
+      final clamped = _clampTo(sel, p);
+      final current = _draft;
+      if (current is _PenAnnotation) {
+        current.points.add(clamped);
+      } else if (current is _RectAnnotation) {
+        _draft = _RectAnnotation(current.color, current.start, clamped);
+      } else if (current is _ArrowAnnotation) {
+        _draft = _ArrowAnnotation(current.color, current.start, clamped);
+      }
+      _annoTick.value++;
+      return;
+    }
     // 以前要先拖 3 像素才开始画框，手感像“粘”住了；现在 1 像素就跟手。
     if ((p - _dragOrigin).distance >= 1) _moved = true;
     if (!_moved) return;
@@ -225,6 +342,7 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
       case _Drag.handle:
         _selection = _resize(_dragStartRect, _handle, _clampTo(bounds, p));
         break;
+      case _Drag.annotate:
       case _Drag.none:
         break;
     }
@@ -234,6 +352,16 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
   void _onUp(PointerUpEvent e) {
     final drag = _drag;
     _drag = _Drag.none;
+    if (drag == _Drag.annotate) {
+      final done = _draft;
+      _draft = null;
+      if (done != null) {
+        _annotations.add(done);
+        _annoTick.value++;
+      }
+      setState(() {});
+      return;
+    }
     if (drag == _Drag.create && !_moved) {
       // 单击 = 选中当前吸附的窗口。
       _selection = _snap ?? _windowAt(e.localPosition);
@@ -267,16 +395,56 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
     }
   }
 
+  Future<Uint8List?> _renderEditedPng(
+      ui.Image image, Rect logicalRect, double dpr) async {
+    if (_annotations.isEmpty) return null;
+    final src = Rect.fromLTRB(
+      logicalRect.left * dpr,
+      logicalRect.top * dpr,
+      logicalRect.right * dpr,
+      logicalRect.bottom * dpr,
+    ).intersect(
+      Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+    );
+    final w = src.width.round();
+    final h = src.height.round();
+    if (w <= 0 || h <= 0) return null;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawImageRect(
+      image,
+      src,
+      Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+      Paint()..filterQuality = FilterQuality.none,
+    );
+    canvas.save();
+    canvas.translate(-src.left, -src.top);
+    canvas.scale(dpr, dpr);
+    for (final a in _annotations) {
+      _paintAnnotation(canvas, a);
+    }
+    canvas.restore();
+    final rendered = await recorder.endRecording().toImage(w, h);
+    final png = await rendered.toByteData(format: ui.ImageByteFormat.png);
+    rendered.dispose();
+    return png?.buffer.asUint8List();
+  }
+
   Future<void> _finish({required bool send}) async {
     if (_busy) return;
+    if (_textAnchor != null) _commitPendingText();
     final rect = _selection;
     if (rect == null) return;
     _busy = true;
     final dpr = MediaQuery.devicePixelRatioOf(context);
+    final image = widget.appState.screenshotImage;
+    final editedPng =
+        image != null ? await _renderEditedPng(image, rect, dpr) : null;
     await widget.appState.finishScreenshot(
       Rect.fromLTRB(
           rect.left * dpr, rect.top * dpr, rect.right * dpr, rect.bottom * dpr),
       send: send,
+      editedPng: editedPng,
     );
   }
 
@@ -301,11 +469,24 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
         if (event is! KeyDownEvent) return KeyEventResult.ignored;
         final key = event.logicalKey;
         if (key == LogicalKeyboardKey.escape) {
+          if (_textAnchor != null) {
+            setState(() {
+              _textAnchor = null;
+              _textController.clear();
+            });
+            return KeyEventResult.handled;
+          }
           _cancel();
           return KeyEventResult.handled;
         }
-        if (key == LogicalKeyboardKey.enter ||
-            key == LogicalKeyboardKey.numpadEnter) {
+        if (key == LogicalKeyboardKey.keyZ &&
+            HardwareKeyboard.instance.isControlPressed) {
+          _undoAnnotation();
+          return KeyEventResult.handled;
+        }
+        if ((key == LogicalKeyboardKey.enter ||
+                key == LogicalKeyboardKey.numpadEnter) &&
+            _textAnchor == null) {
           _selection ??= _snap;
           _finish(send: true);
           return KeyEventResult.handled;
@@ -356,6 +537,56 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
                       ),
                     ),
                   ),
+                  if (sel != null)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ClipRect(
+                          clipper: _RectClipper(sel),
+                          child: CustomPaint(
+                            painter: _AnnotationPainter(
+                              _annoTick,
+                              _annotations,
+                              () => _draft,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_textAnchor != null)
+                    Positioned(
+                      left: _textAnchor!.dx.clamp(8.0, size.width - 180.0),
+                      top: _textAnchor!.dy.clamp(8.0, size.height - 44.0),
+                      child: Material(
+                        color: Colors.white,
+                        elevation: 4,
+                        borderRadius: BorderRadius.circular(4),
+                        child: SizedBox(
+                          width: 170,
+                          child: TextField(
+                            controller: _textController,
+                            focusNode: _textFocus,
+                            autofocus: true,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: _editColor == Colors.white
+                                  ? Colors.black
+                                  : _editColor,
+                            ),
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              hintText: '输入文字，回车确认',
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 6,
+                              ),
+                              border: InputBorder.none,
+                            ),
+                            onSubmitted: (_) => _commitPendingText(),
+                          ),
+                        ),
+                      ),
+                    ),
                   Positioned.fill(
                     child: RepaintBoundary(
                       child: CustomPaint(
@@ -367,15 +598,41 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
                     Positioned(
                       right: math.max(8, size.width - sel.right),
                       top: sel.bottom + 52 > size.height
-                          ? math.max(8, sel.bottom - 48)
+                          ? math.max(8, sel.bottom - (_editing ? 92 : 48))
                           : sel.bottom + 8,
-                      child: _Toolbar(
-                        hotkey: widget.appState.mouseHotkey != 0
-                            ? '截图键'
-                            : widget.appState.screenshotHotkeyLabel,
-                        onCancel: _cancel,
-                        onCopy: () => _finish(send: false),
-                        onSend: () => _finish(send: true),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_editing) ...[
+                            _EditBar(
+                              tool: _tool,
+                              color: _editColor,
+                              canUndo:
+                                  _annotations.isNotEmpty || _textAnchor != null,
+                              onSelectTool: (t) => setState(() {
+                                if (_textAnchor != null) _commitPendingText();
+                                _tool = t;
+                              }),
+                              onSelectColor: (c) =>
+                                  setState(() => _editColor = c),
+                              onUndo: _undoAnnotation,
+                            ),
+                            const SizedBox(height: 6),
+                          ],
+                          _Toolbar(
+                            editing: _editing,
+                            hotkey: widget.appState.mouseHotkey != 0
+                                ? '截图键'
+                                : widget.appState.screenshotHotkeyLabel,
+                            onEdit: () => setState(() {
+                              if (_textAnchor != null) _commitPendingText();
+                              _editing = !_editing;
+                            }),
+                            onCopy: () => _finish(send: false),
+                            onSend: () => _finish(send: true),
+                          ),
+                        ],
                       ),
                     ),
                 ],
@@ -556,14 +813,16 @@ class _LoupePainter extends CustomPainter {
 
 class _Toolbar extends StatelessWidget {
   const _Toolbar({
+    required this.editing,
     required this.hotkey,
-    required this.onCancel,
+    required this.onEdit,
     required this.onCopy,
     required this.onSend,
   });
 
+  final bool editing;
   final String hotkey;
-  final VoidCallback onCancel;
+  final VoidCallback onEdit;
   final VoidCallback onCopy;
   final VoidCallback onSend;
 
@@ -581,32 +840,37 @@ class _Toolbar extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           _ToolButton(
-              icon: Icons.close_rounded, label: '退出截图（Esc）', onTap: onCancel),
+            icon: Icons.edit_outlined,
+            label: editing ? '完成编辑' : '编辑',
+            active: editing,
+            onTap: onEdit,
+          ),
           _ToolButton(
-              icon: Icons.content_copy_rounded,
-              label: '复制（再按一次 $hotkey）',
-              onTap: onCopy),
+            icon: Icons.content_copy_rounded,
+            label: '复制（再按一次 $hotkey）',
+            onTap: onCopy,
+          ),
           const SizedBox(width: 4),
           Tooltip(
             message: '发给手机（Enter）',
             child: Pressable(
-            scale: 0.95,
-            onTap: onSend,
-            child: Container(
-              height: 30,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: AppColors.ink,
-                borderRadius: BorderRadius.circular(4),
+              scale: 0.95,
+              onTap: onSend,
+              child: Container(
+                height: 30,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: AppColors.ink,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: const Text('发送',
+                    style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13)),
               ),
-              child: const Text('发送',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13)),
             ),
-          ),
           ),
           const SizedBox(width: 2),
         ],
@@ -615,16 +879,216 @@ class _Toolbar extends StatelessWidget {
   }
 }
 
+class _EditBar extends StatelessWidget {
+  const _EditBar({
+    required this.tool,
+    required this.color,
+    required this.canUndo,
+    required this.onSelectTool,
+    required this.onSelectColor,
+    required this.onUndo,
+  });
+
+  final _EditTool tool;
+  final Color color;
+  final bool canUndo;
+  final ValueChanged<_EditTool> onSelectTool;
+  final ValueChanged<Color> onSelectColor;
+  final VoidCallback onUndo;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 38,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(6),
+        boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 10)],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _ToolButton(
+            icon: Icons.brush_rounded,
+            label: '画笔',
+            active: tool == _EditTool.pen,
+            onTap: () => onSelectTool(_EditTool.pen),
+          ),
+          _ToolButton(
+            icon: Icons.crop_square_rounded,
+            label: '矩形',
+            active: tool == _EditTool.rect,
+            onTap: () => onSelectTool(_EditTool.rect),
+          ),
+          _ToolButton(
+            icon: Icons.arrow_outward_rounded,
+            label: '箭头',
+            active: tool == _EditTool.arrow,
+            onTap: () => onSelectTool(_EditTool.arrow),
+          ),
+          _ToolButton(
+            icon: Icons.text_fields_rounded,
+            label: '文字',
+            active: tool == _EditTool.text,
+            onTap: () => onSelectTool(_EditTool.text),
+          ),
+          Container(
+            width: 1,
+            height: 18,
+            margin: const EdgeInsets.symmetric(horizontal: 4),
+            color: const Color(0xFFE0E0E0),
+          ),
+          for (final c in _editColors)
+            GestureDetector(
+              onTap: () => onSelectColor(c),
+              child: Container(
+                width: 16,
+                height: 16,
+                margin: const EdgeInsets.symmetric(horizontal: 3),
+                decoration: BoxDecoration(
+                  color: c,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: color == c
+                        ? AppColors.ink
+                        : const Color(0xFFBDBDBD),
+                    width: color == c ? 2 : 1,
+                  ),
+                ),
+              ),
+            ),
+          Container(
+            width: 1,
+            height: 18,
+            margin: const EdgeInsets.symmetric(horizontal: 4),
+            color: const Color(0xFFE0E0E0),
+          ),
+          _ToolButton(
+            icon: Icons.undo_rounded,
+            label: '撤销（Ctrl+Z）',
+            onTap: canUndo ? onUndo : () {},
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RectClipper extends CustomClipper<Rect> {
+  const _RectClipper(this.rect);
+  final Rect rect;
+
+  @override
+  Rect getClip(Size size) => rect;
+
+  @override
+  bool shouldReclip(_RectClipper old) => old.rect != rect;
+}
+
+class _AnnotationPainter extends CustomPainter {
+  _AnnotationPainter(this.tick, this.items, this.draft) : super(repaint: tick);
+
+  final ValueNotifier<int> tick;
+  final List<_Annotation> items;
+  final _Annotation? Function() draft;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final a in items) {
+      _paintAnnotation(canvas, a);
+    }
+    final d = draft();
+    if (d != null) _paintAnnotation(canvas, d);
+  }
+
+  @override
+  bool shouldRepaint(_AnnotationPainter old) => true;
+}
+
+void _paintAnnotation(Canvas canvas, _Annotation annotation) {
+  final paint = Paint()
+    ..color = annotation.color
+    ..strokeWidth = 2.6
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+
+  if (annotation is _PenAnnotation) {
+    if (annotation.points.length < 2) {
+      if (annotation.points.isNotEmpty) {
+        canvas.drawCircle(
+          annotation.points.first,
+          1.5,
+          Paint()..color = annotation.color,
+        );
+      }
+      return;
+    }
+    final path = Path()
+      ..moveTo(annotation.points.first.dx, annotation.points.first.dy);
+    for (var i = 1; i < annotation.points.length; i++) {
+      path.lineTo(annotation.points[i].dx, annotation.points[i].dy);
+    }
+    canvas.drawPath(path, paint);
+  } else if (annotation is _RectAnnotation) {
+    canvas.drawRect(Rect.fromPoints(annotation.start, annotation.end), paint);
+  } else if (annotation is _ArrowAnnotation) {
+    canvas.drawLine(annotation.start, annotation.end, paint);
+    final delta = annotation.end - annotation.start;
+    if (delta.distance > 4) {
+      final angle = math.atan2(delta.dy, delta.dx);
+      const head = 12.0;
+      const spread = 0.45;
+      final p1 = annotation.end -
+          Offset(
+            head * math.cos(angle - spread),
+            head * math.sin(angle - spread),
+          );
+      final p2 = annotation.end -
+          Offset(
+            head * math.cos(angle + spread),
+            head * math.sin(angle + spread),
+          );
+      canvas.drawLine(annotation.end, p1, paint);
+      canvas.drawLine(annotation.end, p2, paint);
+    }
+  } else if (annotation is _TextAnnotation) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: annotation.text,
+        style: TextStyle(
+          color: annotation.color,
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+          shadows: [
+            Shadow(
+              color: annotation.color == Colors.black
+                  ? Colors.white70
+                  : Colors.black54,
+              blurRadius: 2,
+            ),
+          ],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, annotation.position);
+  }
+}
+
 class _ToolButton extends StatelessWidget {
   const _ToolButton({
     required this.icon,
     required this.label,
     required this.onTap,
+    this.active = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
@@ -633,8 +1097,13 @@ class _ToolButton extends StatelessWidget {
       child: Pressable(
         scale: 0.9,
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 1),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            color: active ? const Color(0xFFEDEDED) : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
+          ),
           child: Icon(icon, size: 19, color: AppColors.ink),
         ),
       ),

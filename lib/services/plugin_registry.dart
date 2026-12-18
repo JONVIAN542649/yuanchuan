@@ -19,7 +19,7 @@ class PluginDescriptor {
 /// 学习通 / 教务入口留给后续扩展，这里不放「假的已添加项」。
 const List<PluginDescriptor> availablePlugins = [
   PluginDescriptor(id: 'schedule', name: '课表'),
-  PluginDescriptor(id: 'ai_reminders', name: 'AI 提醒'),
+  PluginDescriptor(id: 'reminders', name: '提醒'),
 ];
 
 PluginDescriptor? pluginById(String id) {
@@ -94,23 +94,35 @@ class PluginRegistry extends ChangeNotifier {
     _added.clear();
     _shown.clear();
     final raw = preferences.getString(_key);
+    var migrated = false;
     if (raw != null) {
       try {
         final data = jsonDecode(raw) as Map<String, dynamic>;
         final added = data['added'];
         final shown = data['shown'];
+        String normalizeId(String id) {
+          if (id == 'ai_reminders' && _byId('reminders') != null) {
+            migrated = true;
+            return 'reminders';
+          }
+          return id;
+        }
         if (added is List) {
           for (final value in added) {
-            if (value is String &&
-                _byId(value) != null &&
-                !_added.contains(value)) {
-              _added.add(value);
+            if (value is String) {
+              final id = normalizeId(value);
+              if (_byId(id) != null && !_added.contains(id)) {
+                _added.add(id);
+              }
             }
           }
         }
         if (shown is List) {
           for (final value in shown) {
-            if (value is String && _added.contains(value)) _shown.add(value);
+            if (value is String) {
+              final id = normalizeId(value);
+              if (_added.contains(id)) _shown.add(id);
+            }
           }
         }
       } catch (_) {
@@ -120,6 +132,7 @@ class PluginRegistry extends ChangeNotifier {
       }
     }
     _loaded = true;
+    if (migrated) await _save();
     notifyListeners();
   }
 

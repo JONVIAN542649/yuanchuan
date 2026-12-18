@@ -196,6 +196,8 @@ class RemoteDesktopService extends ChangeNotifier {
         'address_family = ipv4',
         'upnp = disabled',
         // Apollo selects the hardware encoder compatible with the display adapter.
+        // Force DXGI Desktop Duplication so the patched stream cursor compositor attaches.
+        'capture = ddx',
         'qsv_preset = veryfast',
         'nvenc_preset = 1',
         'min_threads = 2',

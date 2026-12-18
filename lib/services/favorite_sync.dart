@@ -58,9 +58,45 @@ class _FavoriteVersions {
 }
 
 extension FavoriteSync on ChatStore {
+  List<ChatMessage> _syncScopeMessages(String peer) {
+    final devices = transferManager.deviceStore.devices;
+    if (devices.length == 1 && devices.first.id == peer) {
+      return [
+        for (final list in _byDevice.values) ...list,
+      ];
+    }
+    final isPaired = devices.any((d) => d.id == peer);
+    if (!isPaired) {
+      return _byDevice[peer] ?? const <ChatMessage>[];
+    }
+    final knownIds = {for (final d in devices) d.id};
+    final result = <ChatMessage>[
+      ...?_byDevice[peer],
+    ];
+    for (final entry in _byDevice.entries) {
+      if (entry.key == peer || knownIds.contains(entry.key)) continue;
+      for (final m in entry.value) {
+        if ((m.note ?? '').isNotEmpty || _sync.notes.containsKey(m.id)) {
+          result.add(m);
+        }
+      }
+    }
+    return result;
+  }
+
+  bool _isSyncableFavorite(String peer, ChatMessage m) {
+    if (m.deviceId == peer) return true;
+    final devices = transferManager.deviceStore.devices;
+    if (devices.length == 1 && devices.first.id == peer) return true;
+    final isPaired = devices.any((d) => d.id == peer);
+    return isPaired && transferManager.deviceStore.byId(m.deviceId) == null;
+  }
+
   ChatMessage? favoriteMessage(String peer, String id) {
     final m = _byId(id);
-    return m != null && m.deviceId == peer && (m.note ?? '').isNotEmpty
+    return m != null &&
+            _isSyncableFavorite(peer, m) &&
+            (m.note ?? '').isNotEmpty
         ? m
         : null;
   }
@@ -82,7 +118,7 @@ extension FavoriteSync on ChatStore {
   }
 
   Map<String, dynamic> favoritesFor(String peer) {
-    final messages = _byDevice[peer] ?? const <ChatMessage>[];
+    final messages = _syncScopeMessages(peer);
     final names = {
       for (final m in messages)
         if (_folderOf[m.id] != null) _folderOf[m.id]!
@@ -115,7 +151,7 @@ extension FavoriteSync on ChatStore {
 
   void mergeFavorites(String peer, Map<String, dynamic> incoming) {
     final messages = {
-      for (final m in _byDevice[peer] ?? const <ChatMessage>[]) m.id: m
+      for (final m in _syncScopeMessages(peer)) m.id: m
     };
     final notes = incoming['notes'], folders = incoming['folders'];
     if (notes is! Map || folders is! Map) return;

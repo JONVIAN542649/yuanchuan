@@ -48,7 +48,7 @@ void _desktopViewport(WidgetTester tester) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('Windows 插件左栏打开 AI 提醒，缺少配置明确提示', (tester) async {
+  testWidgets('Windows 左栏独立 AI 助手入口、无密码箱入口，缺少配置明确提示', (tester) async {
     _desktopViewport(tester);
     FlutterSecureStorage.setMockInitialValues({});
     final appState = await _createAppState();
@@ -57,19 +57,14 @@ void main() {
         theme: ThemeData(platform: TargetPlatform.windows),
         home: DesktopShell(appState: appState)));
     await tester.pumpAndSettle();
-    for (final target in [
-      find.byTooltip('插件'),
-      find.text('AI 提醒'),
-      find.byTooltip('AI 提醒'),
-    ]) {
-      await tester.tap(target);
-      await tester.pumpAndSettle();
-    }
+    expect(find.byTooltip('密码箱'), findsNothing);
+    await tester.tap(find.byTooltip('AI 助手'));
+    await tester.pumpAndSettle();
     expect(find.text('尚未配置 AI，点此设置'), findsOneWidget);
-    expect(find.byTooltip('待提醒'), findsOneWidget);
   });
 
-  testWidgets('Windows 左栏：远程桌面下面有「插件」，添加后默认进左栏，可移进更多再从更多打开', (tester) async {
+  testWidgets('Windows 左栏：远程桌面下面有「插件」，添加后默认进左栏，支持点击卡片、双向小眼睛与更多打开',
+      (tester) async {
     _desktopViewport(tester);
     final appState = await _createAppState();
     addTearDown(appState.dispose);
@@ -101,6 +96,14 @@ void main() {
     expect(find.byTooltip('课表'), findsOneWidget);
     expect(find.text('显示在左栏'), findsOneWidget);
 
+    // 在插件管理页直接点击卡片即可打开课表插件。
+    await tester.tap(find.byKey(const ValueKey('plugin-schedule')));
+    await tester.pumpAndSettle();
+    expect(find.text('今天'), findsOneWidget);
+    expect(find.text('明天'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+
     // 点左栏课表图标 → 直接进默认「今明」视图。
     await tester.tap(find.byTooltip('课表'));
     await tester.pumpAndSettle();
@@ -112,25 +115,34 @@ void main() {
     // 关闭插件视图回到管理面板。
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
-    expect(find.text('AI 提醒'), findsOneWidget); // 仍可添加第二个插件
-    expect(find.byTooltip('移进「更多」'), findsOneWidget);
+    expect(find.text('提醒'), findsOneWidget); // 仍可添加第二个插件
+    expect(find.byKey(const ValueKey('plugin-eye-schedule')), findsOneWidget);
 
-    // 移进「更多」：左栏不再常驻图标，但「更多」出现，且能从里面打开。
-    await tester.tap(find.byTooltip('移进「更多」'));
+    // 点小眼睛移进「更多」：左栏不再常驻图标，但「更多」出现，且能从里面打开。
+    await tester.tap(find.byKey(const ValueKey('plugin-eye-schedule')));
     await tester.pumpAndSettle();
     expect(appState.pluginRegistry.isAdded('schedule'), isTrue);
     expect(appState.pluginRegistry.isShown('schedule'), isFalse);
     expect(find.byTooltip('课表'), findsNothing);
     expect(find.byTooltip('更多'), findsOneWidget);
-    expect(find.text('只在插件页'), findsOneWidget);
+    expect(find.text('已隐藏到「更多」'), findsOneWidget);
 
+    // 再次点击小眼睛即可恢复显示在左栏（双向可切换）。
+    await tester.tap(find.byKey(const ValueKey('plugin-eye-schedule')));
+    await tester.pumpAndSettle();
+    expect(appState.pluginRegistry.isShown('schedule'), isTrue);
+    expect(find.byTooltip('课表'), findsOneWidget);
+    expect(find.byTooltip('更多'), findsNothing);
+
+    // 再移回「更多」后从「更多」菜单打开。
+    await tester.tap(find.byKey(const ValueKey('plugin-eye-schedule')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('更多'));
     await tester.pumpAndSettle();
     final menuItem = find.widgetWithText(PopupMenuItem<String>, '课表');
     expect(menuItem, findsOneWidget);
     await tester.tap(menuItem);
     await tester.pumpAndSettle();
-    // 从「更多」直接打开了课表插件，不是回到管理页。
     expect(find.text('今天'), findsOneWidget);
     expect(find.text('明天无课'), findsOneWidget);
   });

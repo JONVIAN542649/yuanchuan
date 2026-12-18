@@ -148,6 +148,11 @@ class ScreenshotService {
     final cropped = await recorder.endRecording().toImage(width, height);
     final png = await cropped.toByteData(format: ui.ImageByteFormat.png);
     cropped.dispose();
+    return savePngBytes(png!.buffer.asUint8List());
+  }
+
+  /// 将已编码的 PNG 字节保存到临时截图目录并返回路径。
+  static Future<String> savePngBytes(Uint8List bytes) async {
     final directory =
         Directory(p.join(Directory.systemTemp.path, 'YuanChuan', 'screenshots'));
     await directory.create(recursive: true);
@@ -156,7 +161,7 @@ class ScreenshotService {
     final stamp = '${now.year}${two(now.month)}${two(now.day)}_'
         '${two(now.hour)}${two(now.minute)}${two(now.second)}';
     final file = File(p.join(directory.path, '截图_$stamp.png'));
-    await file.writeAsBytes(png!.buffer.asUint8List(), flush: true);
+    await file.writeAsBytes(bytes, flush: true);
     return file.path;
   }
 

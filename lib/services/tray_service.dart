@@ -51,6 +51,14 @@ class TrayService {
   void setTooltip(String text) =>
       unawaited(_call<void>('traySetTip', {'tip': text}));
 
+  /// 根据任务栏深浅主题返回对应托盘图标文件名。
+  static String selectTrayIconName({required bool taskbarLight}) =>
+      taskbarLight ? 'tray_icon_light.ico' : 'tray_icon_dark.ico';
+
+  /// 查询 Windows 任务栏是否为浅色主题（SystemUsesLightTheme）。
+  Future<bool> isTaskbarLight() async =>
+      await _call<bool>('isTaskbarLight') ?? false;
+
   /// 更换托盘图标（.ico 路径）。
   void setIcon(String path) =>
       unawaited(_call<void>('traySetIcon', {'icon': path}));

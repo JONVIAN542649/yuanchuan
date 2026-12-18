@@ -11,8 +11,7 @@ class _FavoriteTransfer extends TransferManager {
           endpointFor: owner.endpointFor,
           authorize: owner.authorize,
           readTimeout: owner.readTimeout,
-          authorizeOffer: (offer) => owner._consentGate(channel.peerId,
-              offer.name, offer.size, offer.isText, channel.peerName),
+          authorizeOffer: null,
         );
 
   @override
@@ -86,29 +85,41 @@ extension _FavoriteExchange on TransferManager {
           uri: uri ? path : null,
           data: m.kind == ChatKind.text ? utf8.encode(m.textContent!) : null);
       final String hash;
+      final int actualSize;
       try {
         final result = await gateway.hashItem(item);
         final original =
             _records.where((r) => r.id == id && r.deviceId == peer).firstOrNull;
-        if (result.size != m.size ||
-            (original != null &&
+        if ((original != null &&
                 original.sha256.isNotEmpty &&
                 original.sha256 != result.hash) ||
             favoriteMessage!(peer, id) == null) {
           throw const FormatException();
         }
         hash = result.hash;
+        actualSize = result.size;
       } catch (_) {
         await channel.sendJson('favoritePending');
         continue;
       }
+      final offerItem = actualSize == item.size
+          ? item
+          : TransferItem(
+              id: item.id,
+              name: item.name,
+              relativePath: item.relativePath,
+              size: actualSize,
+              path: item.path,
+              uri: item.uri,
+              data: item.data,
+            );
       transfer._upsert(TransferRecord(
-          id: item.id,
+          id: offerItem.id,
           deviceId: peer,
           deviceName: channel.peerName,
           name: name,
           relativePath: name,
-          size: item.size,
+          size: offerItem.size,
           sha256: hash,
           direction: TransferDirection.sending,
           status: TransferStatus.waiting,
@@ -116,7 +127,7 @@ extension _FavoriteExchange on TransferManager {
           updatedAt: DateTime.now()));
       try {
         await transfer._sendFileOnChannel(
-            item.id, _TransferControl(), item, channel);
+            offerItem.id, _TransferControl(), offerItem, channel);
       } on _PeerRefusedException {
         // 对方保留待同步状态。
       }
@@ -139,7 +150,8 @@ extension _FavoriteExchange on TransferManager {
       if (m == null ||
           reply.type != 'offer' ||
           offer['id'] != _bodyId(peer, id) ||
-          offer['size'] != m.size ||
+          offer['size'] is! int ||
+          (offer['size'] as int) < 0 ||
           offer['kind'] != (m.kind == ChatKind.text ? 'text' : 'file') ||
           _records.any((r) => r.id == id && r.active)) {
         throw const FormatException('收藏补传信息不匹配');

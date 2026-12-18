@@ -337,6 +337,18 @@ class PlatformGateway {
         .invokeMethod<void>('updateBackgroundService', {'text': text});
   }
 
+  Future<String?> decodeGb18030(Uint8List bytes) async {
+    if (!isAndroid || bytes.isEmpty) return null;
+    try {
+      return await _channel.invokeMethod<String>(
+        'decodeGb18030',
+        {'bytes': bytes},
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Map<String, dynamic> encodeItems(List<TransferItem> items) =>
       {'items': jsonEncode(items.map((item) => item.toJson()).toList())};
 

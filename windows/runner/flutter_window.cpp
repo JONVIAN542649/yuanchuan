@@ -290,6 +290,16 @@ HICON LoadIconFile(const std::string& path) {
       ::GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE));
 }
 
+bool IsTaskbarLight() {
+  DWORD value = 0;
+  DWORD size = sizeof(value);
+  const LONG status = ::RegGetValueW(
+      HKEY_CURRENT_USER,
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+      L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size);
+  return status == ERROR_SUCCESS && value != 0;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -461,6 +471,10 @@ void FlutterWindow::HandleNativeCall(
       if (old != nullptr) ::DestroyIcon(old);
     }
     result->Success();
+    return;
+  }
+  if (method == "isTaskbarLight") {
+    result->Success(flutter::EncodableValue(IsTaskbarLight()));
     return;
   }
   if (method == "traySetTip") {
@@ -739,6 +753,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     ShowMainWindow();
     Notify("open");
     return 0;
+  }
+  if (message == WM_SETTINGCHANGE && lparam != 0) {
+    const wchar_t* area = reinterpret_cast<const wchar_t*>(lparam);
+    if (::wcscmp(area, L"ImmersiveColorSet") == 0) {
+      Notify("theme");
+    }
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.

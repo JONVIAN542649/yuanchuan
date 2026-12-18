@@ -31,6 +31,7 @@ class ChatStore extends ChangeNotifier {
   Future<void> _pendingSave = Future.value();
   final Set<String> _dirtyDevices = {};
   void Function(String deviceId, ChatMessage message)? onIncoming;
+  void Function()? onFavoritesChanged;
 
   /// 有新消息（或进度变化）的设备，用于导航角标。
   final Set<String> devicesWithUnread = {};
@@ -106,6 +107,7 @@ class ChatStore extends ChangeNotifier {
     _folders.add(value);
     _sync.touchFolders(this);
     unawaited(_saveFavorites());
+    onFavoritesChanged?.call();
     notifyListeners();
     return true;
   }
@@ -118,6 +120,7 @@ class ChatStore extends ChangeNotifier {
     _folders.insert(to, _folders.removeAt(from));
     _sync.touchFolders(this);
     unawaited(_saveFavorites());
+    onFavoritesChanged?.call();
     notifyListeners();
   }
 
@@ -132,6 +135,7 @@ class ChatStore extends ChangeNotifier {
     _folderOf.updateAll((key, folder) => folder == from ? value : folder);
     _sync.touchFolders(this,from);
     unawaited(_saveFavorites());
+    onFavoritesChanged?.call();
     notifyListeners();
     return true;
   }
@@ -145,6 +149,7 @@ class ChatStore extends ChangeNotifier {
     _folderOf.removeWhere((key, folder) => folder == name);
     _sync.touchFolders(this,name);
     unawaited(_saveFavorites());
+    onFavoritesChanged?.call();
     notifyListeners();
   }
 
@@ -156,6 +161,7 @@ class ChatStore extends ChangeNotifier {
       _folderOf[messageId] = folder;
     }
     unawaited(_saveFavorites());
+    onFavoritesChanged?.call();
     notifyListeners();
   }
 
@@ -175,6 +181,7 @@ class ChatStore extends ChangeNotifier {
     _sync.touchNote(this,messageId);
     unawaited(_saveFavorites());
     _scheduleSave();
+    onFavoritesChanged?.call();
     notifyListeners();
   }
 

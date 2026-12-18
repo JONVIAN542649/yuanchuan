@@ -14,16 +14,30 @@ const _catalog = [
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('默认目录包含课表与 AI 提醒', () {
-    expect(availablePlugins.map((p) => p.id).toList(), ['schedule', 'ai_reminders']);
+  test('默认目录包含课表与提醒，并自动迁移旧版 ai_reminders', () async {
+    expect(availablePlugins.map((p) => p.id).toList(), ['schedule', 'reminders']);
     expect(pluginById('schedule')?.name, '课表');
+    expect(pluginById('reminders')?.name, '提醒');
     expect(pluginById('unknown'), isNull);
     final registry = PluginRegistry();
-    expect(registry.catalog.map((p) => p.id).toList(), ['schedule', 'ai_reminders']);
+    expect(registry.catalog.map((p) => p.id).toList(), ['schedule', 'reminders']);
     expect(registry.addedIds, isEmpty);
     expect(registry.visiblePlugins, isEmpty);
     expect(registry.hiddenPlugins, isEmpty);
     registry.dispose();
+
+    SharedPreferences.setMockInitialValues({
+      'local_file_drop.plugins.v1': jsonEncode({
+        'added': ['ai_reminders', 'schedule'],
+        'shown': ['ai_reminders'],
+      }),
+    });
+    final migrated = PluginRegistry();
+    await migrated.load();
+    expect(migrated.addedIds, ['reminders', 'schedule']);
+    expect(migrated.isShown('reminders'), isTrue);
+    expect(migrated.isShown('schedule'), isFalse);
+    migrated.dispose();
   });
 
   test('添加的插件默认显示；排序与隐藏写入后重启仍保留', () async {

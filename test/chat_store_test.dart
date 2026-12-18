@@ -233,6 +233,39 @@ void main() {
     await store.flush();
   });
 
+  test('单配对设备可同步孤儿设备下的历史收藏，避免空文件夹', () async {
+    final peer = receiverIdentity.id;
+    await sender.deviceStore.addOrUpdate(endpoint.device);
+    final orphan = ChatMessage(
+      id: 'orphan_fav_1',
+      deviceId: 'old-paired-device-id',
+      direction: ChatDirection.send,
+      kind: ChatKind.text,
+      timestamp: DateTime(2026, 1, 1),
+      note: '跨换机收藏',
+      textContent: '重要文本',
+      size: 12,
+      status: ChatStatus.sent,
+    );
+    SharedPreferences.setMockInitialValues({
+      'local_file_drop.chat.old-paired-device-id': jsonEncode([orphan.toJson()]),
+      'local_file_drop.fav.folders': <String>['工作'],
+      'local_file_drop.fav.map': jsonEncode({orphan.id: '工作'}),
+    });
+    final store = ChatStore(transferManager: sender);
+    await store.load();
+    addTearDown(store.dispose);
+
+    final snapshot = store.favoritesFor(peer);
+    expect((snapshot['items'] as Map).containsKey(orphan.id), isTrue);
+    expect((snapshot['notes'] as Map).containsKey(orphan.id), isTrue);
+    expect((snapshot['folders'] as Map).containsKey('工作'), isTrue);
+    expect(store.favoriteMessage(peer, orphan.id)?.id, orphan.id);
+    // 未配对的陌生 id 依然不可读取。
+    expect(store.favoritesFor('unpaired-stranger')['items'], isEmpty);
+    expect(store.favoriteMessage('unpaired-stranger', orphan.id), isNull);
+  });
+
   test('收藏在会话缺失、文件丢失和断线后双向补齐且不会重复', () async {
     final ip = (await NetworkInterface.list(type: InternetAddressType.IPv4))
         .expand((i) => i.addresses)

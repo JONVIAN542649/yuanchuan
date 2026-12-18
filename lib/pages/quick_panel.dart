@@ -9,7 +9,6 @@ import '../services/app_state.dart';
 import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
 import 'desktop_shell.dart' show DesktopChat;
-import 'phone_recent_dialog.dart';
 import 'window_mode_menu.dart';
 
 /// 悬浮小窗：一个简洁的聊天窗口。
@@ -219,16 +218,6 @@ class _PanelBar extends StatelessWidget {
                       ),
                     ),
             ),
-            if (current != null && current.device.platform != 'windows')
-              _BarButton(
-                icon: Icons.folder_open_rounded,
-                tooltip: '手机最新',
-                onTap: () => unawaited(showDialog<void>(
-                  context: context,
-                  builder: (_) =>
-                      PhoneRecentDialog(appState: appState, device: current),
-                )),
-              ),
             _BarButton(
               icon: Icons.open_in_full_rounded,
               tooltip: '打开主窗口',

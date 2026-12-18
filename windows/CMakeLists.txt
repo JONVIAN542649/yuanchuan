@@ -128,6 +128,8 @@ install(DIRECTORY "${APOLLO_STAGED}/"
 # 托盘图标随程序一起放到 exe 同目录。
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/../assets/tray_icon.ico"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../assets/tray_icon_dark.ico"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../assets/tray_icon_light.ico"
   "${CMAKE_CURRENT_SOURCE_DIR}/../assets/tray_icon_unread.ico"
   "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libsodium/windows/x64/libsodium.dll"
   DESTINATION "${CMAKE_INSTALL_PREFIX}"

@@ -2,6 +2,7 @@ package com.limelight;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -19,12 +20,14 @@ import java.util.concurrent.TimeUnit;
 final class RemoteCursorAppearance {
     private static final String[] COLORS = {"original", "ffffff", "40c9ff", "ff9d42", "f472d0"};
     private static final String[] LABELS = {"原色", "白色", "亮蓝", "橙色", "粉色"};
+    private static final int[] DETECT_RETRY_DELAYS_MS = {0, 400, 1000, 1800, 3000, 5000};
     private final Game game;
     private final NvHTTP http;
     private final SharedPreferences prefs;
     private final String prefix;
     private final ScheduledThreadPoolExecutor io = new ScheduledThreadPoolExecutor(1);
     private ScheduledFuture<?> queued;
+    private ScheduledFuture<?> detectTask;
     private boolean supported;
     private boolean closed;
     private int scale;
@@ -46,20 +49,37 @@ final class RemoteCursorAppearance {
     }
 
     void detect() {
-        io.execute(() -> {
+        scheduleDetectAttempt(0);
+    }
+
+    void probeNow() {
+        if (closed || supported) return;
+        scheduleDetectAttempt(DETECT_RETRY_DELAYS_MS.length - 1);
+    }
+
+    private void scheduleDetectAttempt(int attempt) {
+        if (closed || supported || attempt >= DETECT_RETRY_DELAYS_MS.length) return;
+        final int delayMs = attempt == 0 ? 0 : DETECT_RETRY_DELAYS_MS[attempt];
+        if (detectTask != null) detectTask.cancel(false);
+        detectTask = io.schedule(() -> {
+            if (closed || supported) return;
             boolean compatible = false;
             try {
                 compatible = http.hasYuanCursorStyle();
             } catch (IOException ignored) {
-                // Unmodified hosts and unavailable capture paths retain their native cursor.
+                // Capture backend may still be initializing right after stream start.
             }
-            final boolean available = compatible;
-            game.runOnUiThread(() -> {
-                if (closed || !available) return;
-                supported = true;
-                if (scale != 100 || color != 0) queueUpdate();
-            });
-        });
+            if (closed) return;
+            if (compatible) {
+                game.runOnUiThread(() -> {
+                    if (closed) return;
+                    supported = true;
+                    if (scale != 100 || color != 0) queueUpdate();
+                });
+            } else if (attempt + 1 < DETECT_RETRY_DELAYS_MS.length) {
+                scheduleDetectAttempt(attempt + 1);
+            }
+        }, delayMs, TimeUnit.MILLISECONDS);
     }
 
     void show(Context context) {
@@ -75,6 +95,9 @@ final class RemoteCursorAppearance {
         size.setMax(150);
         size.setProgress(scale - 50);
         size.setContentDescription("手机画面指针大小");
+        final ColorStateList monoTint = ColorStateList.valueOf(palette.ink);
+        size.setThumbTintList(monoTint);
+        size.setProgressTintList(monoTint);
         content.addView(size);
         size.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
@@ -93,6 +116,7 @@ final class RemoteCursorAppearance {
             button.setId(i + 1);
             button.setText(LABELS[i]);
             button.setTextColor(palette.ink);
+            button.setButtonTintList(monoTint);
             colors.addView(button);
         }
         colors.check(color + 1);
@@ -134,6 +158,7 @@ final class RemoteCursorAppearance {
 
     void close() {
         closed = true;
+        if (detectTask != null) detectTask.cancel(false);
         if (queued != null) queued.cancel(false);
         io.shutdownNow();
     }
