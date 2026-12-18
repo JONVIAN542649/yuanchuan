@@ -3379,7 +3379,8 @@ class _FavoriteCardState extends State<_FavoriteCard> {
 
   @override
   Widget build(BuildContext context) {
-    final image = messageImage(m, maxWidth: 160, maxHeight: 110,
+    final pending = favoritePending(m);
+    final image = pending ? null : messageImage(m, maxWidth: 160, maxHeight: 110,
         radius: BorderRadius.circular(10));
     final content = m.kind == ChatKind.text
         ? Text(m.textContent ?? '',
@@ -3457,7 +3458,7 @@ class _FavoriteCardState extends State<_FavoriteCard> {
             ),
             const SizedBox(height: 10),
             GestureDetector(
-              onTap: m.kind != ChatKind.text && canOpenMessage(m)
+              onTap: !pending && m.kind != ChatKind.text && canOpenMessage(m)
                   ? () async {
                       final ok = await openMessageFile(context, m);
                       if (ok) widget.appState.chatStore.markFileOpened(m.id);
@@ -3471,6 +3472,7 @@ class _FavoriteCardState extends State<_FavoriteCard> {
                 m.direction == ChatDirection.send ? '我发给 ${widget.deviceName}'
                     : '来自 ${widget.deviceName}',
                 '${_dayLabel(m.timestamp)} ${_clock(m.timestamp)}',
+                if (pending) '待同步',
                 widget.folder ?? '未分类',
               ].join(' · '),
               style: TextStyle(fontSize: 11.5, color: context.subtle),

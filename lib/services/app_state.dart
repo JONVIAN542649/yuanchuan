@@ -723,6 +723,9 @@ class AppState extends ChangeNotifier {
         authorizeOffer: _handleIncomingOffer,
         onLanContact: _onDiscovered,
         readFavorites: (peer) => chatStore.favoritesFor(peer),
+        favoriteMessage: (peer, id) => chatStore.favoriteMessage(peer, id),
+        attachFavorite: (peer, id, record) =>
+            chatStore.attachFavorite(peer, id, record),
         applyFavorites: (peer,data) => chatStore.mergeFavorites(peer,data),
         allowRecent: gateway.isAndroid ? _allowRecent : null,
         sendRecent: gateway.isAndroid ? (peer, items) async {
@@ -774,9 +777,12 @@ class AppState extends ChangeNotifier {
         return;
       }
       _onlineTimer = Timer.periodic(const Duration(seconds: 2), (timer) {
-        if (Platform.isWindows && timer.tick % 5 == 1) {
+        // 手机也能主动补齐。错开轮询周期，避免两端同时拨号持续冲突。
+        if ((Platform.isWindows && timer.tick % 5 == 1) ||
+            (Platform.isAndroid && timer.tick % 7 == 3)) {
           for (final peer in onlineDevices) {
-            if (peer.device.platform != 'windows') {
+            final windowsPeer = peer.device.platform == 'windows';
+            if (Platform.isAndroid ? windowsPeer : !windowsPeer) {
               unawaited(transferManager.syncFavorites(peer.device.id));
             }
           }

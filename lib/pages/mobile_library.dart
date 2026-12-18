@@ -71,12 +71,14 @@ class _MobileFavoritesState extends State<MobileFavorites> {
         final item = items[index];
         final text = item.kind == ChatKind.text;
         final folder = store.folderOf(item.id);
+        final pending = favoritePending(item);
         return ListTile(
           leading: Icon(
               text ? Icons.notes_rounded : Icons.insert_drive_file_outlined),
           title: Text(item.note!, maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: Text(
               [
+                if (pending) '待同步',
                 if (folder != null) folder,
                 if (text) item.textContent ?? '' else item.fileName ?? '文件'
               ].join(' · '),
@@ -105,7 +107,7 @@ class _MobileFavoritesState extends State<MobileFavorites> {
                   item.id, choice < 0 ? null : choices.elementAtOrNull(choice));
             }
           },
-          onTap: () async {
+          onTap: pending ? null : () async {
             if (!text) {
               await openMessageFile(context, item);
               return;

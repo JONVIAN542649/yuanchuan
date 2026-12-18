@@ -58,6 +58,29 @@ class _FavoriteVersions {
 }
 
 extension FavoriteSync on ChatStore {
+  ChatMessage? favoriteMessage(String peer, String id) {
+    final m = _byId(id);
+    return m != null && m.deviceId == peer && (m.note ?? '').isNotEmpty
+        ? m
+        : null;
+  }
+
+  Future<void> attachFavorite(
+      String peer, String id, TransferRecord record) async {
+    final m = favoriteMessage(peer, id);
+    if (m == null || record.status != TransferStatus.completed) return;
+    _replace(m.copyWith(
+        filePath: record.savePath,
+        textContent: record.textContent,
+        size: record.size,
+        clearError: true,
+        status: m.direction == ChatDirection.send
+            ? ChatStatus.sent
+            : ChatStatus.received));
+    _persistSyncedFavorites();
+    await flush();
+  }
+
   Map<String, dynamic> favoritesFor(String peer) {
     final messages = _byDevice[peer] ?? const <ChatMessage>[];
     final names = {
@@ -66,6 +89,17 @@ extension FavoriteSync on ChatStore {
     };
     final single = transferManager.deviceStore.devices.length <= 1;
     return {
+      // 仅描述这个会话中的收藏，正文和本机路径不进入索引。
+      'items': {
+        for (final m in messages)
+          if ((m.note ?? '').isNotEmpty)
+            m.id: [
+              m.kind.name,
+              m.fileName,
+              m.size,
+              m.timestamp.millisecondsSinceEpoch
+            ],
+      },
       'notes': {
         for (final m in messages)
           if (_sync.notes.containsKey(m.id))
@@ -97,6 +131,55 @@ extension FavoriteSync on ChatStore {
     }
 
     var changed = false;
+    // 旧版按聊天记录裁剪，另一端可能只剩文件夹或旧版本号。
+    // 只有完整、未删除且不落后的收藏索引才能补建消息。
+    final items = incoming['items'];
+    if (items is Map) {
+      for (final e in items.entries) {
+        final id = e.key, item = e.value, v = notes[id];
+        if (id is! String ||
+            !RegExp(r'^[A-Za-z0-9_-]{8,64}$').hasMatch(id) ||
+            _byId(id) != null ||
+            item is! List ||
+            item.length != 4 ||
+            item[2] is! int ||
+            item[2] < 0 ||
+            item[3] is! int ||
+            item[3] < 0 ||
+            item[3] > 8640000000000000 ||
+            v is! List ||
+            v.length != 3 ||
+            v[1] is! String ||
+            (v[1] as String).trim().isEmpty ||
+            !newer(v[0], null)) {
+          continue;
+        }
+        final old = _sync.notes[id];
+        if (old != null && old.compareTo(v[0] as String) > 0) continue;
+        final kind =
+            ChatKind.values.where((k) => k.name == item[0]).firstOrNull;
+        if (kind == null ||
+            (kind == ChatKind.text
+                ? item[1] != null
+                : item[1] is! String || (item[1] as String).isEmpty)) {
+          continue;
+        }
+        final m = ChatMessage(
+          id: id,
+          deviceId: peer,
+          direction: ChatDirection.receive,
+          kind: kind,
+          fileName: item[1] as String?,
+          size: item[2] as int,
+          timestamp: DateTime.fromMillisecondsSinceEpoch(item[3] as int),
+          opened: true,
+        );
+        (_byDevice[peer] ??= []).add(m);
+        messages[id] = m;
+        _seenTransferIds.add(id);
+        _sync.notes.remove(id);
+      }
+    }
     final ranks = {for (var i = 0; i < _folders.length; i++) _folders[i]: i};
     final multiple = transferManager.deviceStore.devices.length > 1;
     final shared = {
@@ -118,7 +201,13 @@ extension FavoriteSync on ChatStore {
       if (multiple && (!shared.contains(name) || ranks.containsKey(name))) {
         continue;
       }
-      if (!newer(v[0], _sync.folders[name])) continue;
+      if (v[0] is! String) continue;
+      if (!newer(v[0], _sync.folders[name]) &&
+          !(v[0] == _sync.folders[name] &&
+              !ranks.containsKey(name) &&
+              v[1] >= 0)) {
+        continue;
+      }
       _sync.folders[name] = v[0] as String;
       if ((v[1] as int) < 0) {
         ranks.remove(name);
@@ -145,7 +234,18 @@ extension FavoriteSync on ChatStore {
           (v[1] != null && v[1] is! String)) {
         continue;
       }
-      if (!newer(v[0], _sync.notes[m.id])) continue;
+      if (v[1] is String && (v[1] as String).trim().isEmpty) continue;
+      if (!newer(v[0], _sync.notes[m.id])) {
+        if (v[0] == _sync.notes[m.id] &&
+            m.note == v[1] &&
+            m.note != null &&
+            !_folderOf.containsKey(m.id) &&
+            ranks.containsKey(v[2])) {
+          _folderOf[m.id] = v[2] as String;
+          changed = true;
+        }
+        continue;
+      }
       final note = v[1] as String?;
       _sync.notes[m.id] = v[0] as String;
       _replace(
