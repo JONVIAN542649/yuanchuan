@@ -364,7 +364,7 @@ class _BottomBar extends StatelessWidget {
     return Container(
       key: const ValueKey('mobile-bottom-bar'),
       decoration: BoxDecoration(
-        color: context.canvas,
+        color: Colors.transparent,
         border: Border(top: BorderSide(color: context.line, width: 1)),
       ),
       child: SafeArea(
@@ -377,7 +377,6 @@ class _BottomBar extends StatelessWidget {
                 child: _BarItem(
                   key: const ValueKey('nav-home'),
                   icon: Icons.home_outlined,
-                  activeIcon: Icons.home_rounded,
                   label: '首页',
                   selected: index == 0,
                   onTap: () => onSelect(0),
@@ -387,7 +386,6 @@ class _BottomBar extends StatelessWidget {
                 child: _BarItem(
                   key: const ValueKey('nav-plugins'),
                   icon: Icons.grid_view_outlined,
-                  activeIcon: Icons.grid_view_rounded,
                   label: '插件',
                   selected: index == 1,
                   onTap: () => onSelect(1),
@@ -405,14 +403,12 @@ class _BarItem extends StatelessWidget {
   const _BarItem({
     super.key,
     required this.icon,
-    required this.activeIcon,
     required this.label,
     required this.selected,
     required this.onTap,
   });
 
   final IconData icon;
-  final IconData activeIcon;
   final String label;
   final bool selected;
   final VoidCallback onTap;
@@ -428,7 +424,7 @@ class _BarItem extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(selected ? activeIcon : icon, size: 21, color: color),
+            Icon(icon, size: 21, color: color),
             const SizedBox(height: 3),
             Text(label,
                 style: TextStyle(

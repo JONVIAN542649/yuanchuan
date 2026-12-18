@@ -185,9 +185,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('课表'), findsNothing);
 
+    final bar = find.byKey(const ValueKey('mobile-bottom-bar'));
+    void checkBar() {
+      final decoration = tester.widget<Container>(bar).decoration as BoxDecoration;
+      expect(decoration.color, Colors.transparent);
+      for (final icon in [Icons.home_outlined, Icons.grid_view_outlined]) {
+        expect(find.descendant(of: bar, matching: find.byIcon(icon)),
+            findsOneWidget);
+      }
+    }
+
+    checkBar();
     // 底栏「插件」打开管理页。
     await tester.tap(find.byKey(const ValueKey('nav-plugins')));
     await tester.pumpAndSettle();
+    checkBar();
     expect(find.text('还没有添加插件。添加后会出现在首页「插件」下面。'), findsOneWidget);
     expect(find.text('可添加'), findsOneWidget);
     expect(find.text('课表'), findsOneWidget);
@@ -199,7 +211,6 @@ void main() {
     expect(h.appState.pluginRegistry.isShown('schedule'), isTrue);
     expect(find.text('显示在首页'), findsOneWidget);
     // 底栏始终两项——插件多了、切了标签页也不多出第三项。
-    final bar = find.byKey(const ValueKey('mobile-bottom-bar'));
     expect(find.descendant(of: bar, matching: find.byType(Icon)),
         findsNWidgets(2));
 
