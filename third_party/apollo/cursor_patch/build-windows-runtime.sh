@@ -12,6 +12,22 @@ mkdir -p "$2"
 out=$(cd "$2" && pwd)
 case "$out/" in "$source_dir/"*) echo 'Use output outside the Apollo checkout' >&2; exit 2;; esac
 bash "$here/prepare-upstream.sh" "$source_dir"
+# Current MSYS2 supplies the synthetic pointer declarations in winuser.h.
+git -C "$source_dir" apply <<'MINGW_COMPAT_PATCH'
+--- a/src/platform/windows/input.cpp
++++ b/src/platform/windows/input.cpp
+@@ -24,10 +24,3 @@
+ 
+-#ifdef __MINGW32__
+-DECLARE_HANDLE(HSYNTHETICPOINTERDEVICE);
+-WINUSERAPI HSYNTHETICPOINTERDEVICE WINAPI CreateSyntheticPointerDevice(POINTER_INPUT_TYPE pointerType, ULONG maxCount, POINTER_FEEDBACK_MODE mode);
+-WINUSERAPI BOOL WINAPI InjectSyntheticPointerInput(HSYNTHETICPOINTERDEVICE device, CONST POINTER_TYPE_INFO *pointerInfo, UINT32 count);
+-WINUSERAPI VOID WINAPI DestroySyntheticPointerDevice(HSYNTHETICPOINTERDEVICE device);
+-#endif
+-
+ namespace platf {
+   using namespace std::literals;
+MINGW_COMPAT_PATCH
 # Apollo pins this exact Boost archive. Its 1.88.0 Locale CMake file
 # groups locale.hpp under include/boost/locale, which is not its parent.
 # Fix only that IDE grouping before CMake sees the pinned dependency.
@@ -28,7 +44,7 @@ grep -Fq 'source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/include/boost/locale" P
 sed -i 's@/include/boost/locale" PREFIX "headers"@/include/boost" PREFIX "headers"@' "$locale_cmake"
 cmake -S "$source_dir" -B "$out/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF \
   "-DFETCHCONTENT_SOURCE_DIR_BOOST:PATH=$(cygpath -m "$boost_source")"
-cmake --build "$out/build" --parallel 2
+cmake --build "$out/build" --parallel 2 -- -k 0
 cpack --config "$out/build/CPackConfig.cmake" -G ZIP -B "$out/dist"
 exe=$(find "$out/build" -type f -name sunshine.exe -print -quit)
 test -n "$exe"
