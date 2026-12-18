@@ -39,8 +39,11 @@ class RemoteDesktopService extends ChangeNotifier {
   String _password = '';
   int _generation = 0;
 
+  /// 启动时只读检查到的旧版残留标记；有标记才在界面上提供「恢复系统光标」。
+  bool legacyCursorMarker = false;
+
   Future<void> loadPrefs({bool force = false}) async {
-    RemoteCursor.recoverIfNeeded();
+    legacyCursorMarker = RemoteCursor.hasLegacyMarker();
     if (_prefsLoaded && !force) return;
     _prefsLoaded = true;
     final prefs = await SharedPreferences.getInstance();
@@ -119,8 +122,15 @@ class RemoteDesktopService extends ChangeNotifier {
     }
   }
 
+  /// 仅由「恢复系统光标」按钮调用；成功后才清除标记，失败保留以便重试。
+  bool restoreLegacySystemCursors() {
+    final restored = RemoteCursor.restoreSystemCursors();
+    legacyCursorMarker = RemoteCursor.hasLegacyMarker();
+    notifyListeners();
+    return restored;
+  }
+
   void stop() {
-    RemoteCursor.restore();
     _generation++;
     final child = _process;
     _process = null;
@@ -213,7 +223,9 @@ class RemoteDesktopService extends ChangeNotifier {
         throw StateError('初始化内置远控失败');
       }
       if (generation != _generation) return;
-      final child = await Process.start(exe, [], workingDirectory: dir);
+      final child = await Process.start(exe, [],
+          workingDirectory: dir,
+          environment: const {'YUANCHUAN_STREAM_CURSOR': '1'});
       if (generation != _generation) {
         child.kill();
         return;
@@ -231,7 +243,6 @@ class RemoteDesktopService extends ChangeNotifier {
       for (var i = 0; i < 60; i++) {
         if (_process != child) return;
         if (await _webAlive()) {
-          RemoteCursor.enable();
           return;
         }
         await Future<void>.delayed(const Duration(milliseconds: 350));

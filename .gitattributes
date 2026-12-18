@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Preserve exact unified-diff bytes, including blank context lines.
+third_party/apollo/cursor_patch/*.patch -text whitespace=-blank-at-eol,-blank-at-eof

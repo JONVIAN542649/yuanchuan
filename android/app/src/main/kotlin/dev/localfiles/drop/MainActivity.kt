@@ -82,6 +82,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        ReminderReceiver.bind(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         sharedChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         sharedChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {

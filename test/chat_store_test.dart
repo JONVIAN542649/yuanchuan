@@ -33,8 +33,10 @@ void main() {
   late ChatStore senderStore;
   late ChatStore receiverStore;
   late DiscoveredDevice endpoint;
+  late bool online;
 
   setUp(() async {
+    online = true;
     SharedPreferences.setMockInitialValues({});
     temp = await Directory.systemTemp.createTemp('local_file_drop_chat_test');
     senderIdentity = await DeviceIdentity.generate('chat-sender');
@@ -45,6 +47,9 @@ void main() {
     receiver = TransferManager(
       identity: receiverIdentity,
       readFavorites: (id) => receiverStore.favoritesFor(id),
+      favoriteMessage: (peer, id) => receiverStore.favoriteMessage(peer, id),
+      attachFavorite: (peer, id, record) =>
+          receiverStore.attachFavorite(peer, id, record),
       applyFavorites: (id, data) => receiverStore.mergeFavorites(id, data),
       gateway: receiverGateway,
       deviceStore: DeviceStore(),
@@ -67,10 +72,13 @@ void main() {
     sender = TransferManager(
       identity: senderIdentity,
       readFavorites: (id) => senderStore.favoritesFor(id),
+      favoriteMessage: (peer, id) => senderStore.favoriteMessage(peer, id),
+      attachFavorite: (peer, id, record) =>
+          senderStore.attachFavorite(peer, id, record),
       applyFavorites: (id, data) => senderStore.mergeFavorites(id, data),
       gateway: senderGateway,
       deviceStore: DeviceStore(),
-      endpointFor: (_) => endpoint,
+      endpointFor: (_) => online ? endpoint : null,
       authorize: (_) async => false,
     );
     await sender.start(port: 0);
@@ -180,6 +188,141 @@ void main() {
     expect(await sender.syncFavorites(id), isTrue);
     expect(senderStore.notedMessages.single.note, '手机');
     expect(await sender.syncFavorites(id), isTrue);
+  });
+
+  test('旧备注和目录映射可保留，空索引与其他设备不能覆盖同 ID 收藏', () async {
+    final peer = receiverIdentity.id;
+    const id = 'legacy_file';
+    final legacy = ChatMessage(
+      id: id,
+      deviceId: peer,
+      direction: ChatDirection.send,
+      kind: ChatKind.file,
+      timestamp: DateTime(2024),
+      note: '原备注',
+      fileName: 'legacy.txt',
+      filePath: '/mock/local.txt',
+      size: 12,
+      status: ChatStatus.sent,
+    );
+    SharedPreferences.setMockInitialValues({
+      'local_file_drop.chat.$peer': jsonEncode([legacy.toJson()]),
+      'local_file_drop.fav.folders': <String>['旧收藏'],
+      'local_file_drop.fav.map': jsonEncode({id: '旧收藏'}),
+    });
+    final store = ChatStore(transferManager: sender);
+    await store.load();
+    addTearDown(store.dispose);
+    final page = store.favoritesFor(peer);
+    expect(jsonEncode(page), isNot(contains('/mock/local.txt')));
+    expect(store.favoritesFor('other')['items'], isEmpty);
+    store.mergeFavorites(peer, {'folders': {}, 'notes': {}, 'items': {}});
+    store.mergeFavorites('other', {
+      ...page,
+      'notes': {
+        id: ['000000000000000005:other', '不同会话', '旧收藏']
+      },
+    });
+    expect(store.favoriteMessage('other', id), isNull);
+    expect(store.notedMessages.single.toJson(), legacy.toJson());
+    expect(store.folderOf(id), '旧收藏');
+    store.setNote(id, null);
+    store.clearConversation(peer);
+    store.mergeFavorites(peer, page);
+    expect(store.notedMessages, isEmpty);
+    await store.flush();
+  });
+
+  test('收藏在会话缺失、文件丢失和断线后双向补齐且不会重复', () async {
+    final ip = (await NetworkInterface.list(type: InternetAddressType.IPv4))
+        .expand((i) => i.addresses)
+        .where(isPrivateLan)
+        .firstOrNull;
+    if (ip == null) {
+      markTestSkipped('无私网接口');
+      return;
+    }
+    final a = senderIdentity.id, b = receiverIdentity.id;
+    endpoint = DiscoveredDevice(
+        device: endpoint.device,
+        host: ip.address,
+        port: endpoint.port,
+        lastSeen: DateTime.now());
+    await sender.deviceStore.addOrUpdate(endpoint.device);
+    await receiver.deviceStore.addOrUpdate(TrustedDevice(
+        id: a,
+        name: senderIdentity.name,
+        publicKey: senderIdentity.publicKeyBase64));
+    final text = await senderStore.sendText(endpoint, '仅供测试的正文');
+    final source = File(p.join(temp.path, 'sample.bin'));
+    final bytes = List.generate(transferChunkSize + 17, (i) => i % 251);
+    await source.writeAsBytes(bytes);
+    final file = (await senderStore.sendFiles(endpoint, [
+      TransferItem(
+          id: randomId(),
+          name: 'sample.bin',
+          relativePath: 'sample.bin',
+          size: bytes.length,
+          path: source.path)
+    ]))
+        .single;
+    await waitUntil(() => [text, file].every((m) =>
+        senderStore.messageById(m.id)?.status == ChatStatus.sent &&
+        receiverStore.messageById(m.id)?.status == ChatStatus.received));
+    final original = File(receiverStore.messageById(file.id)!.filePath!);
+    online = false;
+    receiverStore.clearConversation(a);
+    senderStore.createFolder('资料');
+    for (final m in [text, file]) {
+      senderStore.setNote(m.id, '测试');
+      senderStore.moveToFolder(m.id, '资料');
+    }
+    expect(
+        jsonEncode(senderStore.favoritesFor(b)), isNot(contains(source.path)));
+    expect(await sender.syncFavorites(b), isFalse);
+    expect(receiverStore.notedMessages, isEmpty);
+    online = true;
+    final parked = await source.rename('${source.path}.offline');
+    expect(await sender.syncFavorites(b), isFalse);
+    expect(receiverStore.favoriteFolders, ['资料']);
+    expect(receiverStore.notedMessages, hasLength(2));
+    expect(receiverStore.messageById(file.id)!.filePath, isNull);
+    expect(receiverStore.messageById(file.id)!.status, ChatStatus.pending);
+    expect(receiverStore.messageById(text.id)!.textContent, text.textContent);
+    // 重连时，路径上同尺寸但内容不同的文件不能替换原件。
+    await source.writeAsBytes(bytes.reversed.toList());
+    expect(await sender.syncFavorites(b), isFalse);
+    expect(receiverStore.messageById(file.id)!.filePath, isNull);
+    await source.delete();
+    await parked.rename(source.path);
+    expect(await sender.syncFavorites(b), isTrue);
+    final copy = File(receiverStore.messageById(file.id)!.filePath!);
+    expect(copy.path, isNot(original.path));
+    expect(await original.readAsBytes(), bytes);
+    expect(await copy.readAsBytes(), bytes);
+    expect(receiverStore.folderOf(file.id), '资料');
+    expect(await sender.syncFavorites(b), isTrue);
+    expect(receiverStore.messageById(file.id)!.filePath, copy.path);
+    await source.delete();
+    expect(await sender.syncFavorites(b), isTrue);
+    expect(
+        await File(senderStore.messageById(file.id)!.filePath!).readAsBytes(),
+        bytes);
+    expect(receiverStore.notedMessages, hasLength(2));
+    online = false;
+    receiverStore.mergeFavorites(a, {'folders': {}, 'notes': {}});
+    expect(receiverStore.notedMessages, hasLength(2));
+    await receiverStore.flush();
+    final restored = ChatStore(transferManager: receiver);
+    await restored.load();
+    addTearDown(restored.dispose);
+    expect(
+        await File(restored
+                .messagesOf(a)
+                .singleWhere((m) => m.id == file.id)
+                .filePath!)
+            .readAsBytes(),
+        bytes);
   });
 
   test('文字聊天两端消息对齐并自动标记状态', () async {

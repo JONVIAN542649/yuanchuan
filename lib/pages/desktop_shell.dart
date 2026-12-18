@@ -12,8 +12,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
+import '../reminders/page.dart';
 import '../services/app_state.dart';
 import '../services/chat_store.dart';
+import '../services/plugin_registry.dart';
 import '../services/speed_monitor.dart';
 import '../services/update_service.dart';
 import '../services/tray_service.dart';
@@ -24,6 +26,8 @@ import 'image_viewer.dart';
 import 'media_util.dart';
 import 'phone_recent_dialog.dart';
 import 'netdisk_page.dart';
+import 'plugin_manager_page.dart';
+import 'schedule_page.dart';
 import 'settings_page.dart';
 import 'update_page.dart';
 import 'vault_page.dart';
@@ -45,7 +49,7 @@ Widget _stackLayout(Widget? current, List<Widget> previous) => Stack(
       children: [...previous, if (current != null) current],
     );
 
-enum _Pane { chats, favorites, downloads, remote, vault, settings }
+enum _Pane { chats, favorites, downloads, remote, plugins, vault, settings }
 
 /// 聊天里点“用网盘下载”时，切到下载页并填好链接。
 void Function(String text)? openNetdiskLink;
@@ -65,6 +69,16 @@ class _DesktopShellState extends State<DesktopShell> {
   int _netdiskSeed = 0;
   String? _selectedId;
   bool _autoPicked = false;
+
+  /// 当前打开的插件 id；null 且 _pane == plugins 时显示插件管理面板。
+  String? _pluginViewId;
+
+  void _openPlugin(String id) {
+    setState(() {
+      _pane = _Pane.plugins;
+      _pluginViewId = id;
+    });
+  }
 
   /// 会话列表宽度：可拖动调节；拖到阈值以下收成一列头像。
   static const _listMin = 220.0;
@@ -241,6 +255,20 @@ class _DesktopShellState extends State<DesktopShell> {
               ],
             ),
           );
+        } else if (_pane == _Pane.plugins) {
+          // 插件面板：_pluginViewId 为空时是管理页（添加 / 排序 / 移进更多），
+          // 非空时直接打开该插件本身。插件入口只在左栏，不进系统托盘。
+          final activePlugin = _pluginViewId;
+          content = KeyedSubtree(
+            key: ValueKey('plugins-${activePlugin ?? 'manage'}'),
+            child: activePlugin == null
+                ? _PluginsPane(appState: app)
+                : _PluginHost(
+                    appState: app,
+                    pluginId: activePlugin,
+                    onBack: () => setState(() => _pluginViewId = null),
+                  ),
+          );
         } else if (_pane == _Pane.downloads) {
           content = KeyedSubtree(
             key: ValueKey('downloads-$_netdiskSeed'),
@@ -377,11 +405,15 @@ class _DesktopShellState extends State<DesktopShell> {
               appState: app,
               pane: _pane,
               unread: app.chatStore.devicesWithUnread.isNotEmpty,
+              activePluginId: _pane == _Pane.plugins ? _pluginViewId : null,
+              onOpenPlugin: _openPlugin,
               onSelect: (pane) => setState(() {
                 if (pane == _Pane.downloads && _pane != _Pane.downloads) {
                   _netdiskLink = null;
                 }
                 _pane = pane;
+                // 点左栏「插件」按钮（而不是某个插件）时回到管理面板。
+                if (pane == _Pane.plugins) _pluginViewId = null;
               }),
               collapsedChats: !narrow && _pane == _Pane.chats && _collapsed
                   ? Column(
@@ -622,6 +654,8 @@ class _Rail extends StatelessWidget {
     required this.pane,
     required this.unread,
     required this.onSelect,
+    required this.onOpenPlugin,
+    this.activePluginId,
     this.collapsedChats,
   });
 
@@ -629,12 +663,27 @@ class _Rail extends StatelessWidget {
   final _Pane pane;
   final bool unread;
   final ValueChanged<_Pane> onSelect;
+  final ValueChanged<String> onOpenPlugin;
+
+  /// 当前打开的插件 id（仅当 pane == plugins 时有效）。
+  final String? activePluginId;
 
   /// 会话列表收起后，头像和“＋”并进这一栏。
   final Widget? collapsedChats;
 
   @override
   Widget build(BuildContext context) {
+    // 插件列表随注册表变化（添加 / 隐藏 / 排序）即时刷新左栏。
+    return ListenableBuilder(
+      listenable: appState.pluginRegistry,
+      builder: (context, _) => _buildRail(context),
+    );
+  }
+
+  Widget _buildRail(BuildContext context) {
+    final registry = appState.pluginRegistry;
+    final visiblePlugins = registry.visiblePlugins;
+    final hiddenPlugins = registry.hiddenPlugins;
     return Container(
       width: 64,
       // Claude 的侧栏比内容区稍深一点，靠底色区分层次，不用重边框。
@@ -659,7 +708,7 @@ class _Rail extends StatelessWidget {
             selected: pane == _Pane.favorites,
             onTap: () => onSelect(_Pane.favorites),
           ),
-          if (Platform.isWindows) ...[
+          if (Theme.of(context).platform == TargetPlatform.windows) ...[
             const SizedBox(height: 4),
             _RailButton(
               icon: Icons.cloud_download_outlined,
@@ -676,6 +725,34 @@ class _Rail extends StatelessWidget {
               selected: pane == _Pane.remote,
               onTap: () => onSelect(_Pane.remote),
             ),
+            // 插件入口：在「远程桌面」下面；打开的是管理面板。
+            const SizedBox(height: 4),
+            _RailButton(
+              icon: Icons.extension_outlined,
+              activeIcon: Icons.extension_rounded,
+              tooltip: '插件',
+              selected: pane == _Pane.plugins && activePluginId == null,
+              onTap: () => onSelect(_Pane.plugins),
+            ),
+            // 已添加且显示在左栏的插件，每个一行图标。
+            for (final plugin in visiblePlugins) ...[
+              const SizedBox(height: 4),
+              _RailButton(
+                icon: _pluginRailIcon(plugin.id),
+                activeIcon: _pluginRailIcon(plugin.id, active: true),
+                tooltip: plugin.name,
+                selected: pane == _Pane.plugins && activePluginId == plugin.id,
+                onTap: () => onOpenPlugin(plugin.id),
+              ),
+            ],
+            // 被隐藏（移进「更多」）的插件仍能从「更多」里直接打开。
+            if (hiddenPlugins.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              _RailMoreButton(
+                plugins: hiddenPlugins,
+                onOpen: onOpenPlugin,
+              ),
+            ],
           ],
           Expanded(
             child: AnimatedSwitcher(
@@ -871,6 +948,129 @@ class _RailButtonState extends State<_RailButton> {
           ),
         ),
       ),
+    );
+  }
+}
+
+// ───────────────────────── 插件（左栏入口 + 面板） ─────────────────────────
+
+IconData _pluginRailIcon(String id, {bool active = false}) => switch (id) {
+      'ai_reminders' => Icons.notifications_active_outlined,
+      'schedule' => active
+          ? Icons.calendar_today_rounded
+          : Icons.calendar_today_outlined,
+      _ => active ? Icons.widgets_rounded : Icons.widgets_outlined,
+    };
+
+/// 左栏「更多」：被隐藏的插件收在这里，点开直接选择打开。
+class _RailMoreButton extends StatelessWidget {
+  const _RailMoreButton({required this.plugins, required this.onOpen});
+
+  final List<PluginDescriptor> plugins;
+  final ValueChanged<String> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: '更多',
+      onSelected: onOpen,
+      itemBuilder: (context) => [
+        for (final plugin in plugins)
+          PopupMenuItem<String>(
+            value: plugin.id,
+            child: Row(
+              children: [
+                Icon(_pluginRailIcon(plugin.id), size: 18, color: context.ink),
+                const SizedBox(width: 10),
+                Text(plugin.name),
+              ],
+            ),
+          ),
+      ],
+      child: SizedBox(
+        width: 64,
+        height: 48,
+        child: Icon(Icons.more_horiz_rounded, size: 21, color: context.subtle),
+      ),
+    );
+  }
+}
+
+/// 左栏「插件」面板：插件管理列表（添加 / 排序 / 移进更多 / 移除）。
+class _PluginsPane extends StatelessWidget {
+  const _PluginsPane({required this.appState});
+
+  final AppState appState;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _PaneHeader(title: '插件'),
+        Expanded(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: PluginManagerList(appState: appState, desktop: true),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 打开某个插件本身。
+class _PluginHost extends StatelessWidget {
+  const _PluginHost({
+    required this.appState,
+    required this.pluginId,
+    required this.onBack,
+  });
+
+  final AppState appState;
+  final String pluginId;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    if (pluginId == 'ai_reminders') {
+      return ReminderPage(
+        onBack: onBack,
+        completion: appState.aiCompletion,
+        store: appState.aiReminderStore,
+      );
+    }
+    if (pluginId == 'schedule') {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 860),
+          child: SchedulePage(
+            appState: appState,
+            embedded: true,
+            onClose: onBack,
+          ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _PaneHeader(title: pluginById(pluginId)?.name ?? '插件', trailing: [
+          IconButton(
+            tooltip: '返回插件管理',
+            onPressed: onBack,
+            icon: const Icon(Icons.arrow_back_rounded, size: 19),
+          ),
+        ]),
+        Expanded(
+          child: Center(
+            child: Text('这个插件没有可显示的界面',
+                style: TextStyle(fontSize: 13.5, color: context.subtle)),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -3379,7 +3579,8 @@ class _FavoriteCardState extends State<_FavoriteCard> {
 
   @override
   Widget build(BuildContext context) {
-    final image = messageImage(m, maxWidth: 160, maxHeight: 110,
+    final pending = favoritePending(m);
+    final image = pending ? null : messageImage(m, maxWidth: 160, maxHeight: 110,
         radius: BorderRadius.circular(10));
     final content = m.kind == ChatKind.text
         ? Text(m.textContent ?? '',
@@ -3457,7 +3658,7 @@ class _FavoriteCardState extends State<_FavoriteCard> {
             ),
             const SizedBox(height: 10),
             GestureDetector(
-              onTap: m.kind != ChatKind.text && canOpenMessage(m)
+              onTap: !pending && m.kind != ChatKind.text && canOpenMessage(m)
                   ? () async {
                       final ok = await openMessageFile(context, m);
                       if (ok) widget.appState.chatStore.markFileOpened(m.id);
@@ -3471,6 +3672,7 @@ class _FavoriteCardState extends State<_FavoriteCard> {
                 m.direction == ChatDirection.send ? '我发给 ${widget.deviceName}'
                     : '来自 ${widget.deviceName}',
                 '${_dayLabel(m.timestamp)} ${_clock(m.timestamp)}',
+                if (pending) '待同步',
                 widget.folder ?? '未分类',
               ].join(' · '),
               style: TextStyle(fontSize: 11.5, color: context.subtle),

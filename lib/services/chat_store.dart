@@ -164,9 +164,13 @@ class ChatStore extends ChangeNotifier {
     final message = _byId(messageId);
     if (message == null) return;
     final value = note?.trim() ?? '';
+    // 文件选择器报告的大小可能不准，优先保留已校验的实际字节数。
+    final verified = transferManager.records.where((record) =>
+        record.id == messageId && record.deviceId == message.deviceId &&
+        record.status == TransferStatus.completed).firstOrNull;
     _replace(value.isEmpty
         ? message.copyWith(clearNote: true)
-        : message.copyWith(note: value));
+        : message.copyWith(note: value, size: verified?.size));
     if (value.isEmpty) _folderOf.remove(messageId);
     _sync.touchNote(this,messageId);
     unawaited(_saveFavorites());
@@ -401,6 +405,11 @@ class ChatStore extends ChangeNotifier {
     for (final record in transferManager.records) {
       final message = _byId(record.id);
       if (message == null) continue;
+      // 已补齐的收藏不能再被历史记录中的旧路径或失败状态覆盖。
+      if (message.note != null && !record.active &&
+          (message.status == ChatStatus.received || message.status == ChatStatus.sent)) {
+        continue;
+      }
       final updated = _statusFor(record);
       if (updated == null) continue;
       // 发送方：消息里本来就是本机源文件路径；对端回传的 savePath 是
@@ -408,6 +417,8 @@ class ChatStore extends ChangeNotifier {
       // 图片显示成文件卡片、点开提示“不存在”。所以只有接收方才采用 savePath。
       final receiving = record.direction == TransferDirection.receiving;
       final next = message.copyWith(
+        size: message.note != null && record.status == TransferStatus.completed
+            ? record.size : null,
         textContent: record.textContent ?? message.textContent,
         filePath: receiving
             ? (record.savePath ?? message.filePath)
@@ -418,6 +429,7 @@ class ChatStore extends ChangeNotifier {
       );
       // 没有实际变化就不算改动：避免每次进度刷新都整页重建、反复写盘。
       if (next.status == message.status &&
+          next.size == message.size &&
           next.error == message.error &&
           next.filePath == message.filePath &&
           next.textContent == message.textContent) {
@@ -524,7 +536,7 @@ class ChatStore extends ChangeNotifier {
   /// 持久化裁剪：文字超长截断，保留未完成消息的状态。
   ChatMessage _persistable(ChatMessage message) {
     var text = message.textContent;
-    if (text != null && text.length > chatPersistTextLimit) {
+    if (message.note == null && text != null && text.length > chatPersistTextLimit) {
       text = '${text.substring(0, chatPersistTextLimit)}\n…（超长已截断）';
     }
     // 发送中的消息照原样保存：传输记录本身会持久化并在启动后自动续传，

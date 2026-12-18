@@ -267,6 +267,11 @@ public class GameMenu implements Game.GameMenuCallbacks {
         if (game.allowChangeMouseMode) {
             items.add(new StreamToolbar.Action("mouse", "鼠标模式", "触控板按手指移动距离控制光标。绝对触控会把光标移到落指位置。", () -> game.selectMouseMode(dialogScreenContext)));
         }
+        if (game.hasRemoteCursorAppearance()) {
+            items.add(new StreamToolbar.Action("cursor", "光标外观",
+                    "只改变手机串流画面里的指针，不会改变电脑本机光标。",
+                    () -> game.showRemoteCursorAppearance(dialogScreenContext)));
+        }
         items.add(new StreamToolbar.Action("hud", "性能信息", game.performanceHelp(), game::toggleHUD));
         items.add(new StreamToolbar.Action("quality", "画质与帧率", "切换帧率上限（自动/120/90/60）和编码格式（H.264 极速 / HEVC 高画质），重新连接后生效。",
                 () -> game.selectStreamQuality(dialogScreenContext)));

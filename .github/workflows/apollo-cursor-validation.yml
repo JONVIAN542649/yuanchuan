@@ -1,0 +1,69 @@
+name: 验证原传串流光标组件
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'third_party/apollo/cursor_patch/**'
+      - 'test/native/stream_cursor_style_test.cpp'
+      - '.github/workflows/apollo-cursor-validation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  apollo-x64:
+    name: 编译并检查远控光标组件（不发布）
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-cppwinrt
+            mingw-w64-ucrt-x86_64-curl-winssl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nlohmann_json
+            mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-opus
+      - name: 验证光标大小、颜色和落点计算
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic test/native/stream_cursor_style_test.cpp -o cursor-style-test.exe
+          ./cursor-style-test.exe
+      - name: 构建 Apollo 0.4.6 光标候选组件
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          git -c core.autocrlf=false clone --depth 1 --branch v0.4.6 https://github.com/ClassicOldSong/Apollo.git _apollo_source
+          git -C _apollo_source submodule update --init --recursive --depth 1 --jobs 2
+          bash third_party/apollo/cursor_patch/build-windows-runtime.sh _apollo_source _apollo_candidate
+      - name: 保存组件供后续整合验收
+        uses: actions/upload-artifact@v4
+        with:
+          name: apollo-cursor-windows-x64-test-only
+          path: |
+            _apollo_candidate/dist/*.zip
+            _apollo_candidate/portable-archives.sha256
+            _apollo_candidate/sunshine.exe.sha256
+            _apollo_candidate/runtime-dlls.txt
+          if-no-files-found: error
+          retention-days: 7

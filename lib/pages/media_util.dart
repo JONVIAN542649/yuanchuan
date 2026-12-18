@@ -35,6 +35,16 @@ String? contentUriOf(ChatMessage message) {
 bool canOpenMessage(ChatMessage message) =>
     localPathOf(message) != null || contentUriOf(message) != null;
 
+bool favoritePending(ChatMessage message) {
+  if (message.kind == ChatKind.text) {
+    return message.textContent == null ||
+        message.textContent!.endsWith('\n…（超长已截断）');
+  }
+  if (contentUriOf(message) != null) return false;
+  final path = localPathOf(message);
+  return path == null || File(path).statSync().size != message.size;
+}
+
 /// 打开文件：电脑在资源管理器里选中它；手机用系统应用打开。
 Future<bool> openMessageFile(BuildContext context, ChatMessage message) async {
   final local = localPathOf(message);

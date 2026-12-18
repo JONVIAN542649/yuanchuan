@@ -1,52 +1,148 @@
-import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_file_drop/services/remote_cursor.dart';
-
-bool _hasPixel(Uint8List bgra, int b, int g, int r, int a) {
-  for (var i = 0; i < bgra.length; i += 4) {
-    if (bgra[i] == b &&
-        bgra[i + 1] == g &&
-        bgra[i + 2] == r &&
-        bgra[i + 3] == a) {
-      return true;
-    }
-  }
-  return false;
-}
-
-int _alphaAt(Uint8List bgra, int x, int y) {
-  final idx = (y * RemoteCursor.size + x) * 4;
-  return bgra[idx + 3];
-}
+import 'package:path/path.dart' as p;
 
 void main() {
-  test('RemoteCursor shapes render 96x96 BGRA with orange core, white halo, black rim', () {
-    expect(RemoteCursor.size, 96);
-    final shapes = <(String, Uint8List, int, int)>[
-      ('arrow', RemoteCursor.buildArrowPixels(), 8, 6),
-      ('ibeam', RemoteCursor.buildIBeamPixels(), 48, 48),
-      ('hand', RemoteCursor.buildHandPixels(), 36, 8),
-    ];
+  late Directory tmp;
+  late File marker;
 
-    for (final (name, pixels, testX, testY) in shapes) {
-      expect(pixels.length, RemoteCursor.size * RemoteCursor.size * 4,
-          reason: '$name buffer size');
-      // 橙红核心 #FF4D00 (BGRA: 00, 4D, FF, FF)
-      expect(_hasPixel(pixels, 0x00, 0x4D, 0xFF, 0xFF), isTrue,
-          reason: '$name has orange-red core');
-      // 纯白内描边 #FFFFFF
-      expect(_hasPixel(pixels, 0xFF, 0xFF, 0xFF, 0xFF), isTrue,
-          reason: '$name has white halo');
-      // 纯黑外框 #000000
-      expect(_hasPixel(pixels, 0x00, 0x00, 0x00, 0xFF), isTrue,
-          reason: '$name has black outer rim');
-      // 透明背景
-      expect(_hasPixel(pixels, 0x00, 0x00, 0x00, 0x00), isTrue,
-          reason: '$name has transparent background');
-      // 指针热点附近不透明
-      expect(_alphaAt(pixels, testX, testY), 0xFF,
-          reason: '$name hotspot area opaque');
+  setUp(() {
+    tmp = Directory.systemTemp.createTempSync('yc_cursor_test');
+    marker = File(p.join(tmp.path, '.cursor_active'));
+  });
+
+  tearDown(() {
+    if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+  });
+
+  test('RemoteCursor never replaces the Windows system cursor', () {
+    final code = File('lib/services/remote_cursor.dart')
+        .readAsLinesSync()
+        .where((line) => !line.trimLeft().startsWith('//'))
+        .join('\n');
+    // 远控启动时替换系统指针会把本机光标撑成固定尺寸，断开/重连后与系统设置不一致。
+    for (final banned in [
+      'SetSystemCursor',
+      'CreateIconIndirect',
+      'LoadCursor',
+      'CreateDIBSection',
+    ]) {
+      expect(code.contains(banned), isFalse,
+          reason: 'remote_cursor.dart 不应再调用 $banned');
     }
+  });
+
+  test('startup check only reads the marker and never reloads cursors', () {
+    marker.writeAsStringSync('1');
+    var calls = 0;
+    final cleanup = RemoteCursorCleanup(
+      marker: marker,
+      isWindows: true,
+      setCursors: () {
+        calls++;
+        return 1;
+      },
+    );
+
+    expect(cleanup.hasLegacyMarker, isTrue);
+    expect(cleanup.hasLegacyMarker, isTrue);
+    expect(calls, 0, reason: '只读检查不能调用 SPI_SETCURSORS');
+    expect(marker.existsSync(), isTrue);
+  });
+
+  test('restore runs once, then clears the marker so repeats are no-ops', () {
+    marker.writeAsStringSync('1');
+    var calls = 0;
+    final cleanup = RemoteCursorCleanup(
+      marker: marker,
+      isWindows: true,
+      setCursors: () {
+        calls++;
+        return 1;
+      },
+    );
+
+    expect(cleanup.restoreSystemCursors(), isTrue);
+    expect(calls, 1);
+    expect(marker.existsSync(), isFalse);
+    expect(cleanup.hasLegacyMarker, isFalse);
+
+    expect(cleanup.restoreSystemCursors(), isFalse);
+    expect(calls, 1, reason: '标记已清除后重复执行不能再重置系统指针');
+  });
+
+  test('failed restore keeps the marker so the user can retry', () {
+    marker.writeAsStringSync('1');
+    var calls = 0;
+    var succeed = false;
+    final cleanup = RemoteCursorCleanup(
+      marker: marker,
+      isWindows: true,
+      setCursors: () {
+        calls++;
+        return succeed ? 1 : 0;
+      },
+    );
+
+    expect(cleanup.restoreSystemCursors(), isFalse);
+    expect(calls, 1);
+    expect(marker.existsSync(), isTrue, reason: '恢复失败不得清除标记');
+
+    succeed = true;
+    expect(cleanup.restoreSystemCursors(), isTrue);
+    expect(calls, 2);
+    expect(marker.existsSync(), isFalse);
+  });
+
+  test('no marker: a large or custom system cursor is left untouched', () {
+    var calls = 0;
+    final cleanup = RemoteCursorCleanup(
+      marker: marker,
+      isWindows: true,
+      setCursors: () {
+        calls++;
+        return 1;
+      },
+    );
+
+    expect(marker.existsSync(), isFalse);
+    expect(cleanup.hasLegacyMarker, isFalse);
+    expect(cleanup.restoreSystemCursors(), isFalse);
+    expect(calls, 0);
+  });
+
+  test('non-Windows: cleanup is a no-op even if a marker exists', () {
+    marker.writeAsStringSync('1');
+    var calls = 0;
+    final cleanup = RemoteCursorCleanup(
+      marker: marker,
+      isWindows: false,
+      setCursors: () {
+        calls++;
+        return 1;
+      },
+    );
+
+    expect(cleanup.hasLegacyMarker, isFalse);
+    expect(cleanup.restoreSystemCursors(), isFalse);
+    expect(calls, 0);
+    expect(marker.existsSync(), isTrue);
+  });
+
+  test('service never auto-restores cursors on startup or stop', () {
+    final service =
+        File('lib/services/remote_desktop_service.dart').readAsStringSync();
+    expect(service.contains('restoreIfNeeded'), isFalse);
+    expect(service.contains('RemoteCursor.enable'), isFalse);
+    expect('RemoteCursor.restoreSystemCursors()'.allMatches(service).length, 1);
+    expect('RemoteCursor.hasLegacyMarker()'.allMatches(service).length, 2);
+  });
+
+  test('legacy marker path stays in the Apollo state directory', () {
+    final path = RemoteCursor.markerFile().path;
+    expect(path.endsWith('.cursor_active'), isTrue);
+    expect(path.contains('Apollo'), isTrue);
   });
 }

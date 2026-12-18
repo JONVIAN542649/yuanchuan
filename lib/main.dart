@@ -14,12 +14,14 @@ import 'pages/mobile_home.dart';
 import 'pages/quick_panel.dart';
 import 'pages/screenshot_overlay.dart';
 import 'services/app_state.dart';
+import 'reminders/store.dart';
 import 'services/update_service.dart';
 import 'services/window_presenter.dart';
 import 'theme/app_theme.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  if (reminderStore case WindowsReminders windows) windows.start();
   updateFailedOnLaunch = args.contains('--update-failed');
   for (final argument in args) {
     if (argument.startsWith('--updated-from=')) {

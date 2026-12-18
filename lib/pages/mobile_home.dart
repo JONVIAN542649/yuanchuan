@@ -1,5 +1,3 @@
-import 'dart:async';
-
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -7,16 +5,22 @@ import 'package:flutter/material.dart';
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import '../services/app_state.dart';
+import '../services/plugin_registry.dart';
 import '../theme/app_theme.dart';
 import 'devices_page.dart' show openChat;
 import '../services/update_service.dart';
 import 'settings_page.dart';
 import 'mobile_library.dart';
+import 'plugin_manager_page.dart';
 import 'update_page.dart';
-import 'vault_page.dart';
 
-/// 手机主页（Grok 风格）：大号衬线问候 + 快速发送 + 设备会话列表。
-/// 配对挪进了设置；底部不再有导航栏，设置在右上角。
+/// 手机主页：原传标识 + 问候 + 在线状态 + 会话列表 + 插件区，底部两个入口。
+///
+/// 本轮改动：
+/// - 去掉「照片 / 文件 / 最新」三颗快捷按钮和「会话」字样，会话列表直接接在
+///   在线状态下面（发送能力仍在聊天页里，没删）。
+/// - 新增居中的小号「插件」分隔标题与插件行，底部固定「首页 / 插件」。
+/// - 首页不再展示密码箱（锁头）入口；模块本身保留，设置里仍可进入。
 class MobileHome extends StatefulWidget {
   const MobileHome({required this.appState, super.key});
 
@@ -30,6 +34,9 @@ class _MobileHomeState extends State<MobileHome> {
   AppState get appState => widget.appState;
   bool _updateShown = false;
 
+  /// 0 = 首页，1 = 插件。
+  int _tab = 0;
+
   @override
   void initState() {
     super.initState();
@@ -38,8 +45,8 @@ class _MobileHomeState extends State<MobileHome> {
       updatedFromVersion = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('已从 $from 更新到 $appVersion')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('已从 $from 更新到 $appVersion')));
       });
     }
     appState.onUpdateAvailable = (release) {
@@ -47,7 +54,8 @@ class _MobileHomeState extends State<MobileHome> {
       _updateShown = true;
       showDialog<bool>(
         context: context,
-        builder: (_) => UpdateDialog(release: release, beforeInstall: widget.appState.flushPending),
+        builder: (_) => UpdateDialog(
+            release: release, beforeInstall: widget.appState.flushPending),
       );
     };
   }
@@ -79,147 +87,32 @@ class _MobileHomeState extends State<MobileHome> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([appState, appState.chatStore]),
+      animation: Listenable.merge(
+          [appState, appState.chatStore, appState.pluginRegistry]),
       builder: (context, _) {
-        final devices = appState.devices;
-        final online = devices.where((d) => d.online).toList();
-        final name = appState.identityService.identity.name;
         return Scaffold(
           backgroundColor: context.canvas,
           body: SafeArea(
-            child: CustomScrollView(
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(22, 10, 8, 0),
-                    child: Row(
-                      children: [
-                        const BrandMark(size: 30),
-                        const SizedBox(width: 10),
-                        Text('原传',
-                            style: TextStyle(
-                                fontFamily: context.titleFont,
-                                fontSize: 20,
-                                fontWeight: FontWeight.w600,
-                                color: context.ink)),
-                        const Spacer(),
-                        MobileUpdateButton(beforeInstall: appState.flushPending),
-                        IconButton(
-                          tooltip: '收藏夹',
-                          onPressed: () => Navigator.push(context, MaterialPageRoute<void>(
-                            builder: (_) => MobileFavorites(appState.chatStore),
-                          )),
-                          icon: Icon(Icons.bookmark_border_rounded, color: context.ink),
-                        ),
-                        IconButton(
-                          tooltip: '密码箱',
-                          onPressed: () => Navigator.push(context, MaterialPageRoute<void>(
-                            builder: (_) => VaultPage(controller: appState.vaultController),
-                          )),
-                          icon: Icon(Icons.lock_outline_rounded, color: context.ink),
-                        ),
-                        IconButton(
-                          tooltip: '设置',
-                          onPressed: () => _openSettings(context),
-                          icon: Icon(Icons.tune_rounded, color: context.ink),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                SliverToBoxAdapter(
-                  child: Entrance(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 36, 24, 6),
-                      child: Text(
-                        '${_greeting()}，$name',
-                        style: TextStyle(
-                          fontFamily: context.titleFont,
-                          fontSize: 30,
-                          height: 1.25,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.4,
-                          color: context.ink,
-                        ),
+            bottom: false,
+            child: Column(
+              children: [
+                Expanded(
+                  child: IndexedStack(
+                    index: _tab,
+                    children: [
+                      _HomeTab(
+                        appState: appState,
+                        greeting: _greeting(),
+                        onOpenSettings: () => _openSettings(context),
                       ),
-                    ),
+                      PluginManagerPage(appState: appState, embedded: true),
+                    ],
                   ),
                 ),
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 4, 24, 26),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 7,
-                          height: 7,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: online.isNotEmpty
-                                ? AppColors.success
-                                : context.subtle,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          devices.isEmpty
-                              ? '还没有配对设备'
-                              : online.isEmpty
-                                  ? '设备都不在线，消息会在上线后送达'
-                                  : '${online.map((d) => d.device.name).join('、')} 在线',
-                          style:
-                              TextStyle(fontSize: 13.5, color: context.subtle),
-                        ),
-                      ],
-                    ),
-                  ),
+                _BottomBar(
+                  index: _tab,
+                  onSelect: (index) => setState(() => _tab = index),
                 ),
-                SliverToBoxAdapter(
-                  child: _QuickSend(
-                      appState: appState,
-                      target: online.isNotEmpty ? online.first : devices.firstOrNull),
-                ),
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 30, 24, 10),
-                    child: Text('会话',
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 0.6,
-                            color: context.subtle)),
-                  ),
-                ),
-                if (devices.isEmpty)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
-                      child: Column(
-                        children: [
-                          Text('到设置里配对你的电脑，以后打开就会自动连接',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                  fontSize: 13.5, color: context.subtle)),
-                          const SizedBox(height: 16),
-                          FilledButton.icon(
-                            onPressed: () => _openSettings(context),
-                            icon: const Icon(Icons.qr_code_scanner, size: 18),
-                            label: const Text('去配对'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                else
-                  SliverList.builder(
-                    itemCount: devices.length,
-                    itemBuilder: (context, index) => Entrance(
-                      delay: Duration(milliseconds: 50 * (index < 6 ? index : 6)),
-                      child: _ConversationRow(
-                          appState: appState, device: devices[index]),
-                    ),
-                  ),
-                const SliverToBoxAdapter(child: SizedBox(height: 40)),
               ],
             ),
           ),
@@ -229,71 +122,319 @@ class _MobileHomeState extends State<MobileHome> {
   }
 }
 
-/// 快速发送：三个大圆钮，直接发给在线的那台设备。
-class _QuickSend extends StatelessWidget {
-  const _QuickSend({required this.appState, required this.target});
+/// 首页内容：标识栏 / 问候 / 在线状态 / 会话 / 插件。
+class _HomeTab extends StatelessWidget {
+  const _HomeTab({
+    required this.appState,
+    required this.greeting,
+    required this.onOpenSettings,
+  });
 
   final AppState appState;
-  final DiscoveredDevice? target;
-
-  Future<void> _send(BuildContext context, bool images) async {
-    final target = this.target;
-    if (target == null) return;
-    final items = images
-        ? await appState.gateway.pickImages()
-        : await appState.gateway.pickFiles();
-    if (items.isEmpty) return;
-    await appState.chatStore.sendFiles(target, items);
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已发给 ${target.device.name}')));
-    }
-  }
+  final String greeting;
+  final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) {
-
-    Widget button(IconData icon, String label, VoidCallback onTap) => Pressable(
-          scale: 0.94,
-          onTap: onTap,
-          child: Container(
-            height: 40,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            margin: const EdgeInsets.only(right: 10),
-            decoration: BoxDecoration(
-              color: context.surface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: context.line),
-            ),
+    final devices = appState.devices;
+    final online = devices.where((d) => d.online).toList();
+    final name = appState.identityService.identity.name;
+    final plugins = appState.pluginRegistry.visiblePlugins;
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 10, 8, 0),
             child: Row(
-              mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 18, color: context.ink),
-                const SizedBox(width: 7),
-                Text(label,
+                const BrandMark(size: 30),
+                const SizedBox(width: 10),
+                Text('原传',
                     style: TextStyle(
-                        fontSize: 13.5,
+                        fontFamily: context.titleFont,
+                        fontSize: 20,
                         fontWeight: FontWeight.w600,
                         color: context.ink)),
+                const Spacer(),
+                MobileUpdateButton(beforeInstall: appState.flushPending),
+                IconButton(
+                  tooltip: '收藏夹',
+                  onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => MobileFavorites(appState.chatStore),
+                      )),
+                  icon: Icon(Icons.bookmark_border_rounded, color: context.ink),
+                ),
+                IconButton(
+                  tooltip: '设置',
+                  onPressed: onOpenSettings,
+                  icon: Icon(Icons.tune_rounded, color: context.ink),
+                ),
               ],
             ),
           ),
-        );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
-      child: Wrap(
-        runSpacing: 8,
-        children: [
-          if (target != null) button(Icons.photo_outlined, '照片',
-              () => unawaited(_send(context, true))),
-          if (target != null) button(Icons.insert_drive_file_outlined, '文件',
-              () => unawaited(_send(context, false))),
-          button(Icons.folder_open_rounded, '最新', () => Navigator.push(
-            context, MaterialPageRoute<void>(
-              builder: (_) => RecentDownloads(appState: appState, target: target),
+        ),
+        SliverToBoxAdapter(
+          child: Entrance(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 30, 24, 4),
+              child: Text(
+                '$greeting，$name',
+                style: TextStyle(
+                  fontFamily: context.titleFont,
+                  fontSize: 30,
+                  height: 1.25,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.4,
+                  color: context.ink,
+                ),
+              ),
             ),
-          )),
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 2, 24, 14),
+            child: Row(
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color:
+                        online.isNotEmpty ? AppColors.success : context.subtle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    devices.isEmpty
+                        ? '还没有配对设备'
+                        : online.isEmpty
+                            ? '设备都不在线，消息会在上线后送达'
+                            : '${online.map((d) => d.device.name).join('、')} 在线',
+                    style: TextStyle(fontSize: 13.5, color: context.subtle),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        // 会话列表直接紧接在线状态：不再有快捷按钮和「会话」小标题。
+        if (devices.isEmpty)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+              child: Column(
+                children: [
+                  Text('到设置里配对你的电脑，以后打开就会自动连接',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13.5, color: context.subtle)),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: onOpenSettings,
+                    icon: const Icon(Icons.qr_code_scanner, size: 18),
+                    label: const Text('去配对'),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          SliverList.builder(
+            itemCount: devices.length,
+            itemBuilder: (context, index) => Entrance(
+              delay: Duration(milliseconds: 50 * (index < 6 ? index : 6)),
+              child:
+                  _ConversationRow(appState: appState, device: devices[index]),
+            ),
+          ),
+        // 插件区：没选任何插件时整块不出现，不留空白卡片或假占位。
+        if (plugins.isNotEmpty) ...[
+          const SliverToBoxAdapter(child: _PluginDivider()),
+          SliverList.builder(
+            itemCount: plugins.length,
+            itemBuilder: (context, index) {
+              final plugin = plugins[index];
+              return _PluginRow(
+                plugin: plugin,
+                onTap: () => openPlugin(context, appState, plugin.id),
+              );
+            },
+          ),
         ],
+        const SliverToBoxAdapter(child: SizedBox(height: 24)),
+      ],
+    );
+  }
+}
+
+/// 居中的小号「插件」标题，两侧各一条短浅灰细线。
+class _PluginDivider extends StatelessWidget {
+  const _PluginDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 26, 24, 6),
+      child: Row(
+        children: [
+          const Expanded(child: _HairLine()),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Text('插件',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.8,
+                  color: context.subtle,
+                )),
+          ),
+          const Expanded(child: _HairLine()),
+        ],
+      ),
+    );
+  }
+}
+
+class _HairLine extends StatelessWidget {
+  const _HairLine();
+
+  @override
+  Widget build(BuildContext context) {
+    // 短细线：只占分隔行两侧的一部分，不要横贯整屏。
+    return Center(
+      child: FractionallySizedBox(
+        widthFactor: 0.34,
+        child: Container(height: 1, color: context.line),
+      ),
+    );
+  }
+}
+
+/// 插件行：一行一个，只有名字，没有副标题或说明。
+class _PluginRow extends StatelessWidget {
+  const _PluginRow({required this.plugin, required this.onTap});
+
+  final PluginDescriptor plugin;
+  final VoidCallback onTap;
+
+  IconData get _icon => switch (plugin.id) {
+        'ai_reminders' => Icons.notifications_active_outlined,
+        'schedule' => Icons.calendar_today_outlined,
+        _ => Icons.widgets_outlined,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 13, 20, 13),
+        child: Row(
+          children: [
+            Icon(_icon, size: 19, color: context.ink),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(plugin.name,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w500,
+                    color: context.ink,
+                  )),
+            ),
+            Icon(Icons.chevron_right_rounded, size: 20, color: context.subtle),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 底部固定两项：首页 / 插件。透明背景、单色线框，用颜色与字重区分选中。
+class _BottomBar extends StatelessWidget {
+  const _BottomBar({required this.index, required this.onSelect});
+
+  final int index;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey('mobile-bottom-bar'),
+      decoration: BoxDecoration(
+        color: Colors.transparent,
+        border: Border(top: BorderSide(color: context.line, width: 1)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 56,
+          child: Row(
+            children: [
+              Expanded(
+                child: _BarItem(
+                  key: const ValueKey('nav-home'),
+                  icon: Icons.home_outlined,
+                  label: '首页',
+                  selected: index == 0,
+                  onTap: () => onSelect(0),
+                ),
+              ),
+              Expanded(
+                child: _BarItem(
+                  key: const ValueKey('nav-plugins'),
+                  icon: Icons.grid_view_outlined,
+                  label: '插件',
+                  selected: index == 1,
+                  onTap: () => onSelect(1),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BarItem extends StatelessWidget {
+  const _BarItem({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    // 选中靠颜色 + 字重区分；图标本身是线框，不加彩色方块背景。
+    final color = selected ? context.ink : context.subtle;
+    return Pressable(
+      scale: 0.94,
+      onTap: onTap,
+      child: SizedBox.expand(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 21, color: color),
+            const SizedBox(height: 3),
+            Text(label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: color,
+                )),
+          ],
+        ),
       ),
     );
   }
@@ -383,8 +524,8 @@ class _ConversationRow extends StatelessWidget {
                       ),
                       if (last != null)
                         Text(_time(last.timestamp),
-                            style: TextStyle(
-                                fontSize: 12, color: context.subtle)),
+                            style:
+                                TextStyle(fontSize: 12, color: context.subtle)),
                     ],
                   ),
                   const SizedBox(height: 4),
@@ -394,8 +535,8 @@ class _ConversationRow extends StatelessWidget {
                         child: Text(_preview(last),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 14, color: context.subtle)),
+                            style:
+                                TextStyle(fontSize: 14, color: context.subtle)),
                       ),
                       if (unread)
                         Container(
