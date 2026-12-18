@@ -7,10 +7,11 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 当前版本。发版时与交付包版本号保持一致。
-const appVersion = '0.14.10';
+const appVersion = '0.14.11';
 
 /// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
 bool updateFailedOnLaunch = false;
@@ -223,9 +224,10 @@ class UpdateService {
       throw StateError('发布页未提供 SHA-256，已拒绝下载，以免覆盖安装被篡改的包');
     }
 
-    final directory = Platform.isAndroid
-        ? Directory('/storage/emulated/0/Download/YuanChuan')
-        : await Directory.systemTemp.createTemp('yuanchuan-update-');
+    final cache = Platform.isAndroid
+        ? await getTemporaryDirectory()
+        : Directory.systemTemp;
+    final directory = await cache.createTemp('yuanchuan-update-');
     await directory.create(recursive: true);
     final target = File(p.join(directory.path, release.assetName));
 
@@ -276,11 +278,7 @@ class UpdateService {
     String packagePath, {
     String? expectedSha256,
   }) async {
-    if (Platform.isAndroid) {
-      await _channel.invokeMethod<void>('installApk', {'path': packagePath});
-      return;
-    }
-    if (!Platform.isWindows) return;
+    if (!Platform.isAndroid && !Platform.isWindows) return;
     final hash = expectedSha256?.toLowerCase();
     if (hash == null || hash.length != 64) {
       throw StateError('缺少校验哈希，已拒绝覆盖安装');
@@ -289,6 +287,10 @@ class UpdateService {
     final actual = await sha256.bind(File(packagePath).openRead()).first;
     if (actual.toString() != hash) {
       throw StateError('安装前复验失败：SHA-256 不匹配');
+    }
+    if (Platform.isAndroid) {
+      await _channel.invokeMethod<void>('installApk', {'path': packagePath});
+      return;
     }
     // 优先在进程内直接替换：不再依赖隐藏的 PowerShell 脚本（会被杀毒软件
     // 静默拦截，出错也只写进没人看得到的日志）。失败原因会直接显示在更新弹窗里。

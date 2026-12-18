@@ -545,23 +545,10 @@ class MainActivity : FlutterActivity() {
         try {
             val file = java.io.File(path)
             if (!file.exists()) throw IllegalArgumentException("更新包不存在")
-            val apkUri: Uri
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // Android 10+ 用 MediaStore 分享 Download 目录下的包，免 FileProvider。
-                val collection = android.provider.MediaStore.Downloads.getContentUri("external")
-                val values = android.content.ContentValues().apply {
-                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
-                }
-                apkUri = contentResolver.insert(collection, values)
-                    ?: throw IllegalStateException("无法注册更新包")
-                contentResolver.openOutputStream(apkUri)?.use { out ->
-                    FileInputStream(file).use { input -> input.copyTo(out) }
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                apkUri = Uri.fromFile(file)
-            }
+            // Share the verified private-cache APK read-only with the system installer.
+            val apkUri = androidx.core.content.FileProvider.getUriForFile(
+                this, "$packageName.fileprovider", file
+            )
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

@@ -637,6 +637,14 @@ class AppState extends ChangeNotifier {
 
   /// 启动时检查到新版本时回调，由 UI 弹更新提示。
   void Function(ReleaseInfo release)? onUpdateAvailable;
+  ReleaseInfo? _desktopUpdate;
+  ReleaseInfo? get desktopUpdate => _desktopUpdate;
+
+  void dismissDesktopUpdate(ReleaseInfo release) {
+    if (_desktopUpdate != release) return;
+    _desktopUpdate = null;
+    notifyListeners();
+  }
 
   DisplayMode get displayMode => _displayMode;
   bool get isDesktop =>
@@ -1092,9 +1100,15 @@ class AppState extends ChangeNotifier {
   Future<void> _autoCheckUpdate() async {
     try {
       final release = await UpdateService.check();
-      if (release == null || onUpdateAvailable == null) return;
-      if (await UpdateService.isSkipped(release.version)) return;
-      onUpdateAvailable!(release);
+      if (release == null || await UpdateService.isSkipped(release.version)) {
+        return;
+      }
+      if (isDesktop) {
+        _desktopUpdate = release;
+        notifyListeners();
+      } else {
+        onUpdateAvailable?.call(release);
+      }
     } catch (_) {
       // 更新检查失败不影响正常使用。
     }
