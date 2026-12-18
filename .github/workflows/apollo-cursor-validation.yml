@@ -53,7 +53,7 @@ jobs:
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch v0.4.6 https://github.com/ClassicOldSong/Apollo.git _apollo_source
+          git -c core.autocrlf=false clone --depth 1 --branch v0.4.6 https://github.com/ClassicOldSong/Apollo.git _apollo_source
           git -C _apollo_source submodule update --init --recursive --depth 1 --jobs 2
           bash third_party/apollo/cursor_patch/build-windows-runtime.sh _apollo_source _apollo_candidate
       - name: 保存组件供后续整合验收

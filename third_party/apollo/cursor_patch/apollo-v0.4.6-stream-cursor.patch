@@ -2,28 +2,35 @@ diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
 index e6df1c0..4d61c10 100644
 --- a/src/nvhttp.cpp
 +++ b/src/nvhttp.cpp
-@@ -22,4 +22,6 @@
+@@ -21,6 +21,8 @@
+ 
  // local includes
  #include "config.h"
 +#include "cursor_style_state.h"
 +#include <cstdlib>
  #include "display_device.h"
  #include "file_handler.h"
-@@ -1334,4 +1336,5 @@ namespace nvhttp {
+ #include "globals.h"
+@@ -1333,6 +1335,7 @@ namespace nvhttp {
+     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme + net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' + std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
      tree.put("root.gamesession", 1);
-
+ 
 +    yuan::stream_cursor::reset();
      rtsp_stream::launch_session_raise(launch_session);
    }
-@@ -1433,4 +1436,5 @@ namespace nvhttp {
+ 
+@@ -1432,6 +1435,7 @@ namespace nvhttp {
+     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme + net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' + std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
      tree.put("root.resume", 1);
-
+ 
 +    yuan::stream_cursor::reset();
      rtsp_stream::launch_session_raise(launch_session);
-
-@@ -1507,4 +1511,30 @@ namespace nvhttp {
+ 
+ #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+@@ -1506,6 +1510,32 @@ namespace nvhttp {
+     response->close_connection_after_response = true;
    }
-
+ 
 +  void cursorStyle(bool write, resp_https_t response, req_https_t request) {
 +    using namespace yuan::stream_cursor;
 +    response->close_connection_after_response = true;
@@ -52,7 +59,9 @@ index e6df1c0..4d61c10 100644
 +
    void getClipboard(resp_https_t response, req_https_t request) {
      print_req<SunshineHTTPS>(request);
-@@ -1712,4 +1742,12 @@ namespace nvhttp {
+ 
+@@ -1711,6 +1741,14 @@ namespace nvhttp {
+     https_server.resource["^/cancel$"]["GET"] = cancel;
      https_server.resource["^/actions/clipboard$"]["GET"] = getClipboard;
      https_server.resource["^/actions/clipboard$"]["POST"] = setClipboard;
 +#ifdef _WIN32
@@ -63,21 +72,25 @@ index e6df1c0..4d61c10 100644
 +      https_server.resource["^/actions/yuanchuan-cursor-style$"]["POST"] = [](auto resp, auto req) { cursorStyle(true, resp, req); };
 +    }
 +#endif
-
+ 
      https_server.config.reuse_address = true;
+     https_server.config.address = net::af_to_any_address_string(address_family);
 diff --git a/src/platform/windows/display.h b/src/platform/windows/display.h
 index 74c4be7..c84413a 100644
 --- a/src/platform/windows/display.h
 +++ b/src/platform/windows/display.h
-@@ -6,4 +6,5 @@
-
+@@ -5,6 +5,7 @@
+ #pragma once
+ 
  // platform includes
 +#include "src/cursor_style_state.h"
  #include <d3d11.h>
  #include <d3d11_4.h>
-@@ -104,4 +105,10 @@ namespace platf::dxgi {
+ #include <d3dcommon.h>
+@@ -103,6 +104,12 @@ namespace platf::dxgi {
+       update_viewport();
      }
-
+ 
 +    void set_render_size(LONG texture_width, LONG texture_height) {
 +      this->texture_width = texture_width;
 +      this->texture_height = texture_height;
@@ -86,44 +99,50 @@ index 74c4be7..c84413a 100644
 +
      void update_viewport() {
        switch (display_rotation) {
-@@ -138,13 +145,13 @@ namespace platf::dxgi {
-
+         case DXGI_MODE_ROTATION_UNSPECIFIED:
+@@ -137,21 +144,21 @@ namespace platf::dxgi {
+     }
+ 
      texture2d_t texture;
 -    LONG texture_width;
 -    LONG texture_height;
 +    LONG texture_width {};
 +    LONG texture_height {};
-
+ 
 -    LONG topleft_x;
 -    LONG topleft_y;
 +    LONG topleft_x {};
 +    LONG topleft_y {};
-
+ 
 -    LONG display_width;
 -    LONG display_height;
 -    DXGI_MODE_ROTATION display_rotation;
 +    LONG display_width {};
 +    LONG display_height {};
 +    DXGI_MODE_ROTATION display_rotation = DXGI_MODE_ROTATION_IDENTITY;
-
+ 
      shader_res_t input_res;
-@@ -152,5 +159,5 @@ namespace platf::dxgi {
+ 
      D3D11_VIEWPORT cursor_view;
-
+ 
 -    bool visible;
 +    bool visible {};
    };
-
-@@ -308,5 +315,7 @@ namespace platf::dxgi {
-
+ 
+   class display_base_t: public display_t {
+@@ -307,7 +314,9 @@ namespace platf::dxgi {
+     capture_e release_snapshot() override;
+ 
      duplication_t dup;
 -    cursor_t cursor;
 +    cursor_t cursor {};
 +    yuan::stream_cursor::capture_support cursor_style_supported;
 +    std::uint64_t applied_cursor_style = yuan::stream_cursor::pack({});
    };
-
-@@ -332,4 +341,11 @@ namespace platf::dxgi {
+ 
+   /**
+@@ -331,6 +340,13 @@ namespace platf::dxgi {
+ 
      gpu_cursor_t cursor_alpha;
      gpu_cursor_t cursor_xor;
 +    yuan::stream_cursor::capture_support cursor_style_supported;
@@ -133,21 +152,25 @@ index 74c4be7..c84413a 100644
 +    LONG original_cursor_x {};
 +    LONG original_cursor_y {};
 +    bool original_cursor_visible {};
-
+ 
      texture2d_t old_surface_delayed_destruction;
+     std::chrono::steady_clock::time_point old_surface_timestamp;
 diff --git a/src/platform/windows/display_ram.cpp b/src/platform/windows/display_ram.cpp
 index e8ec540..8064b53 100644
 --- a/src/platform/windows/display_ram.cpp
 +++ b/src/platform/windows/display_ram.cpp
-@@ -4,4 +4,5 @@
+@@ -3,6 +3,7 @@
+  * @brief Definitions for handling ram.
   */
  // local includes
 +#include <cstring>
  #include "display.h"
  #include "misc.h"
-@@ -169,7 +170,52 @@ namespace platf::dxgi {
+ #include "src/logging.h"
+@@ -168,21 +169,66 @@ namespace platf::dxgi {
+     }
    }
-
+ 
 +  bool blend_styled_cursor(const cursor_t &cursor, img_t &img, yuan::stream_cursor::style appearance) {
 +    using namespace yuan::stream_cursor;
 +    if (appearance.percent == default_scale && appearance.rgb == 0) return false;
@@ -197,43 +220,49 @@ index e8ec540..8064b53 100644
 +    const auto requested = enabled.load() ? current.load() : pack({});
 +    const bool style_changed = requested != applied_cursor_style;
 +    const auto appearance = unpack(requested);
-
+ 
      resource_t::pointer res_p {};
-@@ -177,5 +223,5 @@ namespace platf::dxgi {
+     auto capture_status = dup.next_frame(frame_info, timeout, &res_p);
      resource_t res {res_p};
-
+ 
 -    if (capture_status != capture_e::ok) {
 +    if (capture_status != capture_e::ok && !(capture_status == capture_e::timeout && style_changed && cursor.visible)) {
        return capture_status;
      }
-@@ -183,5 +229,5 @@ namespace platf::dxgi {
+ 
      const bool mouse_update_flag = frame_info.LastMouseUpdateTime.QuadPart != 0 || frame_info.PointerShapeBufferSize > 0;
      const bool frame_update_flag = frame_info.AccumulatedFrames != 0 || frame_info.LastPresentTime.QuadPart != 0;
 -    const bool update_flag = mouse_update_flag || frame_update_flag;
 +    const bool update_flag = mouse_update_flag || frame_update_flag || style_changed;
-
+ 
      if (!update_flag) {
-@@ -305,7 +351,8 @@ namespace platf::dxgi {
+       return capture_e::timeout;
+@@ -304,9 +350,10 @@ namespace platf::dxgi {
+       img_info.pData = nullptr;
      }
-
+ 
 -    if (cursor_visible && cursor.visible) {
 +    if (cursor_visible && cursor.visible && !blend_styled_cursor(cursor, *img, appearance)) {
        blend_cursor(cursor, *img);
      }
 +    applied_cursor_style = requested;
-
+ 
      if (img) {
+       img->frame_timestamp = frame_timestamp;
 diff --git a/src/platform/windows/display_vram.cpp b/src/platform/windows/display_vram.cpp
 index 7a8b070..82d15d4 100644
 --- a/src/platform/windows/display_vram.cpp
 +++ b/src/platform/windows/display_vram.cpp
-@@ -5,4 +5,5 @@
+@@ -4,6 +4,7 @@
+  */
  // standard includes
  #include <cmath>
 +#include <cstring>
-
+ 
  // platform includes
-@@ -1144,5 +1145,9 @@ namespace platf::dxgi {
+ #include <d3dcompiler.h>
+@@ -1143,19 +1144,23 @@ namespace platf::dxgi {
+ 
    capture_e display_ddup_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
      HRESULT status;
 -    DXGI_OUTDUPL_FRAME_INFO frame_info;
@@ -242,24 +271,26 @@ index 7a8b070..82d15d4 100644
 +    const auto requested = enabled.load() ? current.load() : pack({});
 +    const bool style_changed = requested != applied_cursor_style;
 +    const auto appearance = unpack(requested);
-
+ 
      resource_t::pointer res_p {};
-@@ -1150,5 +1155,5 @@ namespace platf::dxgi {
+     auto capture_status = dup.next_frame(frame_info, timeout, &res_p);
      resource_t res {res_p};
-
+ 
 -    if (capture_status != capture_e::ok) {
 +    if (capture_status != capture_e::ok && !(capture_status == capture_e::timeout && style_changed && original_cursor_pixels)) {
        return capture_status;
      }
-@@ -1156,5 +1161,5 @@ namespace platf::dxgi {
+ 
      const bool mouse_update_flag = frame_info.LastMouseUpdateTime.QuadPart != 0 || frame_info.PointerShapeBufferSize > 0;
      const bool frame_update_flag = frame_info.LastPresentTime.QuadPart != 0;
 -    const bool update_flag = mouse_update_flag || frame_update_flag;
 +    const bool update_flag = mouse_update_flag || frame_update_flag || style_changed;
-
+ 
      if (!update_flag) {
-@@ -1169,21 +1174,27 @@ namespace platf::dxgi {
-
+       return capture_e::timeout;
+@@ -1168,32 +1173,50 @@ namespace platf::dxgi {
+     }
+ 
      if (frame_info.PointerShapeBufferSize > 0) {
 -      DXGI_OUTDUPL_POINTER_SHAPE_INFO shape_info {};
 -
@@ -277,7 +308,7 @@ index 7a8b070..82d15d4 100644
          return capture_e::error;
        }
 +    }
-
+ 
 -      auto alpha_cursor_img = make_cursor_alpha_image(img_data, shape_info);
 -      auto xor_cursor_img = make_cursor_xor_image(img_data, shape_info);
 -
@@ -298,8 +329,8 @@ index 7a8b070..82d15d4 100644
 +          !set_cursor_texture(device.get(), cursor_xor, std::move(xor_cursor_img), original_cursor_shape)) {
          return capture_e::error;
        }
-@@ -1191,8 +1202,20 @@ namespace platf::dxgi {
-
+     }
+ 
      if (frame_info.LastMouseUpdateTime.QuadPart) {
 -      cursor_alpha.set_pos(frame_info.PointerPosition.Position.x, frame_info.PointerPosition.Position.y, width, height, display_rotation, frame_info.PointerPosition.Visible);
 -
@@ -321,5 +352,6 @@ index 7a8b070..82d15d4 100644
 +      }
 +    }
 +    applied_cursor_style = requested;
-
+ 
      const bool blend_mouse_cursor_flag = (cursor_alpha.visible || cursor_xor.visible) && cursor_visible;
+ 
