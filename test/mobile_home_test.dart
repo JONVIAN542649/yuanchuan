@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_file_drop/reminders/assistant.dart';
+import 'package:local_file_drop/reminders/store.dart';
 import 'dart:convert';
 
 // Keep the Material API used by this Flutter stable project.
@@ -30,6 +31,7 @@ class _Harness {
 
 Future<_Harness> _createHarness({
   Completion completion = complete,
+  ReminderStore? reminderBackend,
   List<PluginDescriptor>? catalog,
   List<TrustedDevice> devices = const [],
   List<ChatMessage> messages = const [],
@@ -40,7 +42,11 @@ Future<_Harness> _createHarness({
         jsonEncode([for (final m in messages) m.toJson()]);
   }
   SharedPreferences.setMockInitialValues(prefs);
-  final appState = AppState(pluginCatalog: catalog, aiCompletion: completion);
+  final appState = AppState(
+    pluginCatalog: catalog,
+    aiCompletion: completion,
+    aiReminderStore: reminderBackend,
+  );
   final identity = await DeviceIdentity.generate('测试手机');
   appState.identityService.identity = identity;
   final store = ScheduleStore(localDeviceId: identity.id);
@@ -88,7 +94,10 @@ void main() {
       return true;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    final h = await _createHarness(completion: (config, request) async {
+    // The simulated phone uses Android's alarm channel even when the
+    // widget test itself runs on Windows.
+    final h = await _createHarness(
+        reminderBackend: AndroidReminders(), completion: (config, request) async {
       expect(config.model, 'demo');
       expect(request['tools'].single['function']['name'], 'create_reminder');
       return {

@@ -7,9 +7,15 @@ import 'assistant.dart';
 import 'store.dart';
 
 class ReminderPage extends StatefulWidget {
-  const ReminderPage({super.key, this.onBack, required this.completion});
+  const ReminderPage({
+    super.key,
+    this.onBack,
+    required this.completion,
+    this.store,
+  });
   final VoidCallback? onBack;
   final Completion completion;
+  final ReminderStore? store;
   @override
   State<ReminderPage> createState() => _ReminderPageState();
 }
@@ -21,6 +27,7 @@ class _ReminderPageState extends State<ReminderPage> {
   AiConfig? _config;
   bool _busy = true;
   String? _error;
+  ReminderStore get _store => widget.store ?? reminderStore;
 
   @override
   void initState() {
@@ -30,7 +37,7 @@ class _ReminderPageState extends State<ReminderPage> {
 
   Future<void> _load() async {
     _assistant = ReminderAssistant(
-        create: reminderStore.create, completion: widget.completion);
+        create: _store.create, completion: widget.completion);
     _config = null;
     _error = null;
     try {
@@ -79,7 +86,7 @@ class _ReminderPageState extends State<ReminderPage> {
   Future<void> _list() async {
     List<Reminder>? items;
     try {
-      items = await reminderStore.pending();
+      items = await _store.pending();
       items.sort((a, b) => a.at.compareTo(b.at));
     } catch (_) {
       items = null;

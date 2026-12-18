@@ -17,7 +17,10 @@ Future<void> openPlugin(
 ) {
   if (pluginId == 'ai_reminders') {
     return Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => ReminderPage(completion: appState.aiCompletion),
+      builder: (_) => ReminderPage(
+        completion: appState.aiCompletion,
+        store: appState.aiReminderStore,
+      ),
     ));
   }
   if (pluginId != 'schedule') return Future<void>.value();

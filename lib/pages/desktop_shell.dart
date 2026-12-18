@@ -1036,7 +1036,11 @@ class _PluginHost extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (pluginId == 'ai_reminders') {
-      return ReminderPage(onBack: onBack, completion: appState.aiCompletion);
+      return ReminderPage(
+        onBack: onBack,
+        completion: appState.aiCompletion,
+        store: appState.aiReminderStore,
+      );
     }
     if (pluginId == 'schedule') {
       return Center(
