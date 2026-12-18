@@ -976,6 +976,7 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
   String? _selection;
   bool? _elevated;
   bool _restarting = false;
+  bool _cursorRestoreFailed = false;
 
   @override
   void initState() {
@@ -1019,6 +1020,51 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
     }
   }
 
+  /// 用户点击「恢复系统光标」才会执行：成功才清除旧版标记，失败保留可重试。
+  Future<void> _restoreLegacyCursor() async {
+    final host = RemoteDesktopService.instance;
+    final messenger = ScaffoldMessenger.of(context);
+    final restored = host.restoreLegacySystemCursors();
+    if (!mounted) return;
+    setState(() => _cursorRestoreFailed = !restored);
+    messenger.showSnackBar(SnackBar(
+      content: Text(restored
+          ? '已按 Windows 当前设置恢复系统光标'
+          : '恢复未成功，旧版标记已保留，可稍后重试'),
+    ));
+  }
+
+  /// 没有可信旧版标记时，原传不能猜测或自动重置，只提供 Windows 手动恢复说明。
+  void _showCursorRecoveryHelp() {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('手动恢复 Windows 光标'),
+        content: const SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('如果没有旧版本远控留下的标记，原传不能确认光标异常是它造成的，不会自动改动或重置系统指针。请在 Windows 里手动恢复：'),
+              SizedBox(height: 12),
+              Text('1. 打开 设置 → 辅助功能 → 鼠标指针和触控：把“指针大小”滑杆改到相邻值，再拖回你原来的大小，Windows 会按当前设置重新加载指针。'),
+              SizedBox(height: 8),
+              Text('2. 或打开 控制面板 → 鼠标 → 指针：在“方案”里选回原来的方案（或点“使用默认值”），再点“应用”。'),
+              SizedBox(height: 12),
+              Text('指针大小、颜色和方案都是 Windows 自己的设置，原传不会保存或修改它们。'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final host = RemoteDesktopService.instance;
@@ -1043,6 +1089,52 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (host.legacyCursorMarker) ...[
+                  Container(
+                    key: const ValueKey('legacy-cursor-banner'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: context.chip,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: context.line),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '检测到旧版本远控留下的系统光标替换标记',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: context.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '旧版本可能把 Windows 系统指针换成了固定的 96×96 图案。点「恢复系统光标」会让 Windows 按当前设置重新加载全部系统指针，只执行一次，成功后清除该标记；不会改动你的指针大小、颜色或方案。',
+                          style: TextStyle(fontSize: 12, color: context.subtle),
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton(
+                          key: const ValueKey('legacy-cursor-restore'),
+                          onPressed: _restoreLegacyCursor,
+                          child: const Text('恢复系统光标'),
+                        ),
+                        if (_cursorRestoreFailed) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            '恢复未成功，旧版标记已保留，可稍后重试。',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 const Text('允许控制这台电脑的设备'),
                 DropdownButton<String>(
                   isExpanded: true,
@@ -1109,7 +1201,17 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
                 const Text(
                   '默认相对触控板，手指落下时保持光标位置。请保持电脑唤醒、显示器开启。',
                 ),
-                const SizedBox(height: 16),
+                TextButton(
+                  key: const ValueKey('cursor-manual-help'),
+                  style: TextButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: _showCursorRecoveryHelp,
+                  child: const Text('本机光标异常放大？查看手动恢复方法'),
+                ),
+                const SizedBox(height: 8),
                 if (_elevated == true)
                   const Text('原传正以管理员身份运行，可控制同一桌面的管理员窗口。')
                 else if (_elevated == false) ...[

@@ -39,8 +39,11 @@ class RemoteDesktopService extends ChangeNotifier {
   String _password = '';
   int _generation = 0;
 
+  /// 启动时只读检查到的旧版残留标记；有标记才在界面上提供「恢复系统光标」。
+  bool legacyCursorMarker = false;
+
   Future<void> loadPrefs({bool force = false}) async {
-    RemoteCursor.restoreIfNeeded();
+    legacyCursorMarker = RemoteCursor.hasLegacyMarker();
     if (_prefsLoaded && !force) return;
     _prefsLoaded = true;
     final prefs = await SharedPreferences.getInstance();
@@ -119,8 +122,15 @@ class RemoteDesktopService extends ChangeNotifier {
     }
   }
 
+  /// 仅由「恢复系统光标」按钮调用；成功后才清除标记，失败保留以便重试。
+  bool restoreLegacySystemCursors() {
+    final restored = RemoteCursor.restoreSystemCursors();
+    legacyCursorMarker = RemoteCursor.hasLegacyMarker();
+    notifyListeners();
+    return restored;
+  }
+
   void stop() {
-    RemoteCursor.restoreIfNeeded();
     _generation++;
     final child = _process;
     _process = null;
