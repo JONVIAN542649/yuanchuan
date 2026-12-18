@@ -8,7 +8,7 @@ test "$(git -C "$upstream" rev-parse HEAD)" = 0cd32abaaa141d262477d039ac447b38fe
   { echo 'Wrong Apollo commit; expected the v0.4.6 source used by 原传' >&2; exit 2; }
 test -z "$(git -C "$upstream" status --porcelain)" ||
   { echo 'Apollo checkout is not clean; use an isolated worktree' >&2; exit 2; }
-git -C "$upstream" apply --check "$here/apollo-v0.4.6-stream-cursor.patch"
+git -C "$upstream" apply --check "$here/apollo-v0.4.6-stream-cursor.patch" "$here/apollo-openssl-compat.patch"
 test ! -e "$upstream/src/cursor_style.h" && test ! -e "$upstream/src/cursor_style_state.h"
-git -C "$upstream" apply "$here/apollo-v0.4.6-stream-cursor.patch"
+git -C "$upstream" apply "$here/apollo-v0.4.6-stream-cursor.patch" "$here/apollo-openssl-compat.patch"
 cp "$here/cursor_style.h" "$here/cursor_style_state.h" "$upstream/src/"
