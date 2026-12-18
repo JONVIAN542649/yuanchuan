@@ -49,17 +49,19 @@ final class RemoteCursorAppearance {
     }
 
     void detect() {
-        scheduleDetectAttempt(0);
+        scheduleDetectAttempt(0, false);
     }
 
     void probeNow() {
         if (closed || supported) return;
-        scheduleDetectAttempt(DETECT_RETRY_DELAYS_MS.length - 1);
+        // Do not cancel an active probe just to push it out to 5s.
+        if (detectTask != null && !detectTask.isDone()) return;
+        scheduleDetectAttempt(0, true);
     }
 
-    private void scheduleDetectAttempt(int attempt) {
+    private void scheduleDetectAttempt(int attempt, boolean singleShot) {
         if (closed || supported || attempt >= DETECT_RETRY_DELAYS_MS.length) return;
-        final int delayMs = attempt == 0 ? 0 : DETECT_RETRY_DELAYS_MS[attempt];
+        final int delayMs = singleShot ? 0 : DETECT_RETRY_DELAYS_MS[attempt];
         if (detectTask != null) detectTask.cancel(false);
         detectTask = io.schedule(() -> {
             if (closed || supported) return;
@@ -76,8 +78,8 @@ final class RemoteCursorAppearance {
                     supported = true;
                     if (scale != 100 || color != 0) queueUpdate();
                 });
-            } else if (attempt + 1 < DETECT_RETRY_DELAYS_MS.length) {
-                scheduleDetectAttempt(attempt + 1);
+            } else if (!singleShot && attempt + 1 < DETECT_RETRY_DELAYS_MS.length) {
+                scheduleDetectAttempt(attempt + 1, false);
             }
         }, delayMs, TimeUnit.MILLISECONDS);
     }

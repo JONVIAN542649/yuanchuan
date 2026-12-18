@@ -91,6 +91,8 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
   final List<_Annotation> _annotations = [];
   _Annotation? _draft;
   Offset? _textAnchor;
+  DateTime? _lastTextCommitAt;
+  final _textBoxKey = GlobalKey();
   final _textController = TextEditingController();
   final _textFocus = FocusNode();
   final _annoTick = ValueNotifier<int>(0);
@@ -229,6 +231,33 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
   final _cursorNotifier =
       ValueNotifier<MouseCursor>(SystemMouseCursors.precise);
 
+  bool _isInsideTextBox(Offset globalPosition) {
+    final render = _textBoxKey.currentContext?.findRenderObject();
+    if (render is! RenderBox || !render.attached) return false;
+    final local = render.globalToLocal(globalPosition);
+    return (Offset.zero & render.size).contains(local);
+  }
+
+  void _shiftAnnotations(Offset delta) {
+    if (delta == Offset.zero || _annotations.isEmpty) return;
+    for (var i = 0; i < _annotations.length; i++) {
+      final a = _annotations[i];
+      if (a is _PenAnnotation) {
+        _annotations[i] = _PenAnnotation(
+          a.color,
+          [for (final pt in a.points) pt + delta],
+        );
+      } else if (a is _RectAnnotation) {
+        _annotations[i] = _RectAnnotation(a.color, a.start + delta, a.end + delta);
+      } else if (a is _ArrowAnnotation) {
+        _annotations[i] = _ArrowAnnotation(a.color, a.start + delta, a.end + delta);
+      } else if (a is _TextAnnotation) {
+        _annotations[i] = _TextAnnotation(a.color, a.position + delta, a.text);
+      }
+    }
+    _annoTick.value++;
+  }
+
   void _commitPendingText() {
     final anchor = _textAnchor;
     final text = _textController.text.trim();
@@ -237,6 +266,7 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
       _annoTick.value++;
     }
     _textAnchor = null;
+    _lastTextCommitAt = DateTime.now();
     _textController.clear();
     _focus.requestFocus();
     setState(() {});
@@ -259,6 +289,10 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
 
   void _onDown(PointerDownEvent e) {
     if (e.buttons != kPrimaryButton || _busy) return;
+    if (_textAnchor != null && _isInsideTextBox(e.position)) {
+      // Allow clicking/selecting inside the active text box without clearing it.
+      return;
+    }
     final p = e.localPosition;
     _dragOrigin = p;
     _moved = false;
@@ -337,7 +371,11 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
             ? -r.top
             : (r.bottom > bounds.bottom ? bounds.bottom - r.bottom : 0.0);
         r = r.shift(Offset(dx, dy));
+        final oldSelection = _selection;
         _selection = r;
+        if (oldSelection != null) {
+          _shiftAnnotations(r.topLeft - oldSelection.topLeft);
+        }
         break;
       case _Drag.handle:
         _selection = _resize(_dragStartRect, _handle, _clampTo(bounds, p));
@@ -484,9 +522,14 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
           _undoAnnotation();
           return KeyEventResult.handled;
         }
-        if ((key == LogicalKeyboardKey.enter ||
-                key == LogicalKeyboardKey.numpadEnter) &&
-            _textAnchor == null) {
+        if (key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter) {
+          final committedRecently = _lastTextCommitAt != null &&
+              DateTime.now().difference(_lastTextCommitAt!) <
+                  const Duration(milliseconds: 200);
+          if (_textAnchor != null || _textFocus.hasFocus || committedRecently) {
+            return KeyEventResult.handled;
+          }
           _selection ??= _snap;
           _finish(send: true);
           return KeyEventResult.handled;
@@ -557,6 +600,7 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
                       left: _textAnchor!.dx.clamp(8.0, size.width - 180.0),
                       top: _textAnchor!.dy.clamp(8.0, size.height - 44.0),
                       child: Material(
+                        key: _textBoxKey,
                         color: Colors.white,
                         elevation: 4,
                         borderRadius: BorderRadius.circular(4),

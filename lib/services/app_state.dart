@@ -617,17 +617,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  bool? _trayUnread;
+  bool? _lastTaskbarLight;
 
-  /// 托盘图标：有未处理的新文件时换成带红点的版本。
+  /// 托盘图标：保持与任务栏深浅主题一致，绝不回退覆盖成固定白线版。
   void _syncTrayIcon() {
     if (!Platform.isWindows || !initialized) return;
-    // 托盘图标一律不带红点（用户要求）：有没有消息都用同一个图标。
-    const unread = false;
-    if (unread == _trayUnread) return;
-    _trayUnread = unread;
-    final path = _trayIconPath(unread: unread);
-    if (path != null) TrayService.instance.setIcon(path);
+    if (_lastTaskbarLight == null) {
+      unawaited(_refreshTrayThemeIcon());
+    }
   }
 
   /// Windows 入站防火墙自检结果；null 表示未检测/无需提示。
@@ -875,6 +872,7 @@ class AppState extends ChangeNotifier {
         WindowPresenter.onCloseRequested = () => unawaited(hideToTray());
         await WindowPresenter.setPreventClose(true);
         final lightTaskbar = await TrayService.instance.isTaskbarLight();
+        _lastTaskbarLight = lightTaskbar;
         await TrayService.instance.start(
           _onTrayEvent,
           tooltip: '原传',
@@ -1239,7 +1237,7 @@ class AppState extends ChangeNotifier {
 
   /// 托盘图标路径：按任务栏深浅自动选择单色图标（浅色任务栏用深色线条，
   /// 深色任务栏用纯白线条），优先用安装目录旁的 ico，开发时回退到 assets。
-  String? _trayIconPath({bool unread = false, bool? lightTaskbar}) {
+  String? _trayIconPath({bool? lightTaskbar}) {
     if (!Platform.isWindows) return null;
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final primary = lightTaskbar == null
@@ -1257,9 +1255,11 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
-  Future<void> _refreshTrayThemeIcon() async {
+  Future<void> _refreshTrayThemeIcon({bool force = false}) async {
     if (!Platform.isWindows) return;
     final lightTaskbar = await TrayService.instance.isTaskbarLight();
+    if (!force && _lastTaskbarLight == lightTaskbar) return;
+    _lastTaskbarLight = lightTaskbar;
     final path = _trayIconPath(lightTaskbar: lightTaskbar);
     if (path != null) TrayService.instance.setIcon(path);
   }
@@ -1283,7 +1283,7 @@ class AppState extends ChangeNotifier {
         _onClipboardChanged();
         break;
       case 'theme':
-        unawaited(_refreshTrayThemeIcon());
+        unawaited(_refreshTrayThemeIcon(force: true));
         break;
     }
   }

@@ -231,8 +231,59 @@ String _extractXlsxCsv(Uint8List bytes) {
   final sharedXml = entries['xl/sharedStrings.xml'];
   final sharedStrings =
       sharedXml != null ? _parseSharedStrings(utf8.decode(sharedXml)) : <String>[];
+  final stylesXml = entries['xl/styles.xml'];
+  final timeStyles =
+      stylesXml != null ? _parseTimeStyleIndices(utf8.decode(stylesXml)) : <int>{};
   final sheetXml = utf8.decode(entries[sheetName.first]!);
-  return _parseSheetXmlToCsv(sheetXml, sharedStrings);
+  return _parseSheetXmlToCsv(sheetXml, sharedStrings, timeStyles: timeStyles);
+}
+
+Set<int> _parseTimeStyleIndices(String xml) {
+  const builtinTimeIds = {18, 19, 20, 21, 22, 45, 46, 47};
+  final customTimeIds = <int>{};
+  final numFmtPattern = RegExp(r'<numFmt\b([^>]*)/?>');
+  final numFmtIdAttr = RegExp(r'\bnumFmtId="(\d+)"');
+  final formatCodeAttr = RegExp(r'\bformatCode="([^"]+)"');
+  for (final m in numFmtPattern.allMatches(xml)) {
+    final attrs = m.group(1) ?? '';
+    final id = int.tryParse(numFmtIdAttr.firstMatch(attrs)?.group(1) ?? '');
+    final rawCode = formatCodeAttr.firstMatch(attrs)?.group(1) ?? '';
+    if (id == null) continue;
+    final code = rawCode
+        .toLowerCase()
+        .replaceAll(RegExp(r'"[^"]*"'), '')
+        .replaceAll(RegExp(r'\[[^\]]*\]'), '');
+    if ((code.contains('h') || code.contains('mm:ss')) &&
+        !code.contains('y') &&
+        !code.contains('d')) {
+      customTimeIds.add(id);
+    }
+  }
+  final cellXfsMatch =
+      RegExp(r'<cellXfs\b[^>]*>(.*?)</cellXfs>', dotAll: true).firstMatch(xml);
+  if (cellXfsMatch == null) return <int>{};
+  final result = <int>{};
+  final xfPattern = RegExp(r'<xf\b([^>]*?)(?:/>|>.*?</xf>)', dotAll: true);
+  var index = 0;
+  for (final m in xfPattern.allMatches(cellXfsMatch.group(1) ?? '')) {
+    final attrs = m.group(1) ?? '';
+    final id = int.tryParse(numFmtIdAttr.firstMatch(attrs)?.group(1) ?? '');
+    if (id != null && (builtinTimeIds.contains(id) || customTimeIds.contains(id))) {
+      result.add(index);
+    }
+    index++;
+  }
+  return result;
+}
+
+String _formatExcelTimeSerial(String raw) {
+  final value = double.tryParse(raw.trim());
+  if (value == null || value.isNaN || value.isInfinite) return raw;
+  final fraction = value - value.floorToDouble();
+  final totalMinutes = (fraction * 1440.0).round() % 1440;
+  final h = (totalMinutes ~/ 60).toString().padLeft(2, '0');
+  final m = (totalMinutes % 60).toString().padLeft(2, '0');
+  return '$h:$m';
 }
 
 Map<String, Uint8List> _readZipEntries(Uint8List bytes) {
@@ -310,7 +361,11 @@ List<String> _parseSharedStrings(String xml) {
   return strings;
 }
 
-String _parseSheetXmlToCsv(String xml, List<String> sharedStrings) {
+String _parseSheetXmlToCsv(
+  String xml,
+  List<String> sharedStrings, {
+  Set<int> timeStyles = const {},
+}) {
   final lines = <String>[];
   final rowPattern = RegExp(r'<row\b[^>]*>(.*?)</row>', dotAll: true);
   final cellPattern = RegExp(
@@ -319,6 +374,7 @@ String _parseSheetXmlToCsv(String xml, List<String> sharedStrings) {
   );
   final refAttr = RegExp(r'\br="([A-Z]+)\d+"');
   final typeAttr = RegExp(r'\bt="([^"]+)"');
+  final styleAttr = RegExp(r'\bs="(\d+)"');
   final vPattern = RegExp(r'<v\b[^>]*>(.*?)</v>', dotAll: true);
   final tPattern = RegExp(r'<t\b[^>]*>(.*?)</t>', dotAll: true);
 
@@ -349,6 +405,11 @@ String _parseSheetXmlToCsv(String xml, List<String> sharedStrings) {
         value = buf.toString();
       } else {
         value = _decodeXmlEntities(vPattern.firstMatch(body)?.group(1) ?? '');
+        final styleIdx =
+            int.tryParse(styleAttr.firstMatch(attrs)?.group(1) ?? '');
+        if (type == null && styleIdx != null && timeStyles.contains(styleIdx)) {
+          value = _formatExcelTimeSerial(value);
+        }
       }
       cells[col] = value.trim();
     }

@@ -107,6 +107,23 @@ void main() {
     final csv = await decodeScheduleBytes(xlsx);
     expect(csv, '课程,星期\n线代,周三');
 
+    final styles = utf8.encode(
+      '<styleSheet><numFmts><numFmt numFmtId="164" formatCode="hh:mm"/></numFmts>'
+      '<cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>',
+    );
+    final timedSheet = utf8.encode(
+      '<worksheet><sheetData>'
+      '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+      '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" s="1"><v>0.3541666667</v></c></row>'
+      '</sheetData></worksheet>',
+    );
+    final timedXlsx = _buildMinimalZip({
+      'xl/sharedStrings.xml': Uint8List.fromList(shared),
+      'xl/styles.xml': Uint8List.fromList(styles),
+      'xl/worksheets/sheet1.xml': Uint8List.fromList(timedSheet),
+    });
+    expect(await decodeScheduleBytes(timedXlsx), '课程,星期\n线代,08:30');
+
     final html = utf8.encode(
       '<table><tr><th>课程</th><th>时间</th></tr>'
       '<tr><td>数据结构</td><td>周四 1-2</td></tr></table>',
