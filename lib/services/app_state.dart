@@ -23,7 +23,9 @@ import 'hotkey.dart';
 import 'identity_service.dart';
 import 'netdisk/downloader.dart';
 import 'platform_gateway.dart';
+import 'plugin_registry.dart';
 import 'remote_desktop_service.dart';
+import 'schedule_store.dart';
 import 'screenshot_service.dart';
 import 'secure_channel.dart';
 import 'transfer_manager.dart';
@@ -133,8 +135,9 @@ class PairingOffer {
 }
 
 class AppState extends ChangeNotifier {
-  AppState({bool startSilent = false})
-      : _startSilent = startSilent;
+  AppState({bool startSilent = false, List<PluginDescriptor>? pluginCatalog})
+      : _startSilent = startSilent,
+        pluginRegistry = PluginRegistry(catalog: pluginCatalog);
 
   static const _fontScaleKey = 'local_file_drop.display.font_scale';
   static const _uiScaleKey = 'local_file_drop.display.ui_scale';
@@ -159,13 +162,22 @@ class AppState extends ChangeNotifier {
   ChatStore get chatStore => _chatStore!;
   AutoSyncService get autoSync => _autoSync!;
 
+  /// 插件注册表（哪些插件已添加、顺序、是否显示在首页 / 左栏）。
+  final PluginRegistry pluginRegistry;
+
+  /// 课表插件数据。设备 id 在 [init] 里拿到后再绑定。
+  ScheduleStore? _scheduleStore;
+  ScheduleStore get scheduleStore => _scheduleStore!;
+
   @visibleForTesting
   void attachTestStores({
     required TransferManager transferManager,
     required ChatStore chatStore,
+    ScheduleStore? scheduleStore,
   }) {
     _transferManager = transferManager;
     _chatStore = chatStore;
+    _scheduleStore = scheduleStore ?? _scheduleStore;
   }
   bool _disposed = false;
 
@@ -680,6 +692,23 @@ class AppState extends ChangeNotifier {
   bool isOnline(String deviceId) =>
       onlineDevices.any((device) => device.device.id == deviceId);
 
+  /// 手动 / 定时把课表推给一台已配对设备；成功后标记该对端已同步。
+  Future<bool> syncScheduleTo(String deviceId) => _syncScheduleTo(deviceId);
+
+  Future<bool> _syncScheduleTo(String deviceId) async {
+    if (!pluginRegistry.isAdded('schedule')) return false;
+    if (!scheduleStore.isSyncedWith(deviceId)) {
+      scheduleStore.beginSync(deviceId);
+    }
+    try {
+      final ok = await transferManager.syncSchedule(deviceId);
+      if (ok) await scheduleStore.markSynced(deviceId);
+      return ok;
+    } finally {
+      scheduleStore.endSync(deviceId);
+    }
+  }
+
   List<DiscoveredDevice> get onlineDevices => devices
       .where((device) => device.online && device.host.isNotEmpty)
       .toList();
@@ -714,6 +743,15 @@ class AppState extends ChangeNotifier {
       await deviceStore.load();
       if (_disposed) return;
       deviceStore.addListener(notifyListeners);
+      // 插件：注册表与课表数据都在传输引擎之前就绪，
+      // 这样握手回调一建立就能读到正确的课表。
+      await pluginRegistry.load();
+      if (_disposed) return;
+      pluginRegistry.addListener(notifyListeners);
+      _scheduleStore = ScheduleStore(localDeviceId: identity.id);
+      await scheduleStore.load();
+      if (_disposed) return;
+      scheduleStore.addListener(notifyListeners);
       _transferManager = TransferManager(
         identity: identity,
         gateway: gateway,
@@ -724,6 +762,8 @@ class AppState extends ChangeNotifier {
         onLanContact: _onDiscovered,
         readFavorites: (peer) => chatStore.favoritesFor(peer),
         applyFavorites: (peer,data) => chatStore.mergeFavorites(peer,data),
+        readSchedule: (peer) => scheduleStore.payload(),
+        applySchedule: (peer, data) => scheduleStore.merge(peer, data),
         allowRecent: gateway.isAndroid ? _allowRecent : null,
         sendRecent: gateway.isAndroid ? (peer, items) async {
           await chatStore.sendFiles(peer, items);
@@ -779,6 +819,17 @@ class AppState extends ChangeNotifier {
             if (peer.device.platform != 'windows') {
               unawaited(transferManager.syncFavorites(peer.device.id));
             }
+          }
+        }
+        // 课表同步两端都主动发起（Android 没有 Windows 那套 5 秒轮询），
+        // 且只在该对端还没拿到当前版本时发起，避免每次轮询都建连。
+        // 本机还没有任何课表版本时不自找建连：有内容的那一端会推过来。
+        if (timer.tick % 5 == 3 &&
+            pluginRegistry.isAdded('schedule') &&
+            scheduleStore.revision.isNotEmpty) {
+          for (final peer in onlineDevices) {
+            if (scheduleStore.isSyncedWith(peer.device.id)) continue;
+            unawaited(_syncScheduleTo(peer.device.id));
           }
         }
         if (timer.tick % 5 == 0) {
@@ -1799,6 +1850,10 @@ class AppState extends ChangeNotifier {
     }
     _chatStore?.dispose();
     _autoSync?.stop();
+    pluginRegistry.removeListener(notifyListeners);
+    pluginRegistry.dispose();
+    _scheduleStore?.removeListener(notifyListeners);
+    _scheduleStore?.dispose();
     vaultController.dispose();
     unawaited(_discovery?.close());
     if (gateway.isAndroid) unawaited(gateway.stopBackgroundService());

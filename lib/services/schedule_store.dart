@@ -1,0 +1,275 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/schedule_models.dart';
+
+/// 课表插件：本地存储 + 双端同步。
+///
+/// 版本（revision）是「微秒时间戳:设备 id」，整体替换而非逐条合并——
+/// 课表是一次导入覆盖一次导入的数据，逐条合并只会产生「导入半份旧课表」
+/// 这种没人能解释的结果。两端各改过一次时，revision 大的那份胜出，
+/// 并把胜出方写进 [lastMergeNote] 让界面能说清「以谁的为准」。
+class ScheduleStore extends ChangeNotifier {
+  ScheduleStore({required this.localDeviceId});
+
+  /// 本机设备 id，拼进 revision 里区分两端。
+  final String localDeviceId;
+
+  static const _coursesKey = 'local_file_drop.schedule.courses';
+  static const _revisionKey = 'local_file_drop.schedule.revision';
+  static const _syncedKey = 'local_file_drop.schedule.synced';
+  static const _clearedKey = 'local_file_drop.schedule.cleared';
+
+  /// 导入文件的大小上限：课表是纯文本，200KB 已经非常宽裕。
+  static const maxImportBytes = 200 * 1024;
+
+  List<ScheduleCourse> _courses = const [];
+  String _revision = '';
+  int _clock = 0;
+  bool _cleared = false;
+  final Map<String, String> _synced = {};
+  final Set<String> _syncing = {};
+  String? _lastMergeNote;
+  bool _loaded = false;
+  SharedPreferences? _preferences;
+
+  List<ScheduleCourse> get courses => List.unmodifiable(_courses);
+  bool get isEmpty => _courses.isEmpty;
+
+  /// 当前版本；空字符串表示从未导入过。
+  String get revision => _revision;
+
+  /// 用户主动清空过（区别于「从来没有课表」）。
+  bool get cleared => _cleared;
+
+  /// 最近一次合并结果的说明，界面用来解释冲突处理。
+  String? get lastMergeNote => _lastMergeNote;
+
+  /// 该对端是否已经拿到当前版本。从未导入过（revision 为空）不算已同步。
+  bool isSyncedWith(String peerId) =>
+      _revision.isNotEmpty && _synced[peerId] == _revision;
+
+  /// 对端正在同步中（界面可显示转圈）。
+  bool isSyncing(String peerId) => _syncing.contains(peerId);
+
+  Future<void> load() async {
+    final preferences = await SharedPreferences.getInstance();
+    _preferences = preferences;
+    final raw = preferences.getString(_coursesKey);
+    if (raw != null) {
+      try {
+        final list = jsonDecode(raw) as List<dynamic>;
+        _courses = [
+          for (final value in list)
+            if (ScheduleCourse.fromJson(value) case final course?) course,
+        ]..sort(ScheduleParser.compareCourses);
+      } catch (_) {
+        // 损坏的课表不应该阻止应用启动；下次导入会重写。
+        _courses = const [];
+      }
+    }
+    _revision = preferences.getString(_revisionKey) ?? '';
+    if (_revision.isNotEmpty) _observe(_revision);
+    _cleared = preferences.getBool(_clearedKey) ?? false;
+    final synced = preferences.getString(_syncedKey);
+    if (synced != null) {
+      try {
+        (jsonDecode(synced) as Map<String, dynamic>).forEach((key, value) {
+          if (value is String) _synced[key] = value;
+        });
+      } catch (_) {}
+    }
+    _loaded = true;
+    notifyListeners();
+  }
+
+  bool get _ready => _loaded;
+
+  /// 导入整份课表。解析失败抛 [ScheduleImportException]，本地数据保持原样。
+  Future<ScheduleImportResult> importText(String text) async {
+    final parsed = ScheduleParser.parse(text);
+    final before = {for (final course in _courses) course.id: course};
+    final after = {for (final course in parsed) course.id: course};
+    final added = after.keys.where((id) => !before.containsKey(id)).length;
+    final removed = before.keys.where((id) => !after.containsKey(id)).length;
+    final unchanged = after.length - added;
+    _courses = parsed;
+    _cleared = parsed.isEmpty;
+    _revision = _stamp();
+    _synced.clear();
+    await _persist();
+    notifyListeners();
+    return ScheduleImportResult(
+      total: parsed.length,
+      added: added,
+      removed: removed,
+      unchanged: unchanged,
+    );
+  }
+
+  /// 清空课表。保留 revision 递增，好让对端知道这是「主动删除」而不是「数据丢失」。
+  Future<void> clear() async {
+    if (_courses.isEmpty) return;
+    _courses = const [];
+    _cleared = true;
+    _revision = _stamp();
+    _synced.clear();
+    await _persist();
+    notifyListeners();
+  }
+
+  String _stamp() {
+    final now = DateTime.now().microsecondsSinceEpoch;
+    _clock = now > _clock ? now : _clock + 1;
+    return '${_clock.toString().padLeft(18, '0')}:$localDeviceId';
+  }
+
+  void _observe(String revision) {
+    final stamp = int.tryParse(revision.split(':').first);
+    if (stamp != null && stamp > _clock) _clock = stamp;
+  }
+
+  /// 版本比较：先比时间戳，相同时间戳再比设备 id（保证全序，两端结论一致）。
+  static int compareRevision(String a, String b) {
+    if (a == b) return 0;
+    if (a.isEmpty) return -1;
+    if (b.isEmpty) return 1;
+    return a.compareTo(b);
+  }
+
+  /// 今天（1…7）与明天的课程，各自按时间排好。
+  ({List<ScheduleCourse> today, List<ScheduleCourse> tomorrow}) upcoming(
+      [DateTime? now]) {
+    final today = now ?? DateTime.now();
+    final todayIndex = today.weekday;
+    final tomorrowIndex = todayIndex == 7 ? 1 : todayIndex + 1;
+    List<ScheduleCourse> of(int weekday) => [
+          for (final course in _courses)
+            if (course.weekday == weekday) course,
+        ]..sort(ScheduleParser.compareCourses);
+    return (today: of(todayIndex), tomorrow: of(tomorrowIndex));
+  }
+
+  /// 本周全部课程，按星期与时间排好。
+  List<ScheduleCourse> get thisWeek =>
+      List.of(_courses)..sort(ScheduleParser.compareCourses);
+
+  /// 内容指纹：用于判断两端是否已经一致，不受 revision 影响。
+  String get contentDigest {
+    final canonical = [
+      for (final course
+          in (_courses.toList()..sort(ScheduleParser.compareCourses)))
+        '${course.name}\u0001${course.weekday}\u0001${course.start}'
+            '\u0001${course.end}\u0001${course.room}',
+    ].join('\u0002');
+    return sha256.convert(utf8.encode(canonical)).toString();
+  }
+
+  /// 发给对端的载荷：只含课表本身，不带凭据、保险箱、收藏。
+  Map<String, dynamic> payload() => {
+        'revision': _revision,
+        'digest': contentDigest,
+        'cleared': _cleared,
+        'courses': [for (final course in _courses) course.toJson()],
+      };
+
+  /// 合并对端载荷。返回是否发生了改变。
+  ///
+  /// 三条规则：
+  /// 1. 对端版本不比本地新 → 忽略（不会用旧数据盖掉新数据）。
+  /// 2. 对端是空课表但没带 `cleared` 标记 → 视为数据异常，忽略
+  ///    （不能用空数据覆盖有内容的课表）。
+  /// 3. 否则整体采用对端课表，并在 [lastMergeNote] 里写清来源。
+  Future<bool> merge(String peerId, Map<String, dynamic> incoming) async {
+    final remoteRevision = incoming['revision'];
+    final rawCourses = incoming['courses'];
+    if (remoteRevision is! String || rawCourses is! List) return false;
+    if (remoteRevision.length > 200) return false;
+    _observe(remoteRevision);
+    // 内容已经和本地一致：不管 revision 谁新，都记下「这个对端已拿到当前版本」，
+    // 不重写数据、不弹出「以谁为准」的提示。
+    final incomingDigest = incoming['digest'];
+    if (incomingDigest is String && incomingDigest == contentDigest) {
+      final changed = _synced[peerId] != _revision;
+      _synced[peerId] = _revision;
+      if (changed) {
+        await _persist();
+        notifyListeners();
+      }
+      return false;
+    }
+    final remoteCourses = <ScheduleCourse>[];
+    for (final value in rawCourses) {
+      final course = ScheduleCourse.fromJson(value);
+      if (course == null) return false; // 结构不合法：整份拒绝，不半吞。
+      remoteCourses.add(course);
+    }
+    remoteCourses.sort(ScheduleParser.compareCourses);
+    final remoteCleared = incoming['cleared'] == true;
+    if (remoteCourses.isEmpty && !remoteCleared) {
+      // 空数据且对方没有明确说「我清空了」：不覆盖本地。
+      return false;
+    }
+    final order = compareRevision(remoteRevision, _revision);
+    if (order <= 0) return false;
+    final hadContent = _courses.isNotEmpty;
+    _courses = remoteCourses;
+    _cleared = remoteCleared;
+    _revision = remoteRevision;
+    _synced[peerId] = remoteRevision;
+    _lastMergeNote = remoteCourses.isEmpty
+        ? '已按对端的清空操作清空课表'
+        : hadContent
+            ? '已用对端课表覆盖本地（对端修改更晚）'
+            : '已同步对端课表';
+    await _persist();
+    notifyListeners();
+    return true;
+  }
+
+  /// 标记已经和某对端同步到当前版本。
+  Future<void> markSynced(String peerId) async {
+    if (_synced[peerId] == _revision) return;
+    _synced[peerId] = _revision;
+    await _persist();
+    notifyListeners();
+  }
+
+  void beginSync(String peerId) {
+    if (_syncing.add(peerId)) notifyListeners();
+  }
+
+  void endSync(String peerId) {
+    if (_syncing.remove(peerId)) notifyListeners();
+  }
+
+  /// 测试用：直接灌入课程（不经过 CSV）。
+  @visibleForTesting
+  Future<void> seedCourses(List<ScheduleCourse> courses,
+      {String? revision}) async {
+    _courses = List.of(courses)..sort(ScheduleParser.compareCourses);
+    _cleared = _courses.isEmpty;
+    _revision = revision ?? _stamp();
+    _observe(_revision);
+    _synced.clear();
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> _persist() async {
+    if (!_ready) return;
+    final preferences = _preferences;
+    if (preferences == null) return;
+    await preferences.setString(
+      _coursesKey,
+      jsonEncode([for (final course in _courses) course.toJson()]),
+    );
+    await preferences.setString(_revisionKey, _revision);
+    await preferences.setBool(_clearedKey, _cleared);
+    await preferences.setString(_syncedKey, jsonEncode(_synced));
+  }
+}

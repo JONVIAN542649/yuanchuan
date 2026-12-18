@@ -83,6 +83,8 @@ class TransferManager extends ChangeNotifier {
     this.onLanContact,
     this.readFavorites,
     this.applyFavorites,
+    this.readSchedule,
+    this.applySchedule,
     this.allowRecent,
     this.sendRecent,
     this.readTimeout = defaultReadTimeout,
@@ -92,6 +94,12 @@ class TransferManager extends ChangeNotifier {
   final Map<String,dynamic> Function(String peer)? readFavorites;
   final void Function(String peer, Map<String,dynamic> data)? applyFavorites;
   final _syncing = <String>{};
+
+  /// 课表插件：读本机课表载荷 / 合并对端载荷。两者都为 null 表示本端没装课表。
+  final Map<String, dynamic> Function(String peer)? readSchedule;
+  final Future<void> Function(String peer, Map<String, dynamic> data)?
+      applySchedule;
+  final _syncingSchedule = <String>{};
   final void Function(DiscoveredDevice peer)? onLanContact;
   final Future<bool> Function(TrustedDevice peer)? allowRecent;
   final Future<void> Function(DiscoveredDevice peer, List<TransferItem> files)? sendRecent;
@@ -874,6 +882,40 @@ class TransferManager extends ChangeNotifier {
               await channel.sendJson('favoritesDone');
             }
             return;
+          case 'scheduleV1':
+            // 课表插件：与收藏同一套「先对摘要、不同则互换整份」的握手，
+            // 但载荷只含课表，不碰凭据、保险箱、收藏。
+            if (peer == null || readSchedule == null || applySchedule == null) {
+              await channel.sendJson('scheduleUnsupported');
+              return;
+            }
+            final localSchedule = readSchedule!(channel.peerId);
+            final remoteRevision =
+                message.header['revision'] is String
+                    ? message.header['revision'] as String
+                    : '';
+            final remoteCourses = message.header['courses'];
+            final remotePayload = <String, dynamic>{
+              'revision': remoteRevision,
+              'digest': message.header['digest'],
+              'cleared': message.header['cleared'] == true,
+              'courses': remoteCourses is List ? remoteCourses : const [],
+            };
+            if (message.header['digest'] == localSchedule['digest']) {
+              // 内容相同：让课表存储记下该对端已同步（不触发任何覆盖提示）。
+              await applySchedule!(channel.peerId, remotePayload);
+              await channel.sendJson('scheduleEqual');
+              return;
+            }
+            // 先把对端的推过来，再把本地（可能已被合并成更新的一份）回过去。
+            await applySchedule!(channel.peerId, remotePayload);
+            await channel.sendJson('schedulePage', readSchedule!(channel.peerId));
+            final ack = await channel.read(timeout: const Duration(seconds: 10));
+            if (ack.type == 'schedulePage') {
+              await applySchedule!(channel.peerId, ack.header);
+              await channel.sendJson('scheduleDone');
+            }
+            return;
           case 'recentList':
             if (peer == null || allowRecent == null || sendRecent == null ||
                 !await allowRecent!(peer.device)) {
@@ -987,6 +1029,54 @@ class TransferManager extends ChangeNotifier {
     }finally{
       if(channel!=null)await _closeChannel(channel);
       _syncing.remove(id);
+    }
+  }
+
+  /// 课表同步（发起端）：把本机课表推给对端，并接收对端更晚的一份。
+  ///
+  /// 与收藏同步同构：先给 revision + digest，对端若已有同一份就直接回
+  /// `scheduleEqual`，否则互换整份课表。只走已配对的局域网直连。
+  Future<bool> syncSchedule(String id) async {
+    final trusted = deviceStore.byId(id);
+    if (trusted == null ||
+        readSchedule == null ||
+        applySchedule == null ||
+        !_syncingSchedule.add(id)) {
+      return false;
+    }
+    SecureChannel? channel;
+    try {
+      channel = await _openSenderChannel(id, directOnly: true);
+      if (channel == null ||
+          channel.peerId != id ||
+          trusted.publicKey != base64Encode(channel.peerPublicKey) ||
+          !isPrivateLan(channel.socket.remoteAddress)) {
+        return false;
+      }
+      final local = readSchedule!(id);
+      await channel.sendJson('scheduleV1', {
+        'listenPort': serverPort,
+        'revision': local['revision'],
+        'digest': local['digest'],
+        'cleared': local['cleared'] == true,
+        'courses': local['courses'],
+      });
+      final reply = await channel.read(timeout: const Duration(seconds: 10));
+      if (reply.type == 'scheduleEqual') return true;
+      if (reply.type == 'scheduleUnsupported') return false;
+      if (reply.type != 'schedulePage') return false;
+      await applySchedule!(id, reply.header);
+      // 合并后本机可能变成更新的一份：回给对端，让它也收敛到同一状态。
+      final merged = readSchedule!(id);
+      await channel.sendJson('schedulePage', merged);
+      return (await channel.read(timeout: const Duration(seconds: 10))).type ==
+          'scheduleDone';
+    } catch (_) {
+      // 对端旧版本、握手被拒、网络中断：下次局域网轮询再试。
+      return false;
+    } finally {
+      if (channel != null) await _closeChannel(channel);
+      _syncingSchedule.remove(id);
     }
   }
 
