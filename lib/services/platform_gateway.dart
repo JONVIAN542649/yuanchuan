@@ -312,6 +312,7 @@ class PlatformGateway {
     required String title,
     required String body,
     String? imagePath,
+    String? sound,
   }) async {
     if (!isAndroid) return;
     try {
@@ -319,7 +320,17 @@ class PlatformGateway {
         'title': title,
         'body': body,
         if (imagePath != null) 'imagePath': imagePath,
+        if (sound != null) 'sound': sound,
       });
+    } catch (_) {}
+  }
+
+  /// Android：同步待办通知渠道音效。
+  Future<void> setTodoSound(String soundId) async {
+    if (!isAndroid) return;
+    try {
+      await const MethodChannel('local_file_drop/reminders')
+          .invokeMethod<void>('setSound', {'sound': soundId});
     } catch (_) {}
   }
 

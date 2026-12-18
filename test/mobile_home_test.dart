@@ -135,10 +135,10 @@ void main() {
     expect(rows.single['title'], '交实验报告');
     expect(find.textContaining('已创建提醒', findRichText: true), findsWidgets);
 
-    // 切到「插件」添加「提醒」，点击卡片打开即可看到已创建的提醒。
+    // 切到「插件」添加「待办」，点击卡片打开即可看到已创建的待办。
     await tester.tap(find.byKey(const ValueKey('nav-plugins')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('提醒'));
+    await tester.tap(find.text('待办'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('plugin-reminders')));
     await tester.pumpAndSettle();

@@ -134,3 +134,8 @@ install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libsodium/windows/x64/libsodium.dll"
   DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
+
+# 轻柔提示音随程序放到 exe 同目录 sounds/。
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../assets/sounds"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  COMPONENT Runtime)

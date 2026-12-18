@@ -283,8 +283,8 @@ class PluginManagerList extends StatelessWidget {
             const SizedBox(height: 20),
             Text(
               desktop
-                  ? '隐藏（移进「更多」）只会把插件从左栏拿掉，插件数据保留，已设提醒仍有效；随时可以从左栏「更多」打开。'
-                  : '隐藏只会把插件从首页拿掉，插件数据保留，已设提醒仍有效。',
+                  ? '隐藏（移进「更多」）只会把插件从左栏拿掉，插件数据保留，已设待办仍有效；随时可以从左栏「更多」打开。'
+                  : '隐藏只会把插件从首页拿掉，插件数据保留，已设待办仍有效。',
               style: TextStyle(fontSize: 12, color: context.subtle),
             ),
           ],

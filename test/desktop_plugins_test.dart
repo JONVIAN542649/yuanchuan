@@ -115,7 +115,7 @@ void main() {
     // 关闭插件视图回到管理面板。
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
-    expect(find.text('提醒'), findsOneWidget); // 仍可添加第二个插件
+    expect(find.text('待办'), findsOneWidget); // 仍可添加第二个插件
     expect(find.byKey(const ValueKey('plugin-eye-schedule')), findsOneWidget);
 
     // 点小眼睛移进「更多」：左栏不再常驻图标，但「更多」出现，且能从里面打开。

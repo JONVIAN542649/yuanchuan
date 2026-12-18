@@ -7,7 +7,7 @@ import '../theme/app_theme.dart';
 import 'assistant.dart';
 import 'store.dart';
 
-/// 独立「提醒」插件页：专注待提醒事项管理与快速创建。
+/// 独立「待办」插件页：专注待办事项管理（新增、编辑、完成、删除）。
 class ReminderPage extends StatefulWidget {
   const ReminderPage({
     super.key,
@@ -44,7 +44,10 @@ class _ReminderPageState extends State<ReminderPage> {
     });
     try {
       final list = await _store.pending();
-      list.sort((a, b) => a.at.compareTo(b.at));
+      list.sort((a, b) {
+        if (a.done != b.done) return a.done ? 1 : -1;
+        return a.at.compareTo(b.at);
+      });
       if (mounted) {
         setState(() {
           _items = list;
@@ -54,21 +57,21 @@ class _ReminderPageState extends State<ReminderPage> {
     } catch (_) {
       if (mounted) {
         setState(() {
-          _error = '无法读取提醒列表';
+          _error = '无法读取待办列表';
           _loading = false;
         });
       }
     }
   }
 
-  Future<void> _addReminder() async {
-    final titleController = TextEditingController();
-    var target = DateTime.now().add(const Duration(minutes: 30));
+  Future<void> _editReminder({Reminder? existing}) async {
+    final titleController = TextEditingController(text: existing?.title ?? '');
+    var target = existing?.at ?? DateTime.now().add(const Duration(minutes: 30));
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('新建提醒'),
+          title: Text(existing == null ? '新建待办' : '编辑待办'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -78,7 +81,7 @@ class _ReminderPageState extends State<ReminderPage> {
                 autofocus: true,
                 maxLength: 120,
                 decoration: const InputDecoration(
-                  labelText: '提醒内容',
+                  labelText: '待办内容',
                   hintText: '例如：交实验报告',
                   counterText: '',
                 ),
@@ -91,11 +94,15 @@ class _ReminderPageState extends State<ReminderPage> {
                   '${target.hour.toString().padLeft(2, '0')}:${target.minute.toString().padLeft(2, '0')}',
                 ),
                 onPressed: () async {
+                  final now = DateTime.now();
+                  final firstDate = existing != null && existing.at.isBefore(now)
+                      ? existing.at
+                      : now;
                   final date = await showDatePicker(
                     context: dialogContext,
                     initialDate: target,
-                    firstDate: DateTime.now(),
-                    lastDate: DateTime.now().add(const Duration(days: 365 * 2)),
+                    firstDate: firstDate,
+                    lastDate: now.add(const Duration(days: 365 * 2)),
                   );
                   if (date == null || !dialogContext.mounted) return;
                   final time = await showTimePicker(
@@ -126,7 +133,7 @@ class _ReminderPageState extends State<ReminderPage> {
                 if (titleController.text.trim().isEmpty) return;
                 Navigator.pop(dialogContext, true);
               },
-              child: const Text('添加'),
+              child: Text(existing == null ? '添加' : '保存'),
             ),
           ],
         ),
@@ -136,12 +143,45 @@ class _ReminderPageState extends State<ReminderPage> {
     titleController.dispose();
     if (ok != true || title.isEmpty) return;
     try {
-      await _store.create(Reminder(title, target));
+      if (existing == null) {
+        await _store.create(Reminder(title, target));
+      } else {
+        await _store.update(
+          existing,
+          existing.copyWith(title: title, at: target),
+        );
+      }
       await _reload();
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('创建提醒失败，请检查系统通知/闹钟权限')),
+          const SnackBar(content: Text('保存待办失败，请检查系统通知/闹钟权限')),
+        );
+      }
+    }
+  }
+
+  Future<void> _toggleDone(Reminder item, bool done) async {
+    try {
+      await _store.setDone(item, done);
+      await _reload();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('更新待办状态失败')),
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteReminder(Reminder item) async {
+    try {
+      await _store.delete(item);
+      await _reload();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('删除待办失败')),
         );
       }
     }
@@ -155,7 +195,7 @@ class _ReminderPageState extends State<ReminderPage> {
         leading: widget.onBack == null
             ? null
             : BackButton(onPressed: widget.onBack),
-        title: const Text('提醒'),
+        title: const Text('待办'),
         actions: [
           IconButton(
             tooltip: '刷新',
@@ -163,8 +203,8 @@ class _ReminderPageState extends State<ReminderPage> {
             icon: const Icon(Icons.refresh_rounded),
           ),
           IconButton(
-            tooltip: '新建提醒',
-            onPressed: _addReminder,
+            tooltip: '新建待办',
+            onPressed: () => _editReminder(),
             icon: const Icon(Icons.add_rounded),
           ),
         ],
@@ -190,13 +230,13 @@ class _ReminderPageState extends State<ReminderPage> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
-                                    Icons.notifications_none_rounded,
+                                    Icons.check_circle_outline_rounded,
                                     size: 38,
                                     color: context.subtle,
                                   ),
                                   const SizedBox(height: 12),
                                   Text(
-                                    '暂无待提醒事项',
+                                    '暂无待办事项',
                                     style: TextStyle(
                                       fontSize: 15,
                                       fontWeight: FontWeight.w600,
@@ -206,8 +246,8 @@ class _ReminderPageState extends State<ReminderPage> {
                                   const SizedBox(height: 6),
                                   Text(
                                     Platform.isWindows
-                                        ? '按本机时间提醒；也可在「AI 助手」里一句话创建'
-                                        : '按本机时间提醒，请允许系统通知',
+                                        ? '按本机时间通知；也可在「AI 助手」里一句话创建'
+                                        : '按本机时间通知，请允许系统通知',
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       color: context.subtle,
@@ -216,9 +256,9 @@ class _ReminderPageState extends State<ReminderPage> {
                                   ),
                                   const SizedBox(height: 16),
                                   FilledButton.icon(
-                                    onPressed: _addReminder,
+                                    onPressed: () => _editReminder(),
                                     icon: const Icon(Icons.add_rounded),
-                                    label: const Text('新建提醒'),
+                                    label: const Text('新建待办'),
                                   ),
                                 ],
                               ),
@@ -233,8 +273,8 @@ class _ReminderPageState extends State<ReminderPage> {
                               final item = _items[i];
                               return Container(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 12,
+                                  horizontal: 10,
+                                  vertical: 8,
                                 ),
                                 decoration: BoxDecoration(
                                   color: context.surface,
@@ -243,34 +283,59 @@ class _ReminderPageState extends State<ReminderPage> {
                                 ),
                                 child: Row(
                                   children: [
-                                    Icon(
-                                      Icons.notifications_active_outlined,
-                                      size: 20,
-                                      color: context.ink,
+                                    Checkbox(
+                                      value: item.done,
+                                      onChanged: (v) =>
+                                          _toggleDone(item, v ?? false),
                                     ),
-                                    const SizedBox(width: 12),
                                     Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            item.title,
-                                            style: TextStyle(
-                                              fontSize: 14.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: context.ink,
-                                            ),
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(8),
+                                        onTap: () =>
+                                            _editReminder(existing: item),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 4,
+                                            horizontal: 4,
                                           ),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            item.time,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              color: context.subtle,
-                                            ),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                item.title,
+                                                style: TextStyle(
+                                                  fontSize: 14.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: item.done
+                                                      ? context.subtle
+                                                      : context.ink,
+                                                  decoration: item.done
+                                                      ? TextDecoration
+                                                          .lineThrough
+                                                      : null,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                item.time,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: context.subtle,
+                                                ),
+                                              ),
+                                            ],
                                           ),
-                                        ],
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: '删除待办',
+                                      onPressed: () => _deleteReminder(item),
+                                      icon: Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 20,
+                                        color: context.subtle,
                                       ),
                                     ),
                                   ],

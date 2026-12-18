@@ -14,10 +14,10 @@ const _catalog = [
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('默认目录包含课表与提醒，并自动迁移旧版 ai_reminders', () async {
+  test('默认目录包含课表与待办，并自动迁移旧版 ai_reminders', () async {
     expect(availablePlugins.map((p) => p.id).toList(), ['schedule', 'reminders']);
     expect(pluginById('schedule')?.name, '课表');
-    expect(pluginById('reminders')?.name, '提醒');
+    expect(pluginById('reminders')?.name, '待办');
     expect(pluginById('unknown'), isNull);
     final registry = PluginRegistry();
     expect(registry.catalog.map((p) => p.id).toList(), ['schedule', 'reminders']);

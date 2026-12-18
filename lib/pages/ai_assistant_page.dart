@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 // Keep the Material API used by this Flutter stable project.
@@ -12,7 +13,7 @@ import '../theme/app_theme.dart';
 /// 独立「AI 助手」页面：手机底栏中间入口 / 桌面左栏独立入口。
 ///
 /// 复用 [AiConfig] 与 [ReminderAssistant]，既能日常问答，也能直接通过自然语言
-/// 创建提醒；提醒事项列表归属「提醒」插件页。
+/// 创建待办；待办事项列表归属「待办」插件页。
 class AiAssistantPage extends StatefulWidget {
   const AiAssistantPage({
     required this.appState,
@@ -30,8 +31,9 @@ class AiAssistantPage extends StatefulWidget {
 }
 
 class _AiAssistantPageState extends State<AiAssistantPage> {
+  static const _draftKey = 'any:assistant';
   final _input = TextEditingController();
-  final _messages = <(bool, String)>[];
+  List<(bool, String)> get _messages => widget.appState.aiMessages;
   late ReminderAssistant _assistant;
   AiConfig? _config;
   bool _busy = true;
@@ -42,6 +44,11 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   @override
   void initState() {
     super.initState();
+    final draft = widget.appState.draftStore.read(_draftKey);
+    _input.value = TextEditingValue(
+      text: draft,
+      selection: TextSelection.collapsed(offset: draft.length),
+    );
     _load();
   }
 
@@ -62,6 +69,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
 
   @override
   void dispose() {
+    unawaited(widget.appState.draftStore.flush());
     _input.dispose();
     super.dispose();
   }
@@ -87,6 +95,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       _busy = true;
       _messages.insert(0, (true, text));
       _input.clear();
+      widget.appState.draftStore.clear(_draftKey);
     });
     final result = await _assistant.reply(text, _config);
     if (mounted) {
@@ -213,6 +222,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                       child: TextField(
                         controller: _input,
                         maxLength: 1000,
+                        onChanged: (value) =>
+                            widget.appState.draftStore.write(_draftKey, value),
                         decoration: InputDecoration(
                           hintText: '向 AI 助手提问',
                           counterText: '',

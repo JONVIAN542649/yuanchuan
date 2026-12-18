@@ -19,6 +19,7 @@ import 'auto_sync.dart';
 import 'chat_store.dart';
 import 'device_store.dart';
 import 'discovery_service.dart';
+import 'draft_store.dart';
 import 'firewall_check.dart';
 import 'hotkey.dart';
 import 'identity_service.dart';
@@ -29,6 +30,7 @@ import 'remote_desktop_service.dart';
 import 'schedule_store.dart';
 import 'screenshot_service.dart';
 import 'secure_channel.dart';
+import 'sound_service.dart';
 import 'transfer_manager.dart';
 import 'tray_service.dart';
 import 'update_service.dart';
@@ -155,6 +157,8 @@ class AppState extends ChangeNotifier {
   final IdentityService identityService = IdentityService();
   final PlatformGateway gateway = PlatformGateway();
   final DeviceStore deviceStore = DeviceStore();
+  final DraftStore draftStore = DraftStore();
+  final List<(bool, String)> aiMessages = [];
   TransferManager? _transferManager;
   ChatStore? _chatStore;
   AutoSyncService? _autoSync;
@@ -227,9 +231,13 @@ class AppState extends ChangeNotifier {
   String? startupError;
 
   static const _kAutoCopy = 'local_file_drop.auto_copy_received';
+  static const _messageSoundKey = 'local_file_drop.sound.message';
+  static const _todoSoundKey = 'local_file_drop.sound.todo';
 
   /// 收到内容自动复制到剪贴板（个人工具，默认开）。
   bool autoCopyReceived = true;
+  String messageSound = defaultNotificationSoundId;
+  String todoSound = defaultNotificationSoundId;
   final Set<String> _autoHandled = {};
   final List<String> _pendingCopyFiles = [];
   Timer? _copyTimer;
@@ -464,6 +472,24 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setMessageSound(String soundId) async {
+    messageSound = normalizeSoundId(soundId);
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_messageSoundKey, messageSound);
+    notifyListeners();
+  }
+
+  Future<void> setTodoSound(String soundId) async {
+    todoSound = normalizeSoundId(soundId);
+    SoundService.todoSoundId = todoSound;
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_todoSoundKey, todoSound);
+    if (gateway.isAndroid) {
+      unawaited(gateway.setTodoSound(todoSound));
+    }
+    notifyListeners();
+  }
+
   /// 接收完成的处理：Android 图片入相册；按设置把文字/文件放进剪贴板。
   void _onTransfersForAutoCopy() {
     for (final record in transferManager.records) {
@@ -497,8 +523,12 @@ class AppState extends ChangeNotifier {
                 ? (text.length > 200 ? '${text.substring(0, 200)}…' : text)
                 : (isImage ? '[图片] ${record.name}' : '[文件] ${record.name}'),
             imagePath: isImage ? path : null,
+            sound: messageSound,
           );
         }
+      } else if (Platform.isWindows && messageSound != 'mute') {
+        final focused = await WindowPresenter.isFocused();
+        if (!focused) unawaited(SoundService.play(messageSound));
       }
       if (!autoCopyReceived) return;
       if (record.isTextRecord) {
@@ -744,6 +774,7 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     try {
       await _loadFontScale();
+      await draftStore.load();
       if (_disposed) return;
       final identity = await identityService.load();
       await deviceStore.load();
@@ -991,6 +1022,13 @@ class AppState extends ChangeNotifier {
     autoZoomOnMaximizeNotifier.value =
         preferences.getBool(_autoZoomOnMaximizeKey) ?? true;
     _askBeforeReceive = preferences.getBool(_askReceiveKey) ?? false;
+    messageSound =
+        normalizeSoundId(preferences.getString(_messageSoundKey));
+    todoSound = normalizeSoundId(preferences.getString(_todoSoundKey));
+    SoundService.todoSoundId = todoSound;
+    if (gateway.isAndroid) {
+      unawaited(gateway.setTodoSound(todoSound));
+    }
     _recentAlwaysAllowAll =
         preferences.getBool(_recentAlwaysAllowAllKey) ?? false;
     _recentAlwaysAllow.clear();
@@ -1912,6 +1950,7 @@ class AppState extends ChangeNotifier {
       TrayService.instance.stop();
     }
     _chatStore?.dispose();
+    draftStore.dispose();
     _autoSync?.stop();
     pluginRegistry.removeListener(notifyListeners);
     pluginRegistry.dispose();

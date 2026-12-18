@@ -74,8 +74,11 @@ class MainActivity : FlutterActivity() {
     private var pendingResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cryptoExecutor = java.util.concurrent.Executors.newFixedThreadPool(4)
+    private var previewPlayer: android.media.MediaPlayer? = null
 
     override fun onDestroy() {
+        previewPlayer?.release()
+        previewPlayer = null
         cryptoExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -266,7 +269,29 @@ class MainActivity : FlutterActivity() {
                         call.argument<String>("title") ?: "原传",
                         call.argument<String>("body") ?: "",
                         call.argument<String>("imagePath"),
+                        call.argument<String>("sound"),
                     )
+                    result.success(null)
+                }
+                "previewSound" -> {
+                    val sound = call.argument<String>("sound") ?: "dew"
+                    val valid = setOf("dew", "breeze", "chime", "tap")
+                    if (sound in valid) {
+                        try {
+                            previewPlayer?.release()
+                            previewPlayer = null
+                            val resId = resources.getIdentifier(sound, "raw", packageName)
+                            if (resId != 0) {
+                                previewPlayer = android.media.MediaPlayer.create(this, resId)?.apply {
+                                    setOnCompletionListener { player ->
+                                        player.release()
+                                        if (previewPlayer === player) previewPlayer = null
+                                    }
+                                    start()
+                                }
+                            }
+                        } catch (_: Throwable) {}
+                    }
                     result.success(null)
                 }
                 "deviceName" -> {

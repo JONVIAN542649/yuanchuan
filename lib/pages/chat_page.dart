@@ -63,10 +63,23 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void dispose() {
     widget.appState.chatStore.removeListener(_onStoreChanged);
+    unawaited(widget.appState.draftStore.flush());
     _inputController.dispose();
     _enterNode.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  String get _draftKey =>
+      _selectedDeviceId == null ? '' : 'peer:$_selectedDeviceId';
+
+  void _restoreDraft() {
+    final key = _draftKey;
+    final text = key.isEmpty ? '' : widget.appState.draftStore.read(key);
+    _inputController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
   }
 
   int _lastCount = -1;
@@ -106,6 +119,7 @@ class _ChatPageState extends State<ChatPage> {
       _selectedDeviceId =
           (online.isNotEmpty ? online.first : devices.first).device.id;
     }
+    _restoreDraft();
     _markOpenedLater();
   }
 
@@ -128,6 +142,7 @@ class _ChatPageState extends State<ChatPage> {
     if (device == null) return;
     setState(() => _sending = true);
     _inputController.clear();
+    if (_draftKey.isNotEmpty) widget.appState.draftStore.clear(_draftKey);
     try {
       await widget.appState.chatStore.sendText(device, text);
     } catch (error) {
@@ -389,6 +404,7 @@ class _ChatPageState extends State<ChatPage> {
                           _selectedDeviceId = device.device.id;
                           _selectedIds.clear();
                         });
+                        _restoreDraft();
                         _markOpenedLater();
                         _scrollToBottom();
                       },
@@ -549,7 +565,12 @@ class _ChatPageState extends State<ChatPage> {
                       ? TextInputType.multiline
                       : TextInputType.text,
                   onSubmitted: Platform.isAndroid ? null : (_) => _sendText(),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (value) {
+                    if (_draftKey.isNotEmpty) {
+                      widget.appState.draftStore.write(_draftKey, value);
+                    }
+                    setState(() {});
+                  },
                   style: TextStyle(fontSize: 14.5, color: context.ink),
                   decoration: InputDecoration(
                     hintText: enabled ? '发消息…' : '选择设备后开始聊天',

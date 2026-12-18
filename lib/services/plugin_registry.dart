@@ -19,7 +19,7 @@ class PluginDescriptor {
 /// 学习通 / 教务入口留给后续扩展，这里不放「假的已添加项」。
 const List<PluginDescriptor> availablePlugins = [
   PluginDescriptor(id: 'schedule', name: '课表'),
-  PluginDescriptor(id: 'reminders', name: '提醒'),
+  PluginDescriptor(id: 'reminders', name: '待办'),
 ];
 
 PluginDescriptor? pluginById(String id) {

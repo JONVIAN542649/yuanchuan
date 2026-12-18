@@ -18,6 +18,7 @@ import '../theme/smooth_scroll.dart';
 
 import '../services/app_state.dart';
 import '../services/autostart_service.dart';
+import '../services/sound_service.dart';
 import '../services/update_service.dart';
 import '../services/remote_desktop_service.dart';
 import 'devices_page.dart' show openScanner, showPairingDialog;
@@ -251,9 +252,9 @@ class _SettingsPageState extends State<SettingsPage>
     final state = widget.appState;
     final android = state.gateway.isAndroid;
     final sections = <Widget>[
-      // ── 个人 ──
+      // ── 本机资料 ──
       _Section(
-        title: '个人资料',
+        title: '本机资料',
         child: Row(
           children: [
             Tooltip(
@@ -296,34 +297,55 @@ class _SettingsPageState extends State<SettingsPage>
           ],
         ),
       ),
-      // ── 配对新设备 ──
+      // ── 配对设备 ──
       _Section(
-        title: '配对新设备',
-        child: Row(
+        title: '配对设备',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (android) ...[
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: () => unawaited(openScanner(context, state)),
-                  icon: const Icon(Icons.qr_code_scanner, size: 18),
-                  label: const Text('扫码配对'),
+            Row(
+              children: [
+                if (android) ...[
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => unawaited(openScanner(context, state)),
+                      icon: const Icon(Icons.qr_code_scanner, size: 18),
+                      label: const Text('扫码配对'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => unawaited(showPairingDialog(context, state)),
+                    icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                    label: const Text('本机配对码',
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-            ],
-            Expanded(
-              // 和“扫码配对”同一种按钮，颜色一致。
-              child: FilledButton.icon(
-                onPressed: () => unawaited(showPairingDialog(context, state)),
-                icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                label: const Text('本机配对码',
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
-              ),
+              ],
             ),
+            const SizedBox(height: 10),
+            if (state.deviceStore.devices.isEmpty)
+              Text('暂无已配对设备', style: TextStyle(color: context.subtle))
+            else
+              for (final device in state.deviceStore.devices)
+                _Row(
+                  icon: Icons.verified_user_outlined,
+                  title: device.name,
+                  trailing: IconButton(
+                    icon: const Icon(Icons.delete_outline),
+                    tooltip: '删除配对',
+                    onPressed: () async {
+                      await state.removeDevice(device.id);
+                      if (context.mounted) setState(() {});
+                    },
+                  ),
+                ),
           ],
         ),
       ),
-      // ── 外观 ──
+      // ── 外观（按字数短 → 长） ──
       _Section(
         title: '外观',
         child: ValueListenableBuilder<double>(
@@ -352,9 +374,33 @@ class _SettingsPageState extends State<SettingsPage>
                   ),
                 ),
               ),
+              ValueListenableBuilder<String?>(
+                valueListenable: state.fontFamilyNotifier,
+                builder: (context, family, _) => _Row(
+                  icon: Icons.font_download_outlined,
+                  title: '字体',
+                  trailing: DropdownButton<String?>(
+                    value: fontChoices.any((c) => c.family == family)
+                        ? family
+                        : null,
+                    underline: const SizedBox.shrink(),
+                    borderRadius: BorderRadius.circular(14),
+                    items: [
+                      for (final choice in fontChoices)
+                        DropdownMenuItem<String?>(
+                          value: choice.family,
+                          child: Text(choice.label,
+                              style: TextStyle(fontFamily: choice.family)),
+                        ),
+                    ],
+                    onChanged: (value) =>
+                        unawaited(state.setFontFamily(value)),
+                  ),
+                ),
+              ),
               _Row(
                 icon: Icons.format_size,
-                title: '字体大小',
+                title: '字号',
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -362,7 +408,8 @@ class _SettingsPageState extends State<SettingsPage>
                       TextButton(
                         style: TextButton.styleFrom(
                             visualDensity: VisualDensity.compact),
-                        onPressed: () => unawaited(state.setFontScale(AppState.defaultFontScale)),
+                        onPressed: () => unawaited(
+                            state.setFontScale(AppState.defaultFontScale)),
                         child: const Text('恢复默认',
                             style: TextStyle(fontSize: 12)),
                       ),
@@ -445,37 +492,13 @@ class _SettingsPageState extends State<SettingsPage>
                   valueListenable: state.autoZoomOnMaximizeNotifier,
                   builder: (context, autoZoom, _) => _SwitchRow(
                     icon: Icons.open_in_full_rounded,
-                    title: '最大化时自动放大',
+                    title: '最大化放大',
                     help: '窗口最大化时自动适度放大界面与弹窗，避免大屏下内容偏小',
                     value: autoZoom,
                     onChanged: (value) =>
                         unawaited(state.setAutoZoomOnMaximize(value)),
                   ),
                 ),
-              ValueListenableBuilder<String?>(
-                valueListenable: state.fontFamilyNotifier,
-                builder: (context, family, _) => _Row(
-                  icon: Icons.font_download_outlined,
-                  title: '字体',
-                  trailing: DropdownButton<String?>(
-                    value: fontChoices.any((c) => c.family == family)
-                        ? family
-                        : null,
-                    underline: const SizedBox.shrink(),
-                    borderRadius: BorderRadius.circular(14),
-                    items: [
-                      for (final choice in fontChoices)
-                        DropdownMenuItem<String?>(
-                          value: choice.family,
-                          child: Text(choice.label,
-                              style: TextStyle(fontFamily: choice.family)),
-                        ),
-                    ],
-                    onChanged: (value) =>
-                        unawaited(state.setFontFamily(value)),
-                  ),
-                ),
-              ),
             ],
           ),
         ),
@@ -507,7 +530,7 @@ class _SettingsPageState extends State<SettingsPage>
                   if (snapshot.data != false) return const SizedBox.shrink();
                   return _Row(
                     icon: Icons.warning_amber_rounded,
-                    title: '需要“所有文件访问”权限',
+                    title: '需要文件访问权限',
                     trailing: TextButton(
                       onPressed: () async {
                         await state.gateway.requestStorageAccess();
@@ -520,19 +543,88 @@ class _SettingsPageState extends State<SettingsPage>
               ),
             _SwitchRow(
               icon: Icons.mark_chat_read_outlined,
-              title: '始终允许接收',
+              title: '自动接收',
               help: '开启后自动接收已配对设备发来的文件；关闭则每次新会话弹窗确认（60 秒不处理自动拒绝）',
               value: !state.askBeforeReceive,
               onChanged: (value) => state.setAskBeforeReceive(!value),
             ),
             _SwitchRow(
               icon: Icons.content_paste_go_rounded,
-              title: '收到内容自动复制',
+              title: '自动复制',
               value: state.autoCopyReceived,
               onChanged: (value) async {
                 await state.setAutoCopyReceived(value);
                 if (mounted) setState(() {});
               },
+            ),
+          ],
+        ),
+      ),
+      // ── 提示音 ──
+      _Section(
+        title: '提示音',
+        help: '轻柔短音效，点击喇叭即可试听。Android 8+ 自动按音效切换独立通知渠道。',
+        child: Column(
+          children: [
+            _Row(
+              icon: Icons.chat_bubble_outline_rounded,
+              title: '消息音效',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButton<String>(
+                    value: state.messageSound,
+                    underline: const SizedBox.shrink(),
+                    borderRadius: BorderRadius.circular(14),
+                    items: [
+                      for (final s in notificationSounds)
+                        DropdownMenuItem(value: s.id, child: Text(s.label)),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        unawaited(state.setMessageSound(value));
+                      }
+                    },
+                  ),
+                  IconButton(
+                    tooltip: '试听',
+                    icon: const Icon(Icons.volume_up_rounded, size: 19),
+                    onPressed: state.messageSound == 'mute'
+                        ? null
+                        : () => unawaited(SoundService.play(state.messageSound)),
+                  ),
+                ],
+              ),
+            ),
+            _Row(
+              icon: Icons.notifications_none_rounded,
+              title: '待办音效',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButton<String>(
+                    value: state.todoSound,
+                    underline: const SizedBox.shrink(),
+                    borderRadius: BorderRadius.circular(14),
+                    items: [
+                      for (final s in notificationSounds)
+                        DropdownMenuItem(value: s.id, child: Text(s.label)),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        unawaited(state.setTodoSound(value));
+                      }
+                    },
+                  ),
+                  IconButton(
+                    tooltip: '试听',
+                    icon: const Icon(Icons.volume_up_rounded, size: 19),
+                    onPressed: state.todoSound == 'mute'
+                        ? null
+                        : () => unawaited(SoundService.play(state.todoSound)),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -545,7 +637,7 @@ class _SettingsPageState extends State<SettingsPage>
             children: [
               _Row(
                 icon: Icons.keyboard_outlined,
-                title: '截图快捷键',
+                title: '截图热键',
                 help: '框选好后再按一次截图键 = 复制，Enter = 发给手机，Esc = 退出',
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -569,7 +661,7 @@ class _SettingsPageState extends State<SettingsPage>
               ),
               _Row(
                 icon: Icons.mouse_outlined,
-                title: '鼠标侧键截图',
+                title: '侧键截图',
                 help: '选中的侧键会变成截图键，它原来的前进/后退功能会失效',
                 trailing: DropdownButton<int>(
                   value: state.mouseHotkey,
@@ -589,43 +681,15 @@ class _SettingsPageState extends State<SettingsPage>
             ],
           ),
         ),
-      // ── 同步到电脑（手机） ──
+      // ── 自动同步（手机） ──
       if (android)
         _Section(
-          title: '同步到电脑',
+          title: '自动同步',
           child: Column(
             children: [
-              _SwitchRow(
-                icon: Icons.content_paste_rounded,
-                title: '剪贴板文字',
-                value: state.autoSync.clipboardEnabled,
-                onChanged: (value) async {
-                  await state.setSyncClipboard(value);
-                  if (context.mounted) setState(() {});
-                },
-              ),
-              _SwitchRow(
-                icon: Icons.image_outlined,
-                title: '下载的图片',
-                value: state.autoSync.imagesEnabled,
-                onChanged: (value) async {
-                  await state.setSyncImages(value);
-                  if (context.mounted) setState(() {});
-                },
-              ),
-              _SwitchRow(
-                icon: Icons.download_rounded,
-                title: '同步下载文件',
-                help: '连接期间，下载目录及其子文件夹（微信、QQ、浏览器等）新下载的文件自动发到电脑；安装包和下载中的临时文件除外',
-                value: state.autoSync.filesEnabled,
-                onChanged: (value) async {
-                  await state.setSyncFiles(value);
-                  if (context.mounted) setState(() {});
-                },
-              ),
               _Row(
                 icon: Icons.computer_outlined,
-                title: '同步到',
+                title: '同步目标',
                 help: '多台电脑同时在线时必须指定，避免发错设备',
                 trailing: DropdownButton<String>(
                   value: () {
@@ -654,21 +718,55 @@ class _SettingsPageState extends State<SettingsPage>
                   },
                 ),
               ),
+              _SwitchRow(
+                icon: Icons.content_paste_rounded,
+                title: '同步文本',
+                value: state.autoSync.clipboardEnabled,
+                onChanged: (value) async {
+                  await state.setSyncClipboard(value);
+                  if (context.mounted) setState(() {});
+                },
+              ),
+              _SwitchRow(
+                icon: Icons.image_outlined,
+                title: '同步图片',
+                value: state.autoSync.imagesEnabled,
+                onChanged: (value) async {
+                  await state.setSyncImages(value);
+                  if (context.mounted) setState(() {});
+                },
+              ),
+              _SwitchRow(
+                icon: Icons.download_rounded,
+                title: '同步文件',
+                help: '连接期间，下载目录及其子文件夹（微信、QQ、浏览器等）新下载的文件自动发到电脑；安装包和下载中的临时文件除外',
+                value: state.autoSync.filesEnabled,
+                onChanged: (value) async {
+                  await state.setSyncFiles(value);
+                  if (context.mounted) setState(() {});
+                },
+              ),
             ],
           ),
         ),
-      // ── 悬浮与后台（手机） ──
+      // ── 悬浮与后台（手机，按字数短 → 长） ──
       if (android)
         _Section(
-          title: '悬浮球与后台',
+          title: '悬浮与后台',
           child: Column(
             children: [
               _SwitchRow(
                 icon: Icons.bubble_chart_outlined,
-                title: '桌面悬浮球',
+                title: '悬浮球',
                 help: '单击截屏发给电脑。首次请允许共享整个屏幕，同一次共享中可连续截屏。关闭悬浮球、系统停止共享或改为录屏后需要重新授权。双击打开原传，长按开始或结束录屏，拖动可移位置。',
                 value: _floatingEnabled,
                 onChanged: _toggleFloatingWindow,
+              ),
+              _SwitchRow(
+                icon: Icons.power_settings_new_rounded,
+                title: '开机自启',
+                value: _bootAutostart,
+                onChanged: _toggleBootAutostart,
               ),
               _SwitchRow(
                 icon: Icons.folder_shared_outlined,
@@ -679,14 +777,8 @@ class _SettingsPageState extends State<SettingsPage>
                     unawaited(state.setRecentAlwaysAllowEnabled(value)),
               ),
               _SwitchRow(
-                icon: Icons.power_settings_new_rounded,
-                title: '开机后台启动',
-                value: _bootAutostart,
-                onChanged: _toggleBootAutostart,
-              ),
-              _SwitchRow(
                 icon: Icons.visibility_off_outlined,
-                title: '在最近任务中隐藏',
+                title: '隐藏任务卡',
                 help: '开启后多任务界面里看不到原传，后台照常接收文件。从桌面图标、通知或悬浮球都能打开',
                 value: _hideRecents,
                 onChanged: (value) async {
@@ -697,31 +789,16 @@ class _SettingsPageState extends State<SettingsPage>
             ],
           ),
         ),
-      // ── 远程桌面（电脑） ──
       // ── 窗口与启动（电脑） ──
       if (!android)
         _Section(
           title: '窗口与启动',
           child: Column(
             children: [
-              _Row(
-                icon: Icons.picture_in_picture_alt_outlined,
-                title: '窗口形态',
-                trailing: OutlinedButton(
-                  onPressed: () => state.setDisplayMode(DisplayMode.panel),
-                  child: const Text('悬浮小窗'),
-                ),
-              ),
-              _SwitchRow(
-                icon: Icons.power_settings_new_rounded,
-                title: '开机自启动',
-                value: _autostartEnabled ?? false,
-                onChanged: _autostartEnabled == null ? null : _toggleAutostart,
-              ),
               if (_autostartEnabled == true)
                 _Row(
                   icon: Icons.launch_outlined,
-                  title: '启动后',
+                  title: '启动状态',
                   help: '静默驻托盘：不弹窗口，点托盘图标唤出。',
                   trailing: DropdownButton<StartupMode>(
                     value: _startupMode,
@@ -736,35 +813,26 @@ class _SettingsPageState extends State<SettingsPage>
                     },
                   ),
                 ),
+              _Row(
+                icon: Icons.picture_in_picture_alt_outlined,
+                title: '窗口形态',
+                trailing: OutlinedButton(
+                  onPressed: () => state.setDisplayMode(DisplayMode.panel),
+                  child: const Text('悬浮小窗'),
+                ),
+              ),
+              _SwitchRow(
+                icon: Icons.power_settings_new_rounded,
+                title: '开机自启',
+                value: _autostartEnabled ?? false,
+                onChanged: _autostartEnabled == null ? null : _toggleAutostart,
+              ),
             ],
           ),
         ),
-      // ── 设备 ──
+      // ── 关于原传 ──
       _Section(
-        title: '已配对设备',
-        child: state.deviceStore.devices.isEmpty
-            ? Text('暂无', style: TextStyle(color: context.subtle))
-            : Column(
-                children: [
-                  for (final device in state.deviceStore.devices)
-                    _Row(
-                      icon: Icons.verified_user_outlined,
-                      title: device.name,
-                      trailing: IconButton(
-                        icon: const Icon(Icons.delete_outline),
-                        tooltip: '删除配对',
-                        onPressed: () async {
-                          await state.removeDevice(device.id);
-                          if (context.mounted) setState(() {});
-                        },
-                      ),
-                    ),
-                ],
-              ),
-      ),
-      // ── 关于 ──
-      _Section(
-        title: '关于',
+        title: '关于原传',
         help: '文件只在已配对设备间加密直连，不经过第三方服务器；原样传输不压缩，完成后做 SHA-256 校验。',
         child: _Row(
           icon: Icons.info_outline_rounded,

@@ -90,6 +90,9 @@ class WindowPresenter with WindowListener {
     maximizedNotifier.value = await windowManager.isMaximized();
   }
 
+  static Future<bool> isFocused() async =>
+      supported ? await windowManager.isFocused() : false;
+
   static Future<void> minimize() => windowManager.minimize();
 
   static Future<void> toggleMaximize() async {

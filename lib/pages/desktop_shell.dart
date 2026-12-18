@@ -1677,8 +1677,17 @@ class _DesktopChatState extends State<DesktopChat> {
 
   AppState get app => widget.appState;
   String get _id => widget.device.device.id;
+  String get _draftKey => 'peer:$_id';
   StreamSubscription<String>? _jumpSub;
   String? _flashId;
+
+  void _restoreDraft() {
+    final text = app.draftStore.read(_draftKey);
+    _input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
 
   /// 待处理列表里点了某条：滚到它的位置，闪一下提示。
   Future<void> _jumpTo(String messageId) async {
@@ -1709,6 +1718,7 @@ class _DesktopChatState extends State<DesktopChat> {
     super.initState();
     _jumpSub = _jumpRequests.stream.listen((id) => unawaited(_jumpTo(id)));
     app.chatStore.addListener(_onStore);
+    _restoreDraft();
     _scroll.addListener(_onScroll);
     _focus.addListener(() {
       if (mounted && _focus.hasFocus != _focused) {
@@ -1722,10 +1732,19 @@ class _DesktopChatState extends State<DesktopChat> {
   }
 
   @override
+  void didUpdateWidget(covariant DesktopChat oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.device.device.id != widget.device.device.id) {
+      _restoreDraft();
+    }
+  }
+
+  @override
   void dispose() {
     _autoScrollTimer?.cancel();
     _jumpSub?.cancel();
     app.chatStore.removeListener(_onStore);
+    unawaited(app.draftStore.flush());
     _scroll.dispose();
     _input.dispose();
     _focus.dispose();
@@ -1769,6 +1788,7 @@ class _DesktopChatState extends State<DesktopChat> {
     final text = _input.text.trim();
     if (text.isEmpty) return;
     _input.clear();
+    app.draftStore.clear(_draftKey);
     setState(() {});
     try {
       await app.chatStore.sendText(widget.device, text);
@@ -2277,7 +2297,10 @@ class _DesktopChatState extends State<DesktopChat> {
                   minLines: 1,
                   maxLines: compact ? 4 : 8,
                   keyboardType: TextInputType.multiline,
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (value) {
+                    app.draftStore.write(_draftKey, value);
+                    setState(() {});
+                  },
                   style: TextStyle(
                       fontFamily: context.bodyFont,
                       fontSize: 15,

@@ -13,6 +13,8 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -44,25 +46,53 @@ class TransferService : Service() {
 
         private const val channelId = "file_transfer"
         private const val notificationId = 761
-        private const val messageChannelId = "incoming_message"
         private var messageNotificationId = 1000
+        private val validSounds = setOf("dew", "breeze", "chime", "tap", "mute")
 
-        /// 微信式横幅通知：收到文字/图片/文件时弹出（需在系统里允许“横幅/悬浮通知”）。
+        private fun normalizeSound(raw: String?): String =
+            if (raw != null && raw in validSounds) raw else "dew"
+
+        private fun soundLabel(sound: String): String = when (sound) {
+            "breeze" -> "微风"
+            "chime" -> "暖钟"
+            "tap" -> "轻叩"
+            "mute" -> "静音"
+            else -> "晨露"
+        }
+
+        /// 微信式横幅通知：收到文字/图片/文件时弹出（Android 8+ 按音效分渠道以即时生效）。
         fun showMessageNotification(
             context: Context,
             title: String,
             body: String,
             imagePath: String?,
+            sound: String? = null,
         ) {
+            val normalized = normalizeSound(sound)
+            val msgChannelId = "msg_v2_$normalized"
+            val soundUri = if (normalized == "mute") {
+                null
+            } else {
+                Uri.parse("android.resource://${context.packageName}/raw/$normalized")
+            }
             val manager = context.getSystemService(NotificationManager::class.java)
             if (Build.VERSION.SDK_INT >= 26) {
                 val channel = NotificationChannel(
-                    messageChannelId,
-                    "收到的消息",
+                    msgChannelId,
+                    "收到的消息（${soundLabel(normalized)}）",
                     NotificationManager.IMPORTANCE_HIGH,
                 )
                 channel.description = "收到电脑发来的文字、图片和文件时弹出横幅提醒"
                 channel.enableVibration(true)
+                if (soundUri == null) {
+                    channel.setSound(null, null)
+                } else {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    channel.setSound(soundUri, attrs)
+                }
                 manager.createNotificationChannel(channel)
             }
             val open = PendingIntent.getActivity(
@@ -73,13 +103,16 @@ class TransferService : Service() {
                 ),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val builder = NotificationCompat.Builder(context, messageChannelId)
-                .setSmallIcon(android.R.drawable.stat_notify_chat)
+            val builder = NotificationCompat.Builder(context, msgChannelId)
+                .setSmallIcon(R.drawable.ic_stat_yuanchuan)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setDefaults(
+                    NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS,
+                )
+                .setSound(soundUri)
                 .setAutoCancel(true)
                 .setContentIntent(open)
             val picture = imagePath?.let { decodePreview(it) }
@@ -203,7 +236,7 @@ class TransferService : Service() {
     private fun buildNotification(text: String) = NotificationCompat.Builder(this, channelId)
         .setContentTitle("原传")
         .setContentText(text)
-        .setSmallIcon(android.R.drawable.stat_sys_download)
+        .setSmallIcon(R.drawable.ic_stat_yuanchuan)
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
