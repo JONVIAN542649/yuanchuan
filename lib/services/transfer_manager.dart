@@ -81,12 +81,17 @@ class TransferManager extends ChangeNotifier {
     this.onPeerAvatar,
     this.onRemoteOtp,
     this.onLanContact,
+    this.readFavorites,
+    this.applyFavorites,
     this.allowRecent,
     this.sendRecent,
     this.readTimeout = defaultReadTimeout,
     TransferHistoryStore? historyStore,
   }) : historyStore = historyStore ?? TransferHistoryStore();
 
+  final Map<String,dynamic> Function(String peer)? readFavorites;
+  final void Function(String peer, Map<String,dynamic> data)? applyFavorites;
+  final _syncing = <String>{};
   final void Function(DiscoveredDevice peer)? onLanContact;
   final Future<bool> Function(TrustedDevice peer)? allowRecent;
   final Future<void> Function(DiscoveredDevice peer, List<TransferItem> files)? sendRecent;
@@ -855,6 +860,20 @@ class TransferManager extends ChangeNotifier {
                 port: port, lastSeen: DateTime.now()) : null;
         if (peer != null) onLanContact?.call(peer);
         switch (message.type) {
+          case 'favoritesV1':
+            if(peer==null || readFavorites==null || applyFavorites==null) return;
+            final local=readFavorites!(channel.peerId);
+            if(message.header['digest']==_favoriteDigest(local)){
+              await channel.sendJson('favoritesEqual');
+              return;
+            }
+            await channel.sendJson('favoritesPage',local);
+            final remote=await channel.read(timeout: const Duration(seconds:10));
+            if(remote.type=='favoritesPage'){
+              applyFavorites!(channel.peerId,remote.header);
+              await channel.sendJson('favoritesDone');
+            }
+            return;
           case 'recentList':
             if (peer == null || allowRecent == null || sendRecent == null ||
                 !await allowRecent!(peer.device)) {
@@ -929,6 +948,45 @@ class TransferManager extends ChangeNotifier {
       await channel.sendJson('error', {'message': '手机文件无法读取，请检查权限'});
     } on StateError catch (e) {
       await channel.sendJson('error', {'message': e.message});
+    }
+  }
+
+  String _favoriteDigest(Map<String,dynamic> data) {
+    final stable = {for(final e in data.entries) e.key:{
+      for(final key in ((e.value as Map).keys.cast<String>().toList()..sort()))
+        key:e.value[key],
+    }};
+    return sha256.convert(utf8.encode(jsonEncode(stable))).toString();
+  }
+
+  Future<bool> syncFavorites(String id) async {
+    final trusted=deviceStore.byId(id);
+    if(trusted==null || readFavorites==null || applyFavorites==null ||
+       !_syncing.add(id)) {
+      return false;
+    }
+    SecureChannel? channel;
+    try{
+      channel=await _openSenderChannel(id,directOnly:true);
+      if(channel==null || channel.peerId!=id ||
+         trusted.publicKey!=base64Encode(channel.peerPublicKey) ||
+         !isPrivateLan(channel.socket.remoteAddress)) {
+        return false;
+      }
+      final local=readFavorites!(id);
+      await channel.sendJson('favoritesV1',{'listenPort':serverPort,'digest':_favoriteDigest(local)});
+      final reply=await channel.read(timeout:const Duration(seconds:10));
+      if(reply.type=='favoritesEqual')return true;
+      if(reply.type!='favoritesPage')return false;
+      await channel.sendJson('favoritesPage',local);
+      applyFavorites!(id,reply.header);
+      return (await channel.read(timeout:const Duration(seconds:10))).type=='favoritesDone';
+    }catch(_){
+      // Old clients and interrupted transfers are retried on the next LAN poll.
+      return false;
+    }finally{
+      if(channel!=null)await _closeChannel(channel);
+      _syncing.remove(id);
     }
   }
 

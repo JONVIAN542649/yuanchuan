@@ -3,6 +3,8 @@ name: 构建原传
 on:
   push:
     branches: [main]
+    tags:
+      - 'v*-beta*'
   pull_request:
   workflow_dispatch:
 
@@ -15,12 +17,16 @@ jobs:
       # 第一步就查版本号：这个版本已经发布过，直接变红停下，
       # 不再白跑十几分钟、最后悄悄跳过发布。
       - name: 检查版本号有没有改
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VER=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//' | tr -d '\r')
+          if [[ "${{ github.ref }}" == refs/tags/* ]] && [ "${{ github.ref_name }}" != "v$VER" ]; then
+            echo "::error::Tag (${{ github.ref_name }}) 与 pubspec.yaml 版本号 (v$VER) 不一致"
+            exit 1
+          fi
           if gh release view "v$VER" >/dev/null 2>&1; then
             echo "::error::版本号还是 $VER，这个版本已经发布过了。请先改 pubspec.yaml 里的 version 再推送。"
             exit 1
@@ -119,6 +125,9 @@ jobs:
           if grep -qi 'Android Debug' cert.txt; then exit 1; fi
           unzip -Z1 "$APK" > entries.txt
           grep -Fx 'lib/arm64-v8a/libmoonlight-core.so' entries.txt
+          if [ -f android/app/src/main/jniLibs/arm64-v8a/libsodium.so ]; then
+            grep -Fx 'lib/arm64-v8a/libsodium.so' entries.txt
+          fi
           if grep -Fx 'assets/artemis.apk' entries.txt; then exit 1; fi
       - uses: actions/upload-artifact@v4
         with:
@@ -154,6 +163,9 @@ jobs:
           foreach ($file in "sunshine.exe","zlib1.dll","assets/desktop.png") {
             if (!(Test-Path "$dir/$file")) { throw "缺少 $file" }
           }
+          if ((Test-Path "third_party/libsodium/windows/x64/libsodium.dll") -and !(Test-Path "build/windows/x64/runner/Release/libsodium.dll")) {
+            throw "缺少 libsodium.dll"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: 原传-Windows
@@ -173,8 +185,8 @@ jobs:
   release:
     name: 发布 Release
     needs: [android, windows]
-    # 只在推送到 main 时发布；同一版本号只发布一次（版本号没变就跳过）。
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # 推送 main 发布正式版；推送 v*-beta* 标签发布正式签名的 Beta 测试版。
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/tags/v') && contains(github.ref, '-beta')))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -185,6 +197,11 @@ jobs:
         run: |
           VER=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "beta=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "beta=false" >> "$GITHUB_OUTPUT"
+          fi
           if gh release view "v$VER" >/dev/null 2>&1; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "::notice::v$VER 已发布过，本次跳过（要发新版请先改 pubspec.yaml 里的版本号）"
@@ -204,12 +221,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VER: ${{ steps.ver.outputs.ver }}
+          BETA: ${{ steps.ver.outputs.beta }}
         run: |
           cd dist
           for f in *.apk *.zip; do
             sha256sum "$f" | awk '{print $1}' > "$f.sha256"
           done
-          gh release create "v$VER" * \
-            --title "原传 $VER" \
-            --notes "自动构建。手机和电脑在「设置 → 检查更新」里即可升级。" \
-            --latest
+          if [ "$BETA" = "true" ]; then
+            gh release create "v$VER" * \
+              --title "原传 $VER (Beta)" \
+              --notes "Beta 测试版自动构建（正式签名，可直接覆盖原正式版安装）。" \
+              --prerelease
+          else
+            gh release create "v$VER" * \
+              --title "原传 $VER" \
+              --notes "自动构建。手机和电脑在「设置 → 检查更新」里即可升级。" \
+              --latest
+          fi

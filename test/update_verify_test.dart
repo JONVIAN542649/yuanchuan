@@ -5,10 +5,13 @@ import 'package:local_file_drop/services/update_service.dart';
 
 void main() {
   test('检查更新的版本与安装包一致', () {
-    final version = File('pubspec.yaml')
+    final versionLine = File('pubspec.yaml')
         .readAsLinesSync()
         .singleWhere((line) => line.startsWith('version:'));
-    expect(appVersion, version.split(':').last.trim().split('+').first);
+    final raw = versionLine.split(':').last.trim();
+    final parts = raw.split('+');
+    expect(appVersion, parts.first);
+    expect(appBuildNumber, int.parse(parts.last));
   });
 
   test('解析 GitHub digest 字段', () {

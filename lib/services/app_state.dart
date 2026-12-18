@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
+import '../vault/vault_controller.dart';
 import 'auto_sync.dart';
 import 'chat_store.dart';
 import 'device_store.dart';
@@ -144,6 +145,13 @@ class AppState extends ChangeNotifier {
   final IdentityService identityService = IdentityService();
   final PlatformGateway gateway = PlatformGateway();
   final DeviceStore deviceStore = DeviceStore();
+  late final VaultController vaultController = VaultController(
+    onBeforeCopySecret: (secret) {
+      if (gateway.isAndroid) {
+        autoSync.markClipboardKnown(secret);
+      }
+    },
+  );
   TransferManager? _transferManager;
   ChatStore? _chatStore;
   AutoSyncService? _autoSync;
@@ -714,6 +722,8 @@ class AppState extends ChangeNotifier {
         authorize: _authorize,
         authorizeOffer: _handleIncomingOffer,
         onLanContact: _onDiscovered,
+        readFavorites: (peer) => chatStore.favoritesFor(peer),
+        applyFavorites: (peer,data) => chatStore.mergeFavorites(peer,data),
         allowRecent: gateway.isAndroid ? _allowRecent : null,
         sendRecent: gateway.isAndroid ? (peer, items) async {
           await chatStore.sendFiles(peer, items);
@@ -764,6 +774,13 @@ class AppState extends ChangeNotifier {
         return;
       }
       _onlineTimer = Timer.periodic(const Duration(seconds: 2), (timer) {
+        if (Platform.isWindows && timer.tick % 5 == 1) {
+          for (final peer in onlineDevices) {
+            if (peer.device.platform != 'windows') {
+              unawaited(transferManager.syncFavorites(peer.device.id));
+            }
+          }
+        }
         if (timer.tick % 5 == 0) {
           for (final endpoint in _discovered.values.toList()) {
             if (!endpoint.online && endpoint.host.isNotEmpty &&
@@ -820,7 +837,11 @@ class AppState extends ChangeNotifier {
         onInactive: isDesktop ? onAppBackground : null,
         onHide: () {
           if (isDesktop) onAppBackground();
+          unawaited(vaultController.lock());
           unawaited(flushPending());
+        },
+        onPause: () {
+          unawaited(vaultController.lock());
         },
       );
       initialized = true;
@@ -1147,6 +1168,9 @@ class AppState extends ChangeNotifier {
         break;
       case 'clipboard':
         _onClipboardChanged();
+        break;
+      case 'session_lock':
+        unawaited(vaultController.lock());
         break;
     }
   }
@@ -1775,6 +1799,7 @@ class AppState extends ChangeNotifier {
     }
     _chatStore?.dispose();
     _autoSync?.stop();
+    vaultController.dispose();
     unawaited(_discovery?.close());
     if (gateway.isAndroid) unawaited(gateway.stopBackgroundService());
     unawaited(_transferManager?.close());

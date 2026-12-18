@@ -13,6 +13,7 @@ import '../services/update_service.dart';
 import 'settings_page.dart';
 import 'mobile_library.dart';
 import 'update_page.dart';
+import 'vault_page.dart';
 
 /// 手机主页（Grok 风格）：大号衬线问候 + 快速发送 + 设备会话列表。
 /// 配对挪进了设置；底部不再有导航栏，设置在右上角。
@@ -109,6 +110,13 @@ class _MobileHomeState extends State<MobileHome> {
                             builder: (_) => MobileFavorites(appState.chatStore),
                           )),
                           icon: Icon(Icons.bookmark_border_rounded, color: context.ink),
+                        ),
+                        IconButton(
+                          tooltip: '密码箱',
+                          onPressed: () => Navigator.push(context, MaterialPageRoute<void>(
+                            builder: (_) => VaultPage(controller: appState.vaultController),
+                          )),
+                          icon: Icon(Icons.lock_outline_rounded, color: context.ink),
                         ),
                         IconButton(
                           tooltip: '设置',

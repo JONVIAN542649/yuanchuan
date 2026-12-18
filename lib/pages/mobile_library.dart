@@ -14,9 +14,17 @@ import '../services/recent_files.dart';
 import '../services/identity_service.dart';
 import 'media_util.dart';
 
-class MobileFavorites extends StatelessWidget {
+class MobileFavorites extends StatefulWidget {
   const MobileFavorites(this.store, {super.key});
   final ChatStore store;
+
+  @override
+  State<MobileFavorites> createState() => _MobileFavoritesState();
+}
+
+class _MobileFavoritesState extends State<MobileFavorites> {
+  ChatStore get store => widget.store;
+  String? selected;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -24,87 +32,131 @@ class MobileFavorites extends StatelessWidget {
         body: ListenableBuilder(
             listenable: store,
             builder: (context, _) {
-              final items = store.notedMessages;
-              if (items.isEmpty) {
-                return const Center(child: Text('长按聊天消息，添加备注后就会出现在这里'));
-              }
-              return ListView.builder(
-                itemCount: items.length,
-                itemBuilder: (context, index) {
-                  final item = items[index];
-                  final text = item.kind == ChatKind.text;
-                  final folder = store.folderOf(item.id);
-                  return ListTile(
-                    leading: Icon(text
-                        ? Icons.notes_rounded
-                        : Icons.insert_drive_file_outlined),
-                    title: Text(item.note!,
-                        maxLines: 2, overflow: TextOverflow.ellipsis),
-                    subtitle: Text(
-                        [
-                          if (folder != null) folder,
-                          if (text)
-                            item.textContent ?? ''
-                          else
-                            item.fileName ?? '文件'
-                        ].join(' · '),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis),
-                    onTap: () async {
-                      if (!text) {
-                        await openMessageFile(context, item);
-                        return;
-                      }
-                      await showDialog<void>(
-                          context: context,
-                          builder: (ctx) => AlertDialog(
-                                title: Text(item.note!),
-                                content: SingleChildScrollView(
-                                    child:
-                                        SelectableText(item.textContent ?? '')),
-                                actions: [
-                                  TextButton(
-                                      onPressed: () => Navigator.pop(ctx),
-                                      child: const Text('关闭')),
-                                  FilledButton(
-                                      onPressed: () {
-                                        Clipboard.setData(ClipboardData(
-                                            text: item.textContent ?? ''));
-                                        Navigator.pop(ctx);
-                                      },
-                                      child: const Text('复制')),
-                                ],
-                              ));
-                    },
-                    trailing: IconButton(
-                      tooltip: '移出收藏夹',
-                      icon: const Icon(Icons.bookmark_rounded),
-                      onPressed: () async {
-                        final remove = await showDialog<bool>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                                  title: const Text('移出收藏夹？'),
-                                  content: const Text('会清空这条备注，保留聊天消息和原文件。'),
-                                  actions: [
-                                    TextButton(
-                                        onPressed: () => Navigator.pop(ctx),
-                                        child: const Text('取消')),
-                                    TextButton(
-                                        onPressed: () =>
-                                            Navigator.pop(ctx, true),
-                                        child: const Text('移出')),
-                                  ],
-                                ));
-                        if (remove == true && context.mounted) {
-                          store.setNote(item.id, null);
-                        }
-                      },
-                    ),
-                  );
-                },
-              );
+              final folders = store.favoriteFolders;
+              final current = folders.contains(selected) ? selected : null;
+              final items = store.notedMessages
+                  .where(
+                      (m) => current == null || store.folderOf(m.id) == current)
+                  .toList();
+              return Column(children: [
+                if (folders.isNotEmpty)
+                  SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final name in <String?>[null, ...folders])
+                            Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                child: ChoiceChip(
+                                  label: Text(name ?? '全部'),
+                                  selected: name == current,
+                                  onSelected: (_) =>
+                                      setState(() => selected = name),
+                                )),
+                        ],
+                      )),
+                Expanded(child: _list(items)),
+              ]);
             }),
       );
+
+  Widget _list(List<ChatMessage> items) {
+    if (items.isEmpty) {
+      return const Center(child: Text('长按聊天消息，添加备注后就会出现在这里'));
+    }
+    return ListView.builder(
+      itemCount: items.length,
+      itemBuilder: (context, index) {
+        final item = items[index];
+        final text = item.kind == ChatKind.text;
+        final folder = store.folderOf(item.id);
+        return ListTile(
+          leading: Icon(
+              text ? Icons.notes_rounded : Icons.insert_drive_file_outlined),
+          title: Text(item.note!, maxLines: 2, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+              [
+                if (folder != null) folder,
+                if (text) item.textContent ?? '' else item.fileName ?? '文件'
+              ].join(' · '),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis),
+          onLongPress: () async {
+            final choices = store.favoriteFolders;
+            final choice = await showModalBottomSheet<int>(
+                context: context,
+                builder: (ctx) => SafeArea(
+                        child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        const ListTile(title: Text('移动到收藏夹')),
+                        ListTile(
+                            title: const Text('未分类'),
+                            onTap: () => Navigator.pop(ctx, -1)),
+                        for (final (index, name) in choices.indexed)
+                          ListTile(
+                              title: Text(name),
+                              onTap: () => Navigator.pop(ctx, index)),
+                      ],
+                    )));
+            if (choice != null && mounted) {
+              store.moveToFolder(
+                  item.id, choice < 0 ? null : choices.elementAtOrNull(choice));
+            }
+          },
+          onTap: () async {
+            if (!text) {
+              await openMessageFile(context, item);
+              return;
+            }
+            await showDialog<void>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                      title: Text(item.note!),
+                      content: SingleChildScrollView(
+                          child: SelectableText(item.textContent ?? '')),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: const Text('关闭')),
+                        FilledButton(
+                            onPressed: () {
+                              Clipboard.setData(
+                                  ClipboardData(text: item.textContent ?? ''));
+                              Navigator.pop(ctx);
+                            },
+                            child: const Text('复制')),
+                      ],
+                    ));
+          },
+          trailing: IconButton(
+            tooltip: '移出收藏夹',
+            icon: const Icon(Icons.bookmark_rounded),
+            onPressed: () async {
+              final remove = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                        title: const Text('移出收藏夹？'),
+                        content: const Text('会清空这条备注，保留聊天消息和原文件。'),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              child: const Text('取消')),
+                          TextButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: const Text('移出')),
+                        ],
+                      ));
+              if (remove == true && context.mounted) {
+                store.setNote(item.id, null);
+              }
+            },
+          ),
+        );
+      },
+    );
+  }
 }
 
 class RecentDownloads extends StatefulWidget {
@@ -144,7 +196,8 @@ class _RecentDownloadsState extends State<RecentDownloads> {
     String? error;
     try {
       final app = widget.appState;
-      all.addAll(await loadRecentFiles(app.gateway, app.transferManager.records));
+      all.addAll(
+          await loadRecentFiles(app.gateway, app.transferManager.records));
       if (!await app.gateway.hasStorageAccess()) error = '未开启文件访问权限，仅显示可读取的文件';
     } catch (_) {
       error = '部分文件无法读取，请检查文件访问权限';

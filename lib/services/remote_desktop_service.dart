@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:win32/win32.dart' as win;
 
+import 'remote_cursor.dart';
 import 'update_service.dart';
 
 class RemoteDesktopService extends ChangeNotifier {
@@ -39,6 +40,7 @@ class RemoteDesktopService extends ChangeNotifier {
   int _generation = 0;
 
   Future<void> loadPrefs({bool force = false}) async {
+    RemoteCursor.recoverIfNeeded();
     if (_prefsLoaded && !force) return;
     _prefsLoaded = true;
     final prefs = await SharedPreferences.getInstance();
@@ -118,6 +120,7 @@ class RemoteDesktopService extends ChangeNotifier {
   }
 
   void stop() {
+    RemoteCursor.restore();
     _generation++;
     final child = _process;
     _process = null;
@@ -227,7 +230,10 @@ class RemoteDesktopService extends ChangeNotifier {
       }));
       for (var i = 0; i < 60; i++) {
         if (_process != child) return;
-        if (await _webAlive()) return;
+        if (await _webAlive()) {
+          RemoteCursor.enable();
+          return;
+        }
         await Future<void>.delayed(const Duration(milliseconds: 350));
       }
       throw StateError('启动超时，请检查显示器与显卡驱动');

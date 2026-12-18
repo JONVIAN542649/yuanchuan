@@ -257,26 +257,6 @@ class PlatformGateway {
     await _channel.invokeMethod<void>('stopBackgroundService');
   }
 
-  Future<bool> hasAccessibilityScreenshot() async {
-    if (!isAndroid) return false;
-    try {
-      return await _channel.invokeMethod<bool>('hasAccessibilityScreenshot') ??
-          false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<void> requestAccessibilityScreenshot() async {
-    if (!isAndroid) return;
-    await _channel.invokeMethod<void>('requestAccessibilityScreenshot');
-  }
-
-  Future<void> openAppDetailsSettings() async {
-    if (!isAndroid) return;
-    await _channel.invokeMethod<void>('openAppDetailsSettings');
-  }
-
   Future<bool> hasOverlayPermission() async {
     if (!isAndroid) return false;
     return await _channel.invokeMethod<bool>('hasOverlayPermission') ?? false;

@@ -194,23 +194,6 @@ class MainActivity : FlutterActivity() {
                     stopService(Intent(this, TransferService::class.java))
                     result.success(null)
                 }
-                "hasAccessibilityScreenshot" -> result.success(ScreenshotAccessibilityService.isAvailable())
-                "requestAccessibilityScreenshot" -> {
-                    startActivity(
-                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                    result.success(null)
-                }
-                "openAppDetailsSettings" -> {
-                    startActivity(
-                        Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.parse("package:$packageName"),
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                    result.success(null)
-                }
                 "hasOverlayPermission" -> result.success(canDrawOverlay())
                 "requestOverlayPermission" -> {
                     requestOverlayPermission()
@@ -295,6 +278,112 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "local_file_drop/vault_keystore")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "protect" -> {
+                        val plain = call.argument<ByteArray>("plaintext")
+                        if (plain == null) {
+                            result.error("BAD_ARGS", "plaintext required", null)
+                        } else {
+                            cryptoExecutor.execute {
+                                try {
+                                    val sealed = VaultKeystore.protect(plain)
+                                    respond { result.success(sealed) }
+                                } catch (e: Throwable) {
+                                    respond { result.error("KEYSTORE_PROTECT", e.message, null) }
+                                }
+                            }
+                        }
+                    }
+                    "unprotect" -> {
+                        val sealed = call.argument<ByteArray>("sealed")
+                        if (sealed == null) {
+                            result.error("BAD_ARGS", "sealed required", null)
+                        } else {
+                            cryptoExecutor.execute {
+                                try {
+                                    val plain = VaultKeystore.unprotect(sealed)
+                                    respond { result.success(plain) }
+                                } catch (e: Throwable) {
+                                    respond { result.error("KEYSTORE_UNPROTECT", e.message, null) }
+                                }
+                            }
+                        }
+                    }
+                    "deleteKey" -> {
+                        cryptoExecutor.execute {
+                            try {
+                                VaultKeystore.deleteKey()
+                                respond { result.success(null) }
+                            } catch (e: Throwable) {
+                                respond { result.error("KEYSTORE_DELETE", e.message, null) }
+                            }
+                        }
+                    }
+                    "isStrongBoxBacked" -> {
+                        cryptoExecutor.execute {
+                            try {
+                                val strongBox = VaultKeystore.isStrongBoxBacked()
+                                respond { result.success(strongBox) }
+                            } catch (e: Throwable) {
+                                respond { result.error("KEYSTORE_INFO", e.message, null) }
+                            }
+                        }
+                    }
+                    "setCaptureProtected" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        runOnUiThread {
+                            if (enabled) {
+                                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                result.success("secure")
+                            } else {
+                                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                result.success("none")
+                            }
+                        }
+                    }
+                    "copyVaultSecret" -> {
+                        val text = call.argument<String>("text")
+                        if (text == null) {
+                            result.error("BAD_ARGS", "text required", null)
+                        } else {
+                            try {
+                                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                val clip = android.content.ClipData.newPlainText("vault", text)
+                                val extras = android.os.PersistableBundle().apply {
+                                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                                }
+                                clip.description.extras = extras
+                                cm.setPrimaryClip(clip)
+                                result.success(true)
+                            } catch (e: Throwable) {
+                                result.error("CLIPBOARD_SET", e.message, null)
+                            }
+                        }
+                    }
+                    "clearVaultClipboard" -> {
+                        try {
+                            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            val sensitive = cm.primaryClipDescription?.extras?.getBoolean(
+                                "android.content.extra.IS_SENSITIVE",
+                                false,
+                            ) == true
+                            if (sensitive) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                    cm.clearPrimaryClip()
+                                } else {
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+                                }
+                            }
+                            result.success(null)
+                        } catch (_: Throwable) {
+                            result.success(null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         // 开机自启时打开引擎后立刻退到后台，保留局域网接收能力而不挡住桌面。
         if (intent?.getBooleanExtra("boot_start", false) == true) {
             intent.removeExtra("boot_start")

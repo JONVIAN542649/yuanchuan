@@ -117,5 +117,6 @@ install(DIRECTORY
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/../assets/tray_icon.ico"
   "${CMAKE_CURRENT_SOURCE_DIR}/../assets/tray_icon_unread.ico"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libsodium/windows/x64/libsodium.dll"
   DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)

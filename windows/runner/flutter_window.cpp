@@ -13,6 +13,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <dwmapi.h>
+#include <wtsapi32.h>
 #include <vector>
 
 namespace {
@@ -193,6 +194,32 @@ int ArgInt(const flutter::EncodableValue* args, const char* key) {
   return 0;
 }
 
+bool ArgBool(const flutter::EncodableValue* args, const char* key) {
+  const auto* value = FindArg(args, key);
+  if (value == nullptr) return false;
+  if (const auto* vb = std::get_if<bool>(value)) return *vb;
+  if (const auto* v32 = std::get_if<int32_t>(value)) return *v32 != 0;
+  if (const auto* v64 = std::get_if<int64_t>(value)) return *v64 != 0;
+  return false;
+}
+
+void WriteClipboardDword(const wchar_t* format_name, DWORD value) {
+  const UINT fmt = ::RegisterClipboardFormatW(format_name);
+  if (fmt == 0) return;
+  HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+  if (mem == nullptr) return;
+  void* ptr = ::GlobalLock(mem);
+  if (ptr != nullptr) {
+    ::memcpy(ptr, &value, sizeof(DWORD));
+    ::GlobalUnlock(mem);
+    if (::SetClipboardData(fmt, mem) == nullptr) {
+      ::GlobalFree(mem);
+    }
+  } else {
+    ::GlobalFree(mem);
+  }
+}
+
 // ---- 把文件拖出窗口（拖到桌面 / 微信 / 资源管理器） ----
 class DropSource : public IDropSource {
  public:
@@ -293,6 +320,8 @@ bool FlutterWindow::OnCreate() {
     ::ChangeWindowMessageFilterEx(hwnd, taskbar_created_msg_, MSGFLT_ALLOW,
                                   nullptr);
     ::ChangeWindowMessageFilterEx(hwnd, activate_msg_, MSGFLT_ALLOW, nullptr);
+    wts_registered_ =
+        ::WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) != FALSE;
   }
 
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
@@ -314,6 +343,10 @@ void FlutterWindow::OnDestroy() {
     ::UnregisterHotKey(hwnd, kHotkeyId);
     ::KillTimer(hwnd, kTrayCheckTimerId);
     ::RemoveClipboardFormatListener(hwnd);
+    if (wts_registered_) {
+      ::WTSUnRegisterSessionNotification(hwnd);
+      wts_registered_ = false;
+    }
   }
   if (tray_icon_ != nullptr) {
     ::DestroyIcon(tray_icon_);
@@ -506,6 +539,76 @@ void FlutterWindow::HandleNativeCall(
     result->Success();
     return;
   }
+  if (method == "setCaptureProtected") {
+    if (hwnd == nullptr) {
+      result->Success(flutter::EncodableValue("none"));
+      return;
+    }
+    const bool enabled = ArgBool(args, "enabled");
+    if (!enabled) {
+      ::SetWindowDisplayAffinity(hwnd, 0);
+      result->Success(flutter::EncodableValue("none"));
+      return;
+    }
+    if (::SetWindowDisplayAffinity(hwnd, 0x00000011) != FALSE) {
+      result->Success(flutter::EncodableValue("exclude"));
+    } else if (::SetWindowDisplayAffinity(hwnd, 0x00000001) != FALSE) {
+      result->Success(flutter::EncodableValue("monitor"));
+    } else {
+      result->Success(flutter::EncodableValue("none"));
+    }
+    return;
+  }
+  if (method == "copyVaultSecret") {
+    std::wstring wide = Utf8ToWide(ArgString(args, "text"));
+    bool ok = false;
+    if (hwnd != nullptr && ::OpenClipboard(hwnd) != FALSE) {
+      ::EmptyClipboard();
+      const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+      HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
+      if (mem != nullptr) {
+        void* ptr = ::GlobalLock(mem);
+        if (ptr != nullptr) {
+          ::memcpy(ptr, wide.c_str(), bytes);
+          ::GlobalUnlock(mem);
+          if (::SetClipboardData(CF_UNICODETEXT, mem) != nullptr) {
+            ok = true;
+          } else {
+            ::GlobalFree(mem);
+          }
+        } else {
+          ::GlobalFree(mem);
+        }
+      }
+      if (ok) {
+        WriteClipboardDword(L"ExcludeClipboardContentFromMonitorProcessing", 1);
+        WriteClipboardDword(L"CanIncludeInClipboardHistory", 0);
+        WriteClipboardDword(L"CanUploadClipboardDataToCloud", 0);
+        suppress_next_clipboard_ = true;
+      }
+      ::CloseClipboard();
+      if (ok) {
+        vault_clipboard_seq_ = ::GetClipboardSequenceNumber();
+      }
+    }
+    if (!wide.empty()) {
+      ::SecureZeroMemory(&wide[0], wide.size() * sizeof(wchar_t));
+    }
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+  if (method == "clearVaultClipboard") {
+    if (hwnd != nullptr && vault_clipboard_seq_ != 0 &&
+        ::GetClipboardSequenceNumber() == vault_clipboard_seq_ &&
+        ::OpenClipboard(hwnd) != FALSE) {
+      ::EmptyClipboard();
+      suppress_next_clipboard_ = true;
+      ::CloseClipboard();
+      vault_clipboard_seq_ = 0;
+    }
+    result->Success();
+    return;
+  }
   if (method == "showWindow") {
     ShowMainWindow();
     result->Success();
@@ -595,7 +698,20 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
   if (message == WM_CLIPBOARDUPDATE) {
+    if (suppress_next_clipboard_) {
+      suppress_next_clipboard_ = false;
+      return 0;
+    }
     Notify("clipboard");
+    return 0;
+  }
+  if (message == WM_WTSSESSION_CHANGE &&
+      (wparam == WTS_SESSION_LOCK || wparam == WTS_SESSION_LOGOFF)) {
+    Notify("session_lock");
+    return 0;
+  }
+  if (message == WM_POWERBROADCAST && wparam == PBT_APMSUSPEND) {
+    Notify("session_lock");
     return 0;
   }
   if (message == kMouseHotkeyMessage) {

@@ -26,6 +26,7 @@ import 'phone_recent_dialog.dart';
 import 'netdisk_page.dart';
 import 'settings_page.dart';
 import 'update_page.dart';
+import 'vault_page.dart';
 import 'window_mode_menu.dart';
 import '../theme/smooth_scroll.dart';
 
@@ -44,7 +45,7 @@ Widget _stackLayout(Widget? current, List<Widget> previous) => Stack(
       children: [...previous, if (current != null) current],
     );
 
-enum _Pane { chats, favorites, downloads, remote, settings }
+enum _Pane { chats, favorites, downloads, remote, vault, settings }
 
 /// 聊天里点“用网盘下载”时，切到下载页并填好链接。
 void Function(String text)? openNetdiskLink;
@@ -213,6 +214,11 @@ class _DesktopShellState extends State<DesktopShell> {
           content = KeyedSubtree(
             key: const ValueKey('settings'),
             child: _SettingsPane(appState: app),
+          );
+        } else if (_pane == _Pane.vault) {
+          content = KeyedSubtree(
+            key: const ValueKey('vault'),
+            child: VaultPage(controller: app.vaultController, embedded: true),
           );
         } else if (_pane == _Pane.remote) {
           content = KeyedSubtree(
@@ -718,6 +724,14 @@ class _Rail extends StatelessWidget {
                     ),
             ),
           ),
+          _RailButton(
+            icon: Icons.lock_outline_rounded,
+            activeIcon: Icons.lock_rounded,
+            tooltip: '密码箱',
+            selected: pane == _Pane.vault,
+            onTap: () => onSelect(_Pane.vault),
+          ),
+          const SizedBox(height: 4),
           _RailButton(
             icon: Icons.tune_outlined,
             activeIcon: Icons.tune_rounded,

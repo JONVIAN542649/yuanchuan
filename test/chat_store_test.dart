@@ -44,6 +44,8 @@ void main() {
         _ChatGateway(Directory(p.join(temp.path, 'receiver')));
     receiver = TransferManager(
       identity: receiverIdentity,
+      readFavorites: (id) => receiverStore.favoritesFor(id),
+      applyFavorites: (id, data) => receiverStore.mergeFavorites(id, data),
       gateway: receiverGateway,
       deviceStore: DeviceStore(),
       endpointFor: (_) => null,
@@ -64,6 +66,8 @@ void main() {
     );
     sender = TransferManager(
       identity: senderIdentity,
+      readFavorites: (id) => senderStore.favoritesFor(id),
+      applyFavorites: (id, data) => senderStore.mergeFavorites(id, data),
       gateway: senderGateway,
       deviceStore: DeviceStore(),
       endpointFor: (_) => endpoint,
@@ -108,6 +112,74 @@ void main() {
     expect(restored.favoriteFolders, ['A', 'B', 'C']);
     await restored.flush();
     restored.dispose();
+  });
+
+  test('双端收藏合并、重命名、移除及离线旧版本不能复活收藏', () async {
+    final a = senderIdentity.id, b = receiverIdentity.id;
+    final m = await senderStore.sendText(endpoint, 'shared text');
+    await waitUntil(
+        () => receiverStore.messageById(m.id)?.status == ChatStatus.received);
+    senderStore.createFolder('A');
+    senderStore.createFolder('B');
+    senderStore.reorderFolder(1, 0);
+    senderStore.setNote(m.id, '标题');
+    senderStore.moveToFolder(m.id, 'A');
+    final first = senderStore.favoritesFor(b);
+    expect(jsonEncode(first), isNot(contains('shared text')));
+    expect(senderStore.favoritesFor('other')['notes'], isEmpty);
+    receiverStore.mergeFavorites(a, first);
+    expect(receiverStore.favoriteFolders, ['B', 'A']);
+    expect(receiverStore.folderOf(m.id), 'A');
+    expect(receiverStore.messageById(m.id)?.note, '标题');
+    receiverStore.renameFolder('A', 'C');
+    receiverStore.setNote(m.id, '手机编辑');
+    senderStore.mergeFavorites(b, receiverStore.favoritesFor(a));
+    expect(senderStore.folderOf(m.id), 'C');
+    expect(senderStore.notedMessages.single.note, '手机编辑');
+    senderStore.deleteFolder('C');
+    receiverStore.mergeFavorites(a, senderStore.favoritesFor(b));
+    expect(receiverStore.folderOf(m.id), isNull);
+    receiverStore.setNote(m.id, null);
+    senderStore.mergeFavorites(b, receiverStore.favoritesFor(a));
+    expect(senderStore.notedMessages, isEmpty);
+    receiverStore.mergeFavorites(a, first);
+    expect(receiverStore.notedMessages, isEmpty);
+    expect(receiverStore.favoriteFolders, ['B']);
+    await senderStore.flush();
+    await receiverStore.flush();
+  });
+
+  test('收藏仅通过已配对的加密局域网连接双向同步', () async {
+    final ip = (await NetworkInterface.list(type: InternetAddressType.IPv4))
+        .expand((i) => i.addresses)
+        .where(isPrivateLan)
+        .firstOrNull;
+    if (ip == null) {
+      markTestSkipped('无私网接口');
+      return;
+    }
+    final id = receiverIdentity.id;
+    endpoint = DiscoveredDevice(
+        device: endpoint.device,
+        host: ip.address,
+        port: endpoint.port,
+        lastSeen: DateTime.now());
+    final m = await senderStore.sendText(endpoint, 'text');
+    await waitUntil(
+        () => receiverStore.messageById(m.id)?.status == ChatStatus.received);
+    senderStore.setNote(m.id, '电脑');
+    expect(await sender.syncFavorites(id), isFalse);
+    await sender.deviceStore.addOrUpdate(endpoint.device);
+    await receiver.deviceStore.addOrUpdate(TrustedDevice(
+        id: senderIdentity.id,
+        name: senderIdentity.name,
+        publicKey: senderIdentity.publicKeyBase64));
+    expect(await sender.syncFavorites(id), isTrue);
+    expect(receiverStore.notedMessages.single.note, '电脑');
+    receiverStore.setNote(m.id, '手机');
+    expect(await sender.syncFavorites(id), isTrue);
+    expect(senderStore.notedMessages.single.note, '手机');
+    expect(await sender.syncFavorites(id), isTrue);
   });
 
   test('文字聊天两端消息对齐并自动标记状态', () async {

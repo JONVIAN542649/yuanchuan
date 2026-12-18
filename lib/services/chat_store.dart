@@ -9,6 +9,8 @@ import '../models/transfer_models.dart';
 import 'identity_service.dart';
 import 'transfer_manager.dart';
 
+part 'favorite_sync.dart';
+
 /// 聊天存储：按设备分会话，本地持久化，并把传输引擎的状态
 /// 实时映射到消息上（发送/接收/进度/失败）。
 ///
@@ -54,6 +56,7 @@ class ChatStore extends ChangeNotifier {
   // ───── 收藏夹文件夹 ─────
   static const _foldersKey = 'local_file_drop.fav.folders';
   static const _folderMapKey = 'local_file_drop.fav.map';
+  final _sync = _FavoriteVersions();
   final List<String> _folders = [];
   final Map<String, String> _folderOf = {};
 
@@ -75,6 +78,7 @@ class ChatStore extends ChangeNotifier {
         });
       } catch (_) {}
     }
+    _sync.load(this,preferences);
   }
 
   Future<void> _saveFavorites() {
@@ -82,10 +86,17 @@ class ChatStore extends ChangeNotifier {
       final preferences = await SharedPreferences.getInstance();
       await preferences.setStringList(_foldersKey, List.of(_folders));
       await preferences.setString(_folderMapKey, jsonEncode(_folderOf));
+      await preferences.setString(_FavoriteVersions.key, jsonEncode(_sync.data));
     }).catchError((Object error) {
       debugPrint('收藏夹保存失败：$error');
     });
     return _pendingSave;
+  }
+
+  void _persistSyncedFavorites() {
+    unawaited(flush());
+    unawaited(_saveFavorites());
+    notifyListeners();
   }
 
   /// 新建文件夹；重名返回 false。
@@ -93,6 +104,7 @@ class ChatStore extends ChangeNotifier {
     final value = name.trim();
     if (value.isEmpty || _folders.contains(value)) return false;
     _folders.add(value);
+    _sync.touchFolders(this);
     unawaited(_saveFavorites());
     notifyListeners();
     return true;
@@ -104,6 +116,7 @@ class ChatStore extends ChangeNotifier {
       return;
     }
     _folders.insert(to, _folders.removeAt(from));
+    _sync.touchFolders(this);
     unawaited(_saveFavorites());
     notifyListeners();
   }
@@ -113,7 +126,11 @@ class ChatStore extends ChangeNotifier {
     final index = _folders.indexOf(from);
     if (index < 0 || value.isEmpty || _folders.contains(value)) return false;
     _folders[index] = value;
+    for(final e in _folderOf.entries){
+      if(e.value == from) _sync.touchNote(this,e.key);
+    }
     _folderOf.updateAll((key, folder) => folder == from ? value : folder);
+    _sync.touchFolders(this,from);
     unawaited(_saveFavorites());
     notifyListeners();
     return true;
@@ -122,12 +139,17 @@ class ChatStore extends ChangeNotifier {
   /// 删除文件夹：里面的收藏回到“未分类”，不会被删掉。
   void deleteFolder(String name) {
     if (!_folders.remove(name)) return;
+    for(final e in _folderOf.entries){
+      if(e.value == name) _sync.touchNote(this,e.key);
+    }
     _folderOf.removeWhere((key, folder) => folder == name);
+    _sync.touchFolders(this,name);
     unawaited(_saveFavorites());
     notifyListeners();
   }
 
   void moveToFolder(String messageId, String? folder) {
+    _sync.touchNote(this,messageId);
     if (folder == null || !_folders.contains(folder)) {
       _folderOf.remove(messageId);
     } else {
@@ -145,9 +167,9 @@ class ChatStore extends ChangeNotifier {
     _replace(value.isEmpty
         ? message.copyWith(clearNote: true)
         : message.copyWith(note: value));
-    if (value.isEmpty && _folderOf.remove(messageId) != null) {
-      unawaited(_saveFavorites());
-    }
+    if (value.isEmpty) _folderOf.remove(messageId);
+    _sync.touchNote(this,messageId);
+    unawaited(_saveFavorites());
     _scheduleSave();
     notifyListeners();
   }
