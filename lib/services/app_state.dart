@@ -15,6 +15,10 @@ import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import '../reminders/assistant.dart' show Completion, complete;
 import '../reminders/store.dart' show ReminderStore;
+import 'any_config.dart';
+import 'any_harness.dart' show AnyCompletionFn;
+import 'any_memory.dart';
+import 'any_session_store.dart';
 import 'auto_sync.dart';
 import 'chat_store.dart';
 import 'device_store.dart';
@@ -142,6 +146,7 @@ class AppState extends ChangeNotifier {
       {bool startSilent = false,
       List<PluginDescriptor>? pluginCatalog,
       this.aiCompletion = complete,
+      this.anyCompletion,
       this.aiReminderStore})
       : _startSilent = startSilent,
         pluginRegistry = PluginRegistry(catalog: pluginCatalog);
@@ -158,7 +163,11 @@ class AppState extends ChangeNotifier {
   final PlatformGateway gateway = PlatformGateway();
   final DeviceStore deviceStore = DeviceStore();
   final DraftStore draftStore = DraftStore();
-  final List<(bool, String)> aiMessages = [];
+  final AnyConfigStore anyConfig = AnyConfigStore();
+  final AnySessionStore anySessions = AnySessionStore();
+  AnyMemoryStore? _anyMemory;
+  AnyMemoryStore get anyMemory =>
+      _anyMemory ??= AnyMemoryStore(localDeviceId: identityService.identity.id);
   TransferManager? _transferManager;
   ChatStore? _chatStore;
   AutoSyncService? _autoSync;
@@ -169,11 +178,30 @@ class AppState extends ChangeNotifier {
   /// 插件注册表（哪些插件已添加、顺序、是否显示在首页 / 左栏）。
   final PluginRegistry pluginRegistry;
   final Completion aiCompletion;
+  final AnyCompletionFn? anyCompletion;
   final ReminderStore? aiReminderStore;
 
   /// 课表插件数据。设备 id 在 [init] 里拿到后再绑定。
   ScheduleStore? _scheduleStore;
   ScheduleStore get scheduleStore => _scheduleStore!;
+  ScheduleStore? get maybeScheduleStore => _scheduleStore;
+  ChatStore? get maybeChatStore => _chatStore;
+
+  Future<String> sendTextByPeerQuery(String peerQuery, String text) async {
+    final q = peerQuery.trim().toLowerCase();
+    DiscoveredDevice? target;
+    for (final d in devices) {
+      if (d.device.id.toLowerCase() == q ||
+          d.device.name.toLowerCase().contains(q)) {
+        target = d;
+        break;
+      }
+    }
+    target ??= onlineDevices.isNotEmpty ? onlineDevices.first : null;
+    if (target == null) throw StateError('未找到目标设备：$peerQuery');
+    await chatStore.sendText(target, text);
+    return '已发给 ${target.device.name}：$text';
+  }
 
   @visibleForTesting
   void attachTestStores({
@@ -775,8 +803,14 @@ class AppState extends ChangeNotifier {
     try {
       await _loadFontScale();
       await draftStore.load();
+      await anyConfig.load();
+      await anySessions.load();
       if (_disposed) return;
+      anyConfig.addListener(notifyListeners);
       final identity = await identityService.load();
+      _anyMemory = AnyMemoryStore(localDeviceId: identity.id);
+      await _anyMemory!.load();
+      if (_disposed) return;
       await deviceStore.load();
       if (_disposed) return;
       deviceStore.addListener(notifyListeners);
@@ -804,6 +838,8 @@ class AppState extends ChangeNotifier {
         applyFavorites: (peer,data) => chatStore.mergeFavorites(peer,data),
         readSchedule: (peer) => scheduleStore.payload(),
         applySchedule: (peer, data) => scheduleStore.merge(peer, data),
+        readMemory: (_) => anyMemory.payload(),
+        applyMemory: (_, data) => anyMemory.merge(data),
         allowRecent: gateway.isAndroid ? _allowRecent : null,
         sendRecent: gateway.isAndroid ? (peer, items) async {
           await chatStore.sendFiles(peer, items);
@@ -874,6 +910,11 @@ class AppState extends ChangeNotifier {
           for (final peer in onlineDevices) {
             if (scheduleStore.isSyncedWith(peer.device.id)) continue;
             unawaited(_syncScheduleTo(peer.device.id));
+          }
+        }
+        if (timer.tick % 8 == 2 && anyMemory.activeEntries.isNotEmpty) {
+          for (final peer in onlineDevices) {
+            unawaited(transferManager.syncMemory(peer.device.id));
           }
         }
         if (timer.tick % 5 == 0) {
@@ -1951,6 +1992,10 @@ class AppState extends ChangeNotifier {
     }
     _chatStore?.dispose();
     draftStore.dispose();
+    anyConfig.removeListener(notifyListeners);
+    anyConfig.dispose();
+    anySessions.dispose();
+    _anyMemory?.dispose();
     _autoSync?.stop();
     pluginRegistry.removeListener(notifyListeners);
     pluginRegistry.dispose();

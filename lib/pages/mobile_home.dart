@@ -89,7 +89,7 @@ class _MobileHomeState extends State<MobileHome> {
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: Listenable.merge(
-          [appState, appState.chatStore, appState.pluginRegistry]),
+          [appState, appState.chatStore, appState.pluginRegistry, appState.anyConfig]),
       builder: (context, _) {
         return Scaffold(
           backgroundColor: context.canvas,
@@ -113,6 +113,7 @@ class _MobileHomeState extends State<MobileHome> {
                 ),
                 _BottomBar(
                   index: _tab,
+                  aiLabel: appState.anyConfig.assistantName,
                   onSelect: (index) => setState(() => _tab = index),
                 ),
               ],
@@ -357,9 +358,14 @@ class _PluginRow extends StatelessWidget {
 
 /// 底部固定三项：首页 / AI 助手 / 插件。透明背景、单色线框，用颜色与字重区分选中。
 class _BottomBar extends StatelessWidget {
-  const _BottomBar({required this.index, required this.onSelect});
+  const _BottomBar({
+    required this.index,
+    required this.aiLabel,
+    required this.onSelect,
+  });
 
   final int index;
+  final String aiLabel;
   final ValueChanged<int> onSelect;
 
   @override
@@ -389,7 +395,7 @@ class _BottomBar extends StatelessWidget {
                 child: _BarItem(
                   key: const ValueKey('nav-ai'),
                   icon: Icons.auto_awesome_outlined,
-                  label: 'AI 助手',
+                  label: aiLabel,
                   selected: index == 1,
                   onTap: () => onSelect(1),
                 ),

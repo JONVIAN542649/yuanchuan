@@ -13,6 +13,8 @@ import 'package:local_file_drop/models/schedule_models.dart';
 import 'package:local_file_drop/models/transfer_models.dart';
 import 'package:local_file_drop/pages/mobile_home.dart';
 import 'package:local_file_drop/pages/schedule_page.dart';
+import 'package:local_file_drop/services/any_config.dart';
+import 'package:local_file_drop/services/any_harness.dart';
 import 'package:local_file_drop/services/app_state.dart';
 import 'package:local_file_drop/services/chat_store.dart';
 import 'package:local_file_drop/services/identity_service.dart';
@@ -31,6 +33,7 @@ class _Harness {
 
 Future<_Harness> _createHarness({
   Completion completion = complete,
+  AnyCompletionFn? anyCompletion,
   ReminderStore? reminderBackend,
   List<PluginDescriptor>? catalog,
   List<TrustedDevice> devices = const [],
@@ -45,6 +48,7 @@ Future<_Harness> _createHarness({
   final appState = AppState(
     pluginCatalog: catalog,
     aiCompletion: completion,
+    anyCompletion: anyCompletion,
     aiReminderStore: reminderBackend,
   );
   final identity = await DeviceIdentity.generate('测试手机');
@@ -81,8 +85,7 @@ void _phoneViewport(WidgetTester tester) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('底栏 AI 助手独立入口可配置 AI 并创建提醒，提醒插件页独立展示列表',
-      (tester) async {
+  testWidgets('底栏 Any 入口支持多轮工具调用创建待办，改名同步底栏与顶部', (tester) async {
     _phoneViewport(tester);
     FlutterSecureStorage.setMockInitialValues({});
     const channel = MethodChannel('local_file_drop/reminders');
@@ -90,50 +93,73 @@ void main() {
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'pending') return rows;
-      expect(call.method, 'create');
-      rows.add(call.arguments as Map);
+      if (call.method == 'create') {
+        rows.add(call.arguments as Map);
+        return true;
+      }
       return true;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    // The simulated phone uses Android's alarm channel even when the
-    // widget test itself runs on Windows.
+    var step = 0;
     final h = await _createHarness(
-        reminderBackend: AndroidReminders(), completion: (config, request) async {
-      expect(config.model, 'demo');
-      expect(request['tools'].single['function']['name'], 'create_reminder');
-      return {
-        'tool_calls': [
-          {
-            'type': 'function',
-            'function': {
-              'name': 'create_reminder',
-              'arguments': jsonEncode({'title': '交实验报告'}),
-            }
-          }
-        ]
-      };
-    });
+      reminderBackend: AndroidReminders(),
+      anyCompletion: (provider, model, request, {onDelta}) async {
+        expect(model, 'demo-model');
+        step++;
+        if (step == 1) {
+          return {
+            'role': 'assistant',
+            'content': '',
+            'tool_calls': [
+              {
+                'id': 'c1',
+                'type': 'function',
+                'function': {
+                  'name': 'todo_create',
+                  'arguments': jsonEncode({
+                    'title': '交实验报告',
+                    'time': '2030-12-20 20:00',
+                  }),
+                }
+              }
+            ],
+          };
+        }
+        return {
+          'role': 'assistant',
+          'content': '好的，已经记下交实验报告。',
+        };
+      },
+    );
     addTearDown(h.appState.dispose);
+    await h.appState.anyConfig.load();
+    await h.appState.anyConfig.upsertProvider(const AnyProvider(
+      id: 'p1',
+      presetId: 'openai',
+      name: 'Mock',
+      baseUrl: 'https://example.invalid/v1',
+      apiKey: 'fake',
+      models: ['demo-model'],
+    ));
     await tester.pumpWidget(MaterialApp(home: MobileHome(appState: h.appState)));
     await tester.pumpAndSettle();
 
-    // 底栏中间 Tab 打开 AI 助手并完成配置与发送。
+    // 改名联动底栏与顶部。
+    await h.appState.anyConfig.setAssistantName('小传');
+    await tester.pumpAndSettle();
+    final bar = find.byKey(const ValueKey('mobile-bottom-bar'));
+    expect(find.descendant(of: bar, matching: find.text('小传')), findsOneWidget);
+
     await tester.tap(find.byKey(const ValueKey('nav-ai')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('AI 设置'));
-    await tester.pumpAndSettle();
-    final fields = find.descendant(
-        of: find.byType(AlertDialog), matching: find.byType(TextField));
-    await tester.enterText(fields.at(0), 'https://example.invalid/completions');
-    await tester.enterText(fields.at(1), 'demo');
-    await tester.enterText(fields.at(2), 'fake');
-    await tester.tap(find.text('保存'));
-    await tester.pumpAndSettle();
+    expect(find.text('小传'), findsWidgets);
+
     await tester.enterText(find.byType(TextField), '周五晚上 8 点提醒我交实验报告');
     await tester.tap(find.byTooltip('发送'));
     await tester.pumpAndSettle();
     expect(rows.single['title'], '交实验报告');
-    expect(find.textContaining('已创建提醒', findRichText: true), findsWidgets);
+    expect(find.textContaining('已创建待办', findRichText: true), findsWidgets);
+    expect(find.textContaining('未执行操作', findRichText: true), findsNothing);
 
     // 切到「插件」添加「待办」，点击卡片打开即可看到已创建的待办。
     await tester.tap(find.byKey(const ValueKey('nav-plugins')));
@@ -197,13 +223,13 @@ void main() {
     // 可见的「插件」文字只有底栏那一个入口。
     expect(find.text('插件'), findsOneWidget);
 
-    // 底栏固定三项：首页 / AI 助手 / 插件。
+    // 底栏固定三项：首页 / Any / 插件。
     final bar = find.byKey(const ValueKey('mobile-bottom-bar'));
     expect(bar, findsOneWidget);
     expect(find.descendant(of: bar, matching: find.byType(Icon)),
         findsNWidgets(3));
     expect(find.descendant(of: bar, matching: find.text('首页')), findsOneWidget);
-    expect(find.descendant(of: bar, matching: find.text('AI 助手')), findsOneWidget);
+    expect(find.descendant(of: bar, matching: find.text('Any')), findsOneWidget);
     expect(find.descendant(of: bar, matching: find.text('插件')), findsOneWidget);
   });
 

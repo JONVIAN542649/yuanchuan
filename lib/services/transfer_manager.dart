@@ -88,6 +88,8 @@ class TransferManager extends ChangeNotifier {
     this.applyFavorites,
     this.readSchedule,
     this.applySchedule,
+    this.readMemory,
+    this.applyMemory,
     this.favoriteMessage,
     this.attachFavorite,
     this.allowRecent,
@@ -108,6 +110,10 @@ class TransferManager extends ChangeNotifier {
   final Future<void> Function(String peer, Map<String, dynamic> data)?
       applySchedule;
   final _syncingSchedule = <String>{};
+  final Map<String, dynamic> Function(String peer)? readMemory;
+  final Future<int> Function(String peer, Map<String, dynamic> data)?
+      applyMemory;
+  final _syncingMemory = <String>{};
   final void Function(DiscoveredDevice peer)? onLanContact;
   final Future<bool> Function(TrustedDevice peer)? allowRecent;
   final Future<void> Function(DiscoveredDevice peer, List<TransferItem> files)? sendRecent;
@@ -937,6 +943,25 @@ class TransferManager extends ChangeNotifier {
               await channel.sendJson('scheduleDone');
             }
             return;
+          case 'memoryV1':
+            if (peer == null || readMemory == null || applyMemory == null) {
+              await channel.sendJson('memoryUnsupported');
+              return;
+            }
+            final localMem = readMemory!(channel.peerId);
+            if (message.header['digest'] == localMem['digest']) {
+              await channel.sendJson('memoryEqual');
+              return;
+            }
+            await applyMemory!(channel.peerId, message.header);
+            await channel.sendJson('memoryPage', readMemory!(channel.peerId));
+            final memAck =
+                await channel.read(timeout: const Duration(seconds: 10));
+            if (memAck.type == 'memoryPage') {
+              await applyMemory!(channel.peerId, memAck.header);
+              await channel.sendJson('memoryDone');
+            }
+            return;
           case 'recentList':
             if (peer == null || allowRecent == null || sendRecent == null ||
                 !await allowRecent!(peer.device)) {
@@ -1114,6 +1139,45 @@ class TransferManager extends ChangeNotifier {
     } finally {
       if (channel != null) await _closeChannel(channel);
       _syncingSchedule.remove(id);
+    }
+  }
+
+  /// Any 长期记忆无云端局域网同步（按修订号 + 墓碑双向合并）。
+  Future<bool> syncMemory(String id) async {
+    final trusted = deviceStore.byId(id);
+    if (trusted == null ||
+        readMemory == null ||
+        applyMemory == null ||
+        !_syncingMemory.add(id)) {
+      return false;
+    }
+    SecureChannel? channel;
+    try {
+      channel = await _openSenderChannel(id, directOnly: true);
+      if (channel == null ||
+          channel.peerId != id ||
+          trusted.publicKey != base64Encode(channel.peerPublicKey) ||
+          !isPrivateLan(channel.socket.remoteAddress)) {
+        return false;
+      }
+      final local = readMemory!(id);
+      await channel.sendJson('memoryV1', {
+        'listenPort': serverPort,
+        'digest': local['digest'],
+        'entries': local['entries'],
+      });
+      final reply = await channel.read(timeout: const Duration(seconds: 10));
+      if (reply.type == 'memoryEqual') return true;
+      if (reply.type != 'memoryPage') return false;
+      await applyMemory!(id, reply.header);
+      await channel.sendJson('memoryPage', readMemory!(id));
+      return (await channel.read(timeout: const Duration(seconds: 10))).type ==
+          'memoryDone';
+    } catch (_) {
+      return false;
+    } finally {
+      if (channel != null) await _closeChannel(channel);
+      _syncingMemory.remove(id);
     }
   }
 

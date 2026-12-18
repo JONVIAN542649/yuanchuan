@@ -48,7 +48,7 @@ void _desktopViewport(WidgetTester tester) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('Windows 左栏独立 AI 助手入口、无密码箱入口，缺少配置明确提示', (tester) async {
+  testWidgets('Windows 左栏独立 Any 入口、无密码箱入口，缺少配置明确提示', (tester) async {
     _desktopViewport(tester);
     FlutterSecureStorage.setMockInitialValues({});
     final appState = await _createAppState();
@@ -58,9 +58,9 @@ void main() {
         home: DesktopShell(appState: appState)));
     await tester.pumpAndSettle();
     expect(find.byTooltip('密码箱'), findsNothing);
-    await tester.tap(find.byTooltip('AI 助手'));
+    await tester.tap(find.byTooltip('Any'));
     await tester.pumpAndSettle();
-    expect(find.text('尚未配置 AI，点此设置'), findsOneWidget);
+    expect(find.text('去配置模型'), findsOneWidget);
   });
 
   testWidgets('Windows 左栏：远程桌面下面有「插件」，添加后默认进左栏，支持点击卡片、双向小眼睛与更多打开',

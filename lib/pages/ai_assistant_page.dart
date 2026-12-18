@@ -1,19 +1,21 @@
 import 'dart:async';
-import 'dart:io';
 
-// Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../reminders/assistant.dart';
 import '../reminders/store.dart';
+import '../services/any_config.dart';
+import '../services/any_harness.dart';
+import '../services/any_session_store.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
+import 'any_settings_page.dart';
 
-/// 独立「AI 助手」页面：手机底栏中间入口 / 桌面左栏独立入口。
-///
-/// 复用 [AiConfig] 与 [ReminderAssistant]，既能日常问答，也能直接通过自然语言
-/// 创建待办；待办事项列表归属「待办」插件页。
+/// 独立「Any」页面（双端统一）：
+/// - 左：模式切换胶囊（助理 / 工作）与工作模式历史会话列表；
+/// - 中：居中自定义助手名（默认 Any）；
+/// - 右：AI 设置图标（多供应商/拉取模型/记忆库）。
+/// - 助理模式始终唯一长期会话（无新建入口）；工作模式每次进入默认新建对话 + 招呼语。
 class AiAssistantPage extends StatefulWidget {
   const AiAssistantPage({
     required this.appState,
@@ -31,40 +33,39 @@ class AiAssistantPage extends StatefulWidget {
 }
 
 class _AiAssistantPageState extends State<AiAssistantPage> {
-  static const _draftKey = 'any:assistant';
   final _input = TextEditingController();
-  List<(bool, String)> get _messages => widget.appState.aiMessages;
-  late ReminderAssistant _assistant;
-  AiConfig? _config;
-  bool _busy = true;
-  String? _error;
+  bool _workMode = false;
+  String _activeSessionId = AnySessionStore.assistantId;
+  AnyModelRef? _overrideModel;
+  bool _busy = false;
+  String _streamingText = '';
 
-  ReminderStore get _store => widget.appState.aiReminderStore ?? reminderStore;
+  AnyConfigStore get _config => widget.appState.anyConfig;
+  AnySessionStore get _sessions => widget.appState.anySessions;
+  ReminderStore get _reminderStore =>
+      widget.appState.aiReminderStore ?? reminderStore;
+
+  String get _draftKey =>
+      _workMode ? 'any:work:$_activeSessionId' : 'any:assistant';
+
+  AnyHarness get _harness => AnyHarness(
+        completion: widget.appState.anyCompletion ?? defaultAnyCompletion,
+      );
+
+  AnyToolContext get _toolContext => AnyToolContext(
+        reminderStore: _reminderStore,
+        memoryStore: widget.appState.anyMemory,
+        searchConfig: _config.search,
+        scheduleStore: widget.appState.maybeScheduleStore,
+        chatStore: widget.appState.maybeChatStore,
+        sendToPeer: widget.appState.sendTextByPeerQuery,
+        listPeers: () => [for (final d in widget.appState.devices) d.device.name],
+      );
 
   @override
   void initState() {
     super.initState();
-    final draft = widget.appState.draftStore.read(_draftKey);
-    _input.value = TextEditingValue(
-      text: draft,
-      selection: TextSelection.collapsed(offset: draft.length),
-    );
-    _load();
-  }
-
-  Future<void> _load() async {
-    _assistant = ReminderAssistant(
-      create: _store.create,
-      completion: widget.appState.aiCompletion,
-    );
-    _config = null;
-    _error = null;
-    try {
-      _config = await AiConfig.load();
-    } catch (_) {
-      _error = '无法读取安全存储，请检查 AI 设置。';
-    }
-    if (mounted) setState(() => _busy = false);
+    _restoreDraft();
   }
 
   @override
@@ -74,312 +75,753 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     super.dispose();
   }
 
-  Future<void> _settings() async {
-    final changed = await showDialog<bool>(
-      context: context,
-      builder: (_) => _AiSettingsDialog(_config),
+  void _restoreDraft() {
+    final text = widget.appState.draftStore.read(_draftKey);
+    _input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
     );
-    if (changed == true && mounted) {
+  }
+
+  Future<void> _switchMode(bool workMode) async {
+    if (_busy || _workMode == workMode) return;
+    await widget.appState.draftStore.flush();
+    if (workMode) {
+      final created = await _sessions.createWorkSession();
+      if (!mounted) return;
       setState(() {
-        _busy = true;
-        _messages.clear();
+        _workMode = true;
+        _activeSessionId = created.id;
       });
-      await _load();
+    } else {
+      setState(() {
+        _workMode = false;
+        _activeSessionId = AnySessionStore.assistantId;
+      });
     }
+    _restoreDraft();
+  }
+
+  Future<void> _openWorkSessions() async {
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (_) => _WorkSessionsDialog(sessions: _sessions),
+    );
+    if (selected == null || !mounted) return;
+    if (selected == '__new__') {
+      final created = await _sessions.createWorkSession();
+      setState(() {
+        _workMode = true;
+        _activeSessionId = created.id;
+      });
+    } else {
+      setState(() {
+        _workMode = true;
+        _activeSessionId = selected;
+      });
+    }
+    _restoreDraft();
+  }
+
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AnySettingsPage(
+          configStore: _config,
+          memoryStore: widget.appState.anyMemory,
+        ),
+      ),
+    );
+  }
+
+  (AnyProvider, String)? _currentModel() {
+    final ref = _overrideModel;
+    if (ref != null) {
+      final p = _config.providerById(ref.providerId);
+      if (p != null && p.enabled && p.validUrl && p.hasCredential) {
+        return (p, ref.modelId);
+      }
+    }
+    return _config.resolveModel(workMode: _workMode);
   }
 
   Future<void> _send() async {
     final text = _input.text.trim();
     if (_busy || text.isEmpty) return;
-    setState(() {
-      _busy = true;
-      _messages.insert(0, (true, text));
-      _input.clear();
-      widget.appState.draftStore.clear(_draftKey);
-    });
-    final result = await _assistant.reply(text, _config);
-    if (mounted) {
-      setState(() {
-        _messages.insert(0, (false, result));
-        _busy = false;
-      });
-    }
-  }
+    final resolved = _currentModel();
+    final sessionId = _workMode ? _activeSessionId : AnySessionStore.assistantId;
+    final now = DateTime.now();
 
-  @override
-  Widget build(BuildContext context) {
-    final body = SafeArea(
-      top: !widget.embedded,
-      bottom: !widget.embedded,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: Column(
-            children: [
-              if (widget.embedded)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 12, 6),
-                  child: Row(
-                    children: [
-                      Text(
-                        'AI 助手',
-                        style: TextStyle(
-                          fontFamily: context.titleFont,
-                          fontSize: 24,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.3,
-                          color: context.ink,
-                        ),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        tooltip: 'AI 设置',
-                        onPressed: _busy ? null : _settings,
-                        icon: Icon(Icons.tune_rounded, color: context.ink),
-                      ),
-                    ],
-                  ),
-                ),
-              Expanded(
-                child: ListView(
-                  reverse: true,
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    for (final (mine, text) in _messages)
-                      Align(
-                        alignment: mine
-                            ? Alignment.centerRight
-                            : Alignment.centerLeft,
-                        child: Container(
-                          margin: const EdgeInsets.symmetric(vertical: 5),
-                          padding: const EdgeInsets.symmetric(
-                            vertical: 11,
-                            horizontal: 15,
-                          ),
-                          decoration: BoxDecoration(
-                            color: mine ? context.ink : context.surface,
-                            border: mine
-                                ? null
-                                : Border.all(color: context.line),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: SelectableText(
-                            text,
-                            style: TextStyle(
-                              color: mine ? context.canvas : context.ink,
-                            ),
-                          ),
-                        ),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 28),
-                      child: Column(
-                        children: [
-                          Icon(
-                            Icons.auto_awesome_outlined,
-                            size: 32,
-                            color: context.ink,
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            'AI 助手',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                              color: context.ink,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            Platform.isWindows
-                                ? '直接提问或下达指令（例如“周五晚上 8 点提醒我交报告”）'
-                                : '直接提问或下达指令，也可随时在右上角切换模型接口',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: context.subtle,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                          if (!_busy && _config == null) ...[
-                            const SizedBox(height: 8),
-                            TextButton(
-                              onPressed: _settings,
-                              child: Text(_error ?? '尚未配置 AI，点此设置'),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (_busy) const LinearProgressIndicator(minHeight: 2),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 12, 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _input,
-                        maxLength: 1000,
-                        onChanged: (value) =>
-                            widget.appState.draftStore.write(_draftKey, value),
-                        decoration: InputDecoration(
-                          hintText: '向 AI 助手提问',
-                          counterText: '',
-                          filled: true,
-                          fillColor: context.surface,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 11,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(color: context.line),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(color: context.line),
-                          ),
-                        ),
-                        onSubmitted: (_) => _send(),
-                        textInputAction: TextInputAction.send,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton.filled(
-                      tooltip: '发送',
-                      onPressed: _busy ? null : _send,
-                      icon: const Icon(Icons.arrow_upward_rounded),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+    _input.clear();
+    widget.appState.draftStore.clear(_draftKey);
+    await _sessions.appendMessage(
+      sessionId,
+      AnyChatMessage(
+        id: 'u-${now.microsecondsSinceEpoch}',
+        role: 'user',
+        content: text,
+        timestamp: now,
+      ),
+    );
+
+    if (resolved == null) {
+      await _sessions.appendMessage(
+        sessionId,
+        AnyChatMessage(
+          id: 'a-${DateTime.now().microsecondsSinceEpoch}',
+          role: 'assistant',
+          content: '尚未配置可用模型，请点击右上角图标添加供应商与模型。',
+          timestamp: DateTime.now(),
         ),
-      ),
-    );
-
-    if (widget.embedded) return body;
-    return Scaffold(
-      backgroundColor: context.canvas,
-      appBar: AppBar(
-        leading: widget.onBack == null
-            ? null
-            : BackButton(onPressed: widget.onBack),
-        title: const Text('AI 助手'),
-        actions: [
-          IconButton(
-            tooltip: 'AI 设置',
-            onPressed: _busy ? null : _settings,
-            icon: const Icon(Icons.tune_rounded),
-          ),
-        ],
-      ),
-      body: body,
-    );
-  }
-}
-
-class _AiSettingsDialog extends StatefulWidget {
-  const _AiSettingsDialog(this.config);
-  final AiConfig? config;
-
-  @override
-  State<_AiSettingsDialog> createState() => _AiSettingsDialogState();
-}
-
-class _AiSettingsDialogState extends State<_AiSettingsDialog> {
-  late final endpoint = TextEditingController(text: widget.config?.endpoint);
-  late final model = TextEditingController(text: widget.config?.model);
-  final key = TextEditingController();
-  String? error;
-  bool saving = false;
-
-  @override
-  void dispose() {
-    endpoint.dispose();
-    model.dispose();
-    key.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save({bool clear = false}) async {
-    final config =
-        AiConfig(endpoint.text.trim(), model.text.trim(), key.text.trim());
-    if (!clear && !config.valid) {
-      setState(() => error = '请填写完整 HTTPS 地址、模型和密钥。地址不能含账号、查询参数或片段。');
+      );
       return;
     }
-    setState(() => saving = true);
+
+    setState(() {
+      _busy = true;
+      _streamingText = '';
+    });
+
     try {
-      if (clear) {
-        await AiConfig.clear();
-      } else {
-        await config.save();
-      }
-      if (mounted) Navigator.pop(context, true);
-    } catch (_) {
+      final session = _sessions.sessionById(sessionId);
+      final history = session?.messages ?? const [];
+      final prior = history.isEmpty ? const <AnyChatMessage>[] : history.sublist(0, history.length - 1);
+      final result = await _harness.runTurn(
+        provider: resolved.$1,
+        modelId: resolved.$2,
+        assistantName: _config.assistantName,
+        workMode: _workMode,
+        history: prior,
+        userText: text,
+        ctx: _toolContext,
+        onDelta: (delta) {
+          if (mounted) setState(() => _streamingText += delta);
+        },
+      );
+      await _sessions.appendMessage(
+        sessionId,
+        AnyChatMessage(
+          id: 'a-${DateTime.now().microsecondsSinceEpoch}',
+          role: 'assistant',
+          content: result.content,
+          timestamp: DateTime.now(),
+          evidence: result.evidence,
+          pendingActions: result.pendingActions,
+        ),
+      );
+    } catch (e) {
+      await _sessions.appendMessage(
+        sessionId,
+        AnyChatMessage(
+          id: 'a-${DateTime.now().microsecondsSinceEpoch}',
+          role: 'assistant',
+          content: '请求失败：$e',
+          timestamp: DateTime.now(),
+        ),
+      );
+    } finally {
       if (mounted) {
         setState(() {
-          error = '无法更新安全存储';
-          saving = false;
+          _busy = false;
+          _streamingText = '';
         });
       }
     }
   }
 
+  Future<void> _confirmAction(
+    String sessionId,
+    String messageId,
+    AnyPendingAction action,
+    bool execute,
+  ) async {
+    if (!execute) {
+      await _sessions.updateActionState(
+        sessionId,
+        messageId,
+        action.id,
+        status: 'cancelled',
+        resultText: '已取消',
+      );
+      return;
+    }
+    try {
+      final result = await _harness.executePendingAction(action, _toolContext);
+      await _sessions.updateActionState(
+        sessionId,
+        messageId,
+        action.id,
+        status: 'done',
+        resultText: result,
+      );
+    } catch (e) {
+      await _sessions.updateActionState(
+        sessionId,
+        messageId,
+        action.id,
+        status: 'failed',
+        resultText: '$e',
+      );
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => PopScope(
-        canPop: !saving,
-        child: AlertDialog(
-          title: const Text('AI 设置'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  '请使用可信的 Chat Completions 兼容服务。对话内容会发送至该服务。密钥保存在本机安全存储，每次保存需重新输入。',
-                ),
-                TextField(
-                  controller: endpoint,
-                  decoration:
-                      const InputDecoration(labelText: '完整 HTTPS 接口地址'),
-                ),
-                TextField(
-                  controller: model,
-                  decoration: const InputDecoration(labelText: '模型'),
-                ),
-                TextField(
-                  controller: key,
-                  obscureText: true,
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  decoration: const InputDecoration(labelText: 'API 密钥'),
-                ),
-                if (error != null) ...[
-                  const SizedBox(height: 8),
-                  Text(error!, style: const TextStyle(color: Colors.red)),
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([_config, _sessions]),
+      builder: (context, _) {
+        final name = _config.assistantName;
+        final sessionId =
+            _workMode ? _activeSessionId : AnySessionStore.assistantId;
+        final session = _sessions.sessionById(sessionId) ?? _sessions.assistantSession;
+        final messages = session.messages;
+        final modelOptions = _config.allModels;
+        final resolved = _currentModel();
+
+        final header = Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+          child: Row(
+            children: [
+              // 左侧：模式切换 / 工作模式会话列表
+              PopupMenuButton<String>(
+                tooltip: '切换模式',
+                onSelected: (value) {
+                  if (value == 'assistant') unawaited(_switchMode(false));
+                  if (value == 'work') unawaited(_switchMode(true));
+                  if (value == 'sessions') unawaited(_openWorkSessions());
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'assistant',
+                    child: Text(_workMode ? '切换到助理模式' : '助理模式（当前）'),
+                  ),
+                  PopupMenuItem(
+                    value: 'work',
+                    child: Text(_workMode ? '工作模式 · 新建对话' : '切换到工作模式'),
+                  ),
+                  if (_workMode)
+                    const PopupMenuItem(
+                      value: 'sessions',
+                      child: Text('工作对话列表'),
+                    ),
                 ],
-              ],
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: context.surface,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: context.line),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _workMode
+                            ? Icons.work_outline_rounded
+                            : Icons.auto_awesome_outlined,
+                        size: 14,
+                        color: context.ink,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        _workMode ? '工作' : '助理',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: context.ink,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(Icons.arrow_drop_down_rounded,
+                          size: 16, color: context.subtle),
+                    ],
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Center(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: context.titleFont,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: context.ink,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '$name 设置',
+                onPressed: _openSettings,
+                icon: Icon(Icons.hub_outlined, color: context.ink),
+              ),
+            ],
+          ),
+        );
+
+        final body = SafeArea(
+          top: !widget.embedded,
+          bottom: !widget.embedded,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 780),
+              child: Column(
+                children: [
+                  header,
+                  Divider(height: 1, color: context.line),
+                  Expanded(
+                    child: messages.isEmpty && _streamingText.isEmpty
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.auto_awesome_outlined,
+                                    size: 32,
+                                    color: context.ink,
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    name,
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                      color: context.ink,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    resolved == null
+                                        ? '点击右上角图标配置模型供应商后即可开始'
+                                        : '支持待办管理、课表/记忆/收藏检索与多步工具调用',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: context.subtle,
+                                    ),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                  if (resolved == null) ...[
+                                    const SizedBox(height: 10),
+                                    TextButton(
+                                      onPressed: _openSettings,
+                                      child: const Text('去配置模型'),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          )
+                        : ListView(
+                            reverse: true,
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                            children: [
+                              if (_streamingText.isNotEmpty)
+                                _MessageBubble(
+                                  mine: false,
+                                  content: _streamingText,
+                                ),
+                              for (final m in messages.reversed)
+                                _MessageBubble(
+                                  mine: m.role == 'user',
+                                  content: m.content,
+                                  evidence: m.evidence,
+                                  pendingActions: m.pendingActions,
+                                  onConfirmAction: (action, execute) =>
+                                      unawaited(_confirmAction(
+                                          sessionId, m.id, action, execute)),
+                                ),
+                            ],
+                          ),
+                  ),
+                  if (_busy) const LinearProgressIndicator(minHeight: 2),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 12, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (modelOptions.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: PopupMenuButton<AnyModelRef>(
+                              tooltip: '切换当前模型',
+                              onSelected: (ref) =>
+                                  setState(() => _overrideModel = ref),
+                              itemBuilder: (_) => [
+                                for (final ref in modelOptions)
+                                  PopupMenuItem(
+                                    value: ref,
+                                    child: Text(_config.labelForRef(ref)),
+                                  ),
+                              ],
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: context.surface,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: context.line),
+                                ),
+                                child: Text(
+                                  resolved == null
+                                      ? '选择模型'
+                                      : '${resolved.$1.name} · ${resolved.$2}',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: context.subtle,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _input,
+                                maxLength: 4000,
+                                minLines: 1,
+                                maxLines: 5,
+                                onChanged: (value) => widget.appState.draftStore
+                                    .write(_draftKey, value),
+                                onSubmitted: (_) => _send(),
+                                textInputAction: TextInputAction.send,
+                                decoration: InputDecoration(
+                                  hintText: '给 $name 发消息',
+                                  counterText: '',
+                                  filled: true,
+                                  fillColor: context.surface,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 11,
+                                  ),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                    borderSide: BorderSide(color: context.line),
+                                  ),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                    borderSide: BorderSide(color: context.line),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            IconButton.filled(
+                              tooltip: '发送',
+                              onPressed: _busy ? null : _send,
+                              icon: const Icon(Icons.arrow_upward_rounded),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          actions: [
-            if (widget.config != null)
-              TextButton(
-                onPressed: saving ? null : () => _save(clear: true),
-                child: const Text('清除配置'),
+        );
+
+        if (widget.embedded) return body;
+        return Scaffold(backgroundColor: context.canvas, body: body);
+      },
+    );
+  }
+}
+
+class _MessageBubble extends StatefulWidget {
+  const _MessageBubble({
+    required this.mine,
+    required this.content,
+    this.evidence = const [],
+    this.pendingActions = const [],
+    this.onConfirmAction,
+  });
+
+  final bool mine;
+  final String content;
+  final List<AnyEvidence> evidence;
+  final List<AnyPendingAction> pendingActions;
+  final void Function(AnyPendingAction action, bool execute)? onConfirmAction;
+
+  @override
+  State<_MessageBubble> createState() => _MessageBubbleState();
+}
+
+class _MessageBubbleState extends State<_MessageBubble> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final mine = widget.mine;
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 620),
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 5),
+          padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
+          decoration: BoxDecoration(
+            color: mine ? context.ink : context.surface,
+            border: mine ? null : Border.all(color: context.line),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText(
+                widget.content,
+                style: TextStyle(
+                  color: mine ? context.canvas : context.ink,
+                  height: 1.45,
+                ),
               ),
-            TextButton(
-              onPressed: saving ? null : () => Navigator.pop(context),
-              child: const Text('取消'),
+              if (!mine && widget.pendingActions.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                for (final action in widget.pendingActions)
+                  Container(
+                    margin: const EdgeInsets.only(top: 6),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: context.canvas,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: context.line),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          action.summary,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: context.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        if (action.status == 'pending')
+                          Row(
+                            children: [
+                              FilledButton(
+                                onPressed: () =>
+                                    widget.onConfirmAction?.call(action, true),
+                                child: const Text('确认执行'),
+                              ),
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: () =>
+                                    widget.onConfirmAction?.call(action, false),
+                                child: const Text('取消'),
+                              ),
+                            ],
+                          )
+                        else
+                          Text(
+                            '${action.status == 'done' ? '已执行' : action.status == 'cancelled' ? '已取消' : '失败'}：${action.resultText}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: context.subtle,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+              if (!mine && widget.evidence.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => setState(() => _expanded = !_expanded),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _expanded
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          size: 16,
+                          color: context.subtle,
+                        ),
+                        const SizedBox(width: 3),
+                        Flexible(
+                          child: Text(
+                            widget.evidence.map((e) => e.label).join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: context.subtle,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_expanded)
+                  Container(
+                    margin: const EdgeInsets.only(top: 6),
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: context.canvas,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: context.line),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final ev in widget.evidence)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: SelectableText(
+                              '[${ev.label}] ${ev.detail}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: context.subtle,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WorkSessionsDialog extends StatefulWidget {
+  const _WorkSessionsDialog({required this.sessions});
+  final AnySessionStore sessions;
+
+  @override
+  State<_WorkSessionsDialog> createState() => _WorkSessionsDialogState();
+}
+
+class _WorkSessionsDialogState extends State<_WorkSessionsDialog> {
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _rename(AnySession s) async {
+    final c = TextEditingController(text: s.title);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('重命名对话'),
+        content: TextField(controller: c, autofocus: true, maxLength: 40),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    final title = c.text.trim();
+    c.dispose();
+    if (ok == true && title.isNotEmpty) {
+      await widget.sessions.renameSession(s.id, title);
+      if (mounted) setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = widget.sessions.searchWorkSessions(_search.text);
+    return AlertDialog(
+      title: const Text('工作对话'),
+      content: SizedBox(
+        width: 420,
+        height: 360,
+        child: Column(
+          children: [
+            TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search_rounded, size: 18),
+                hintText: '搜索历史对话',
+                isDense: true,
+              ),
             ),
-            FilledButton(
-              onPressed: saving ? null : () => _save(),
-              child: const Text('保存'),
+            const SizedBox(height: 8),
+            Expanded(
+              child: list.isEmpty
+                  ? Center(
+                      child: Text(
+                        '暂无历史对话',
+                        style: TextStyle(color: context.subtle),
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: list.length,
+                      itemBuilder: (_, i) {
+                        final s = list[i];
+                        return ListTile(
+                          title: Text(
+                            s.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            s.updatedAt.toLocal().toString().substring(0, 16),
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          onTap: () => Navigator.pop(context, s.id),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: '重命名',
+                                icon: const Icon(Icons.edit_outlined, size: 18),
+                                onPressed: () => _rename(s),
+                              ),
+                              IconButton(
+                                tooltip: '删除',
+                                icon: const Icon(Icons.delete_outline_rounded,
+                                    size: 18),
+                                onPressed: () async {
+                                  await widget.sessions.deleteSession(s.id);
+                                  if (mounted) setState(() {});
+                                },
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
             ),
           ],
         ),
-      );
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
+        ),
+        FilledButton.icon(
+          onPressed: () => Navigator.pop(context, '__new__'),
+          icon: const Icon(Icons.add_rounded, size: 18),
+          label: const Text('新建对话'),
+        ),
+      ],
+    );
+  }
 }

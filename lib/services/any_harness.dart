@@ -1,0 +1,1061 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../models/chat_models.dart';
+import '../models/schedule_models.dart';
+import '../reminders/assistant.dart' show resolveTime;
+import '../reminders/store.dart';
+import 'any_config.dart';
+import 'any_memory.dart';
+import 'any_session_store.dart';
+import 'chat_store.dart';
+import 'schedule_store.dart';
+
+typedef AnyCompletionFn = Future<Map<String, dynamic>> Function(
+  AnyProvider provider,
+  String modelId,
+  Map<String, dynamic> request, {
+  void Function(String delta)? onDelta,
+});
+
+/// Tool 宿主上下文：把 Any 接到真实的本地 Store 与局域网能力。
+class AnyToolContext {
+  AnyToolContext({
+    required this.reminderStore,
+    required this.memoryStore,
+    required this.searchConfig,
+    this.scheduleStore,
+    this.chatStore,
+    this.sendToPeer,
+    this.listPeers,
+    this.now,
+  });
+
+  final ReminderStore reminderStore;
+  final AnyMemoryStore memoryStore;
+  final AnySearchConfig searchConfig;
+  final ScheduleStore? scheduleStore;
+  final ChatStore? chatStore;
+  final Future<String> Function(String peerQuery, String text)? sendToPeer;
+  final List<String> Function()? listPeers;
+  final DateTime Function()? now;
+
+  DateTime currentTime() => (now ?? DateTime.now)();
+}
+
+class AnyTurnResult {
+  const AnyTurnResult({
+    required this.content,
+    this.evidence = const [],
+    this.pendingActions = const [],
+  });
+
+  final String content;
+  final List<AnyEvidence> evidence;
+  final List<AnyPendingAction> pendingActions;
+}
+
+/// 灵活解析自然时间与 ISO / 常规格式时间。
+DateTime? resolveFlexibleTime(String raw, DateTime now) {
+  final text = raw.trim();
+  if (text.isEmpty) return null;
+  final normalized = text.replaceAll('/', '-').replaceFirst(' ', 'T');
+  final iso = DateTime.tryParse(normalized);
+  if (iso != null) return iso.toLocal();
+  final match = RegExp(
+    r'^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$',
+  ).firstMatch(text);
+  if (match != null) {
+    return DateTime(
+      int.parse(match.group(1)!),
+      int.parse(match.group(2)!),
+      int.parse(match.group(3)!),
+      int.parse(match.group(4)!),
+      int.parse(match.group(5)!),
+      match.group(6) == null ? 0 : int.parse(match.group(6)!),
+    );
+  }
+  final relativeMinutes =
+      RegExp(r'^(\d+)\s*分钟后$').firstMatch(text);
+  if (relativeMinutes != null) {
+    return now.add(Duration(minutes: int.parse(relativeMinutes.group(1)!)));
+  }
+  final relativeHours =
+      RegExp(r'^(\d+)\s*小时后$').firstMatch(text);
+  if (relativeHours != null) {
+    return now.add(Duration(hours: int.parse(relativeHours.group(1)!)));
+  }
+  return resolveTime(text, now);
+}
+
+/// OpenAI 兼容请求（优先 SSE 流式；不支持流式或返回 JSON 时自动回退）。
+Future<Map<String, dynamic>> defaultAnyCompletion(
+  AnyProvider provider,
+  String modelId,
+  Map<String, dynamic> request, {
+  void Function(String delta)? onDelta,
+}) async {
+  final url = provider.chatCompletionsUrl;
+  if (!isAllowedAiEndpoint(url)) {
+    throw const FormatException('接口地址不安全，仅允许 HTTPS 或本机/局域网私有 IP');
+  }
+  final wantStream = onDelta != null;
+  final payload = <String, dynamic>{
+    ...request,
+    'model': modelId,
+    if (wantStream) 'stream': true,
+  };
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+  try {
+    final req = await client.postUrl(Uri.parse(url));
+    req.followRedirects = false;
+    req.headers.contentType = ContentType.json;
+    if (provider.apiKey.trim().isNotEmpty) {
+      req.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer ${provider.apiKey.trim()}',
+      );
+    }
+    req.add(utf8.encode(jsonEncode(payload)));
+    final resp = await req.close().timeout(const Duration(seconds: 45));
+    if (resp.statusCode != 200) {
+      final errBody = await _readCapped(resp, 8 * 1024);
+      final snippet = errBody.length > 200 ? errBody.substring(0, 200) : errBody;
+      throw HttpException('HTTP ${resp.statusCode} $snippet');
+    }
+    final contentType = resp.headers.contentType?.mimeType.toLowerCase() ?? '';
+    if (wantStream && contentType.contains('event-stream')) {
+      return await _parseSseStream(resp, onDelta);
+    }
+    final body = await _readCapped(resp, 2 * 1024 * 1024);
+    final decoded = jsonDecode(body);
+    if (decoded is! Map || decoded['choices'] is! List || (decoded['choices'] as List).isEmpty) {
+      throw const FormatException('模型返回格式异常');
+    }
+    final first = (decoded['choices'] as List).first as Map;
+    final msg = first['message'];
+    if (msg is! Map) throw const FormatException('模型返回缺少 message');
+    final result = Map<String, dynamic>.from(msg);
+    final content = result['content'];
+    if (onDelta != null && content is String && content.isNotEmpty) {
+      onDelta(content);
+    }
+    return result;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<String> _readCapped(HttpClientResponse resp, int maxBytes) async {
+  final bytes = <int>[];
+  await for (final chunk in resp) {
+    if (bytes.length + chunk.length > maxBytes) {
+      throw const FormatException('响应体过大');
+    }
+    bytes.addAll(chunk);
+  }
+  return utf8.decode(bytes, allowMalformed: true);
+}
+
+Future<Map<String, dynamic>> _parseSseStream(
+  HttpClientResponse resp,
+  void Function(String delta) onDelta,
+) async {
+  final textBuf = StringBuffer();
+  final toolCalls = <int, Map<String, dynamic>>{};
+  await for (final line
+      in resp.transform(utf8.decoder).transform(const LineSplitter())) {
+    if (!line.startsWith('data:')) continue;
+    final raw = line.substring(5).trim();
+    if (raw.isEmpty || raw == '[DONE]') continue;
+    Map<String, dynamic> chunk;
+    try {
+      chunk = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    } catch (_) {
+      continue;
+    }
+    final choices = chunk['choices'];
+    if (choices is! List || choices.isEmpty) continue;
+    final delta = (choices.first as Map)['delta'];
+    if (delta is! Map) continue;
+    final content = delta['content'];
+    if (content is String && content.isNotEmpty) {
+      textBuf.write(content);
+      onDelta(content);
+    }
+    final tcs = delta['tool_calls'];
+    if (tcs is List) {
+      for (final item in tcs) {
+        if (item is! Map) continue;
+        final idx = item['index'] is int ? item['index'] as int : 0;
+        final entry = toolCalls.putIfAbsent(
+          idx,
+          () => {
+            'id': item['id'] is String ? item['id'] : 'call_$idx',
+            'type': 'function',
+            'function': {'name': '', 'arguments': ''},
+          },
+        );
+        if (item['id'] is String && (item['id'] as String).isNotEmpty) {
+          entry['id'] = item['id'];
+        }
+        final fn = item['function'];
+        if (fn is Map) {
+          final target = entry['function'] as Map<String, dynamic>;
+          if (fn['name'] is String) {
+            target['name'] = '${target['name']}${fn['name']}';
+          }
+          if (fn['arguments'] is String) {
+            target['arguments'] = '${target['arguments']}${fn['arguments']}';
+          }
+        }
+      }
+    }
+  }
+  final orderedKeys = toolCalls.keys.toList()..sort();
+  return {
+    'role': 'assistant',
+    'content': textBuf.toString(),
+    if (orderedKeys.isNotEmpty)
+      'tool_calls': [for (final k in orderedKeys) toolCalls[k]!],
+  };
+}
+
+/// 可选联网搜索实现（未配置 Key 时显式提示未联网核验）。
+Future<String> performWebSearch(AnySearchConfig config, String query) async {
+  if (!config.configured) {
+    return '未配置搜索 API，未联网核验。请明确告诉用户当前未联网核验，不要编造最新数据。';
+  }
+  final q = query.trim();
+  if (q.isEmpty) return '搜索词为空。';
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+  try {
+    switch (config.provider) {
+      case 'tavily':
+        final req = await client.postUrl(Uri.parse('https://api.tavily.com/search'));
+        req.headers.contentType = ContentType.json;
+        req.add(utf8.encode(jsonEncode({
+          'api_key': config.apiKey,
+          'query': q,
+          'max_results': 5,
+        })));
+        final resp = await req.close().timeout(const Duration(seconds: 15));
+        if (resp.statusCode != 200) return '搜索失败（HTTP ${resp.statusCode}）';
+        final data = jsonDecode(await _readCapped(resp, 512 * 1024)) as Map;
+        final results = data['results'] as List? ?? const [];
+        return jsonEncode([
+          for (final r in results.take(5))
+            if (r is Map)
+              {'title': r['title'], 'url': r['url'], 'snippet': r['content']},
+        ]);
+      case 'exa':
+        final req = await client.postUrl(Uri.parse('https://api.exa.ai/search'));
+        req.headers.contentType = ContentType.json;
+        req.headers.set('x-api-key', config.apiKey);
+        req.add(utf8.encode(jsonEncode({'query': q, 'numResults': 5})));
+        final resp = await req.close().timeout(const Duration(seconds: 15));
+        if (resp.statusCode != 200) return '搜索失败（HTTP ${resp.statusCode}）';
+        final data = jsonDecode(await _readCapped(resp, 512 * 1024)) as Map;
+        final results = data['results'] as List? ?? const [];
+        return jsonEncode([
+          for (final r in results.take(5))
+            if (r is Map) {'title': r['title'], 'url': r['url']},
+        ]);
+      case 'bocha':
+        final req =
+            await client.postUrl(Uri.parse('https://api.bochaai.com/v1/web-search'));
+        req.headers.contentType = ContentType.json;
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${config.apiKey}');
+        req.add(utf8.encode(jsonEncode({'query': q, 'count': 5})));
+        final resp = await req.close().timeout(const Duration(seconds: 15));
+        if (resp.statusCode != 200) return '搜索失败（HTTP ${resp.statusCode}）';
+        final data = jsonDecode(await _readCapped(resp, 512 * 1024)) as Map;
+        final pages = (data['data'] as Map?)?['webPages'] as Map?;
+        final value = pages?['value'] as List? ?? const [];
+        return jsonEncode([
+          for (final r in value.take(5))
+            if (r is Map)
+              {'title': r['name'], 'url': r['url'], 'snippet': r['snippet']},
+        ]);
+      case 'searxng':
+        final base = normalizeAnyBaseUrl(config.endpoint);
+        if (!isAllowedAiEndpoint(base)) return 'SearXNG 地址不合法。';
+        final uri = Uri.parse('$base/search')
+            .replace(queryParameters: {'q': q, 'format': 'json'});
+        final req = await client.getUrl(uri);
+        final resp = await req.close().timeout(const Duration(seconds: 15));
+        if (resp.statusCode != 200) return '搜索失败（HTTP ${resp.statusCode}）';
+        final data = jsonDecode(await _readCapped(resp, 512 * 1024)) as Map;
+        final results = data['results'] as List? ?? const [];
+        return jsonEncode([
+          for (final r in results.take(5))
+            if (r is Map)
+              {'title': r['title'], 'url': r['url'], 'snippet': r['content']},
+        ]);
+      default:
+        return '未配置搜索 API，未联网核验。';
+    }
+  } catch (e) {
+    return '搜索出错：$e（未联网核验）';
+  } finally {
+    client.close(force: true);
+  }
+}
+
+List<Map<String, dynamic>> anyToolSchemas() => [
+      _fnTool('current_time', '获取本机当前准确日期、时间和星期。', {}),
+      _fnTool('todo_list', '查看当前全部待办事项（含完成状态）。', {}),
+      _fnTool(
+        'todo_create',
+        '创建一个新的待办事项。time 支持 ISO 时间（如 2026-12-20 20:00）或自然中文（如 周五晚上8点、明天10:30、30分钟后）。',
+        {
+          'title': {'type': 'string', 'description': '待办内容'},
+          'time': {'type': 'string', 'description': '提醒时间'},
+        },
+        required: const ['title', 'time'],
+      ),
+      _fnTool(
+        'todo_update',
+        '修改一条已有待办的内容或时间。',
+        {
+          'match': {'type': 'string', 'description': '原待办标题关键词或 id'},
+          'title': {'type': 'string', 'description': '新标题（可选）'},
+          'time': {'type': 'string', 'description': '新时间（可选）'},
+        },
+        required: const ['match'],
+      ),
+      _fnTool(
+        'todo_complete',
+        '把一条待办标记为已完成或未完成。',
+        {
+          'match': {'type': 'string', 'description': '待办标题关键词或 id'},
+          'done': {'type': 'boolean', 'description': '默认 true'},
+        },
+        required: const ['match'],
+      ),
+      _fnTool(
+        'todo_delete',
+        '删除一条指定待办。',
+        {
+          'match': {'type': 'string', 'description': '待办标题关键词或 id'},
+        },
+        required: const ['match'],
+      ),
+      _fnTool(
+        'schedule_query',
+        '查询本地课表。scope 可选 today / tomorrow / week / all。',
+        {
+          'scope': {
+            'type': 'string',
+            'enum': ['today', 'tomorrow', 'week', 'all'],
+          },
+        },
+      ),
+      _fnTool('exam_query', '查询本地考试安排（未导入时如实告知）。', {}),
+      _fnTool('grade_query', '查询本地成绩（未导入时如实告知）。', {}),
+      _fnTool(
+        'memory_write',
+        '写入长期记忆 CORE.md。仅限用户明确陈述、纠偏或工具核验事实，严禁写入模型猜测。',
+        {
+          'text': {'type': 'string', 'description': '要记住的事实'},
+          'source': {
+            'type': 'string',
+            'enum': [
+              'user_said',
+              'user_correction',
+              'schedule',
+              'exam',
+              'grade',
+              'favorite',
+              'web',
+              'chat',
+              'tool',
+            ],
+          },
+        },
+        required: const ['text', 'source'],
+      ),
+      _fnTool(
+        'memory_search',
+        '用 BM25 精确检索本地长期记忆。',
+        {
+          'query': {'type': 'string'},
+        },
+        required: const ['query'],
+      ),
+      _fnTool('memory_list', '列出全部活跃长期记忆。', {}),
+      _fnTool(
+        'memory_forget',
+        '删除一条指定长期记忆（按关键词或 id）。',
+        {
+          'match': {'type': 'string'},
+        },
+        required: const ['match'],
+      ),
+      _fnTool(
+        'favorite_search',
+        '检索原传收藏夹里的内容与备注。',
+        {
+          'query': {'type': 'string'},
+        },
+        required: const ['query'],
+      ),
+      _fnTool(
+        'favorite_read',
+        '按 id 读取一条收藏夹详情。',
+        {
+          'id': {'type': 'string'},
+        },
+        required: const ['id'],
+      ),
+      _fnTool(
+        'chat_search',
+        '检索与已配对设备的历史聊天记录。',
+        {
+          'query': {'type': 'string'},
+        },
+        required: const ['query'],
+      ),
+      _fnTool(
+        'web_search',
+        '联网搜索最新资料（若用户未配置搜索 API，将明确返回未联网核验）。',
+        {
+          'query': {'type': 'string'},
+        },
+        required: const ['query'],
+      ),
+      _fnTool(
+        'send_to_peer',
+        '向已配对设备发送文本消息（需要用户点确认卡片后才真正发送）。',
+        {
+          'peer': {'type': 'string', 'description': '目标设备名或 id'},
+          'text': {'type': 'string', 'description': '发送内容'},
+        },
+        required: const ['peer', 'text'],
+      ),
+      if (Platform.isWindows)
+        _fnTool(
+          'pc_run_command',
+          '在当前 Windows 电脑运行命令（需要用户点确认卡片后才真正执行）。',
+          {
+            'command': {'type': 'string'},
+          },
+          required: const ['command'],
+        ),
+      _fnTool(
+        'todo_clear_batch',
+        '批量清空待办（需要用户点确认卡片后执行）。',
+        {
+          'scope': {
+            'type': 'string',
+            'enum': ['done', 'all'],
+          },
+        },
+      ),
+      _fnTool(
+        'memory_clear_batch',
+        '批量清空全部长期记忆（需要用户点确认卡片后执行）。',
+        {},
+      ),
+    ];
+
+Map<String, dynamic> _fnTool(
+  String name,
+  String description,
+  Map<String, dynamic> properties, {
+  List<String> required = const [],
+}) =>
+    {
+      'type': 'function',
+      'function': {
+        'name': name,
+        'description': description,
+        'parameters': {
+          'type': 'object',
+          'properties': properties,
+          if (required.isNotEmpty) 'required': required,
+        },
+      },
+    };
+
+/// Any 双模式多轮 Tool Calling Harness（彻底替代旧正则拦截与“未执行操作”前缀）。
+class AnyHarness {
+  AnyHarness({
+    required this.completion,
+    this.webSearch = performWebSearch,
+    this.maxSteps = 8,
+  });
+
+  final AnyCompletionFn completion;
+  final Future<String> Function(AnySearchConfig config, String query) webSearch;
+  final int maxSteps;
+
+  String buildSystemPrompt({
+    required String assistantName,
+    required bool workMode,
+    required AnyToolContext ctx,
+  }) {
+    final now = ctx.currentTime().toLocal();
+    final weekday = weekdayNames[now.weekday - 1];
+    final memory = ctx.memoryStore.activeEntries;
+    final memLines = memory.isEmpty
+        ? '（暂无）'
+        : memory
+            .take(30)
+            .map((e) => '- [${e.source}] ${e.text}')
+            .join('\n');
+    return '''
+你是 $assistantName，内置于「原传」的本地个人助手。
+当前模式：${workMode ? '工作模式（侧重深入分析、多步处理与清晰结构）' : '助理模式（简洁直接、常驻长期记忆、随手处理待办与查询）'}。
+本机当前时间：${now.toString().substring(0, 16)}（$weekday）。
+
+行为与反幻觉规则（必须遵守）：
+1. 涉及时间、待办、课表、考试、成绩、历史聊天、收藏、长期记忆或外部最新资料时，必须先调用对应工具获取证据，再回答；严禁凭空猜测。
+2. 回答中必须区分「已查到的事实」与「我的推断」。工具未查到或未配置搜索 API 时，直接说明“未查到 / 未联网核验”，绝不装作查过。
+3. 调用 `memory_write` 时，只允许记录用户明确说过、纠偏过，或工具核验的事实；严禁把你的猜测写入记忆。
+4. 对用户明确要求创建的待办、记忆写入等低风险操作，直接调用工具完成，不要推脱“没有权限”。
+5. 发送消息给对端、运行电脑命令、批量删除等高风险操作调用对应工具即可，客户端会自动生成确认卡片交由用户确认。
+6. 回复简洁清晰，不要在开头添加“AI 回复（未执行操作）”之类的多余前缀。
+
+当前长期记忆（CORE.md 摘要）：
+$memLines
+''';
+  }
+
+  Future<AnyTurnResult> runTurn({
+    required AnyProvider provider,
+    required String modelId,
+    required String assistantName,
+    required bool workMode,
+    required List<AnyChatMessage> history,
+    required String userText,
+    required AnyToolContext ctx,
+    void Function(String delta)? onDelta,
+  }) async {
+    final messages = <Map<String, dynamic>>[
+      {
+        'role': 'system',
+        'content': buildSystemPrompt(
+          assistantName: assistantName,
+          workMode: workMode,
+          ctx: ctx,
+        ),
+      },
+      for (final m in history.takeLast(16))
+        {'role': m.role, 'content': m.content},
+      {'role': 'user', 'content': userText},
+    ];
+    final tools = anyToolSchemas();
+    final evidence = <AnyEvidence>[];
+    final pendingActions = <AnyPendingAction>[];
+    var finalContent = '';
+
+    for (var step = 0; step < maxSteps; step++) {
+      final reply = await completion(
+        provider,
+        modelId,
+        {
+          'messages': messages,
+          'tools': tools,
+          'tool_choice': 'auto',
+        },
+        onDelta: step == 0 ? onDelta : null,
+      );
+      final rawCalls = reply['tool_calls'];
+      final calls = rawCalls is List ? rawCalls : const [];
+      final text = reply['content'] is String ? (reply['content'] as String) : '';
+      if (calls.isEmpty) {
+        finalContent = text.trim();
+        break;
+      }
+      messages.add({
+        'role': 'assistant',
+        'content': text,
+        'tool_calls': calls,
+      });
+      for (var i = 0; i < calls.length; i++) {
+        final call = calls[i];
+        if (call is! Map) continue;
+        final callId = call['id'] is String ? call['id'] as String : 'call_${step}_$i';
+        final fn = call['function'] is Map ? call['function'] as Map : const {};
+        final name = fn['name'] is String ? fn['name'] as String : '';
+        Map<String, dynamic> args = {};
+        final rawArgs = fn['arguments'];
+        if (rawArgs is String && rawArgs.trim().isNotEmpty) {
+          try {
+            final parsed = jsonDecode(rawArgs);
+            if (parsed is Map) args = Map<String, dynamic>.from(parsed);
+          } catch (_) {}
+        } else if (rawArgs is Map) {
+          args = Map<String, dynamic>.from(rawArgs);
+        }
+        final exec = await _executeTool(name, args, ctx, pendingActions);
+        evidence.add(exec.evidence);
+        messages.add({
+          'role': 'tool',
+          'tool_call_id': callId,
+          'content': exec.resultText,
+        });
+      }
+      if (step == maxSteps - 1) {
+        finalContent = '已完成多步工具调用（达到单轮步数上限），结果见下方证据与操作。';
+      }
+    }
+
+    if (finalContent.isEmpty) {
+      finalContent = pendingActions.isNotEmpty
+          ? '已为你准备好待确认操作，请核对后点击执行。'
+          : '已执行完成。';
+    }
+    if (evidence.isEmpty) {
+      evidence.add(const AnyEvidence(
+        label: '仅基于模型知识 · 未联网核验',
+        source: 'model',
+        detail: '本轮未调用本地工具或联网搜索，请勿将时效性信息视为已核验事实。',
+      ));
+    }
+    return AnyTurnResult(
+      content: finalContent,
+      evidence: evidence,
+      pendingActions: pendingActions,
+    );
+  }
+
+  Future<({String resultText, AnyEvidence evidence})> _executeTool(
+    String name,
+    Map<String, dynamic> args,
+    AnyToolContext ctx,
+    List<AnyPendingAction> pendingActions,
+  ) async {
+    try {
+      switch (name) {
+        case 'current_time':
+          final now = ctx.currentTime().toLocal();
+          final text =
+              '${now.toString().substring(0, 19)}（${weekdayNames[now.weekday - 1]}）';
+          return (
+            resultText: text,
+            evidence: AnyEvidence(label: '已查 · 当前时间', source: 'time', detail: text),
+          );
+        case 'todo_list':
+          final items = await ctx.reminderStore.pending();
+          items.sort((a, b) => a.at.compareTo(b.at));
+          final text = items.isEmpty
+              ? '当前没有待办事项。'
+              : jsonEncode([
+                  for (final it in items)
+                    {
+                      'id': it.id,
+                      'title': it.title,
+                      'time': it.time,
+                      'done': it.done,
+                    },
+                ]);
+          return (
+            resultText: text,
+            evidence: AnyEvidence(
+              label: '已查 · 待办 ${items.length} 条',
+              source: 'todo',
+              detail: text,
+            ),
+          );
+        case 'todo_create':
+          final title = '${args['title'] ?? ''}'.trim();
+          final rawTime = '${args['time'] ?? ''}'.trim();
+          final at = resolveFlexibleTime(rawTime, ctx.currentTime());
+          if (title.isEmpty) {
+            return (
+              resultText: '失败：待办内容为空。',
+              evidence: const AnyEvidence(label: '待办创建失败', source: 'todo'),
+            );
+          }
+          if (at == null || !at.isAfter(ctx.currentTime())) {
+            return (
+              resultText: '失败：无法识别有效的未来时间「$rawTime」。请向用户确认具体时间。',
+              evidence: AnyEvidence(
+                label: '时间待确认',
+                source: 'todo',
+                detail: rawTime,
+              ),
+            );
+          }
+          final item = Reminder(title, at);
+          await ctx.reminderStore.create(item);
+          final info = '已创建待办：${item.time} ${item.title}';
+          return (
+            resultText: info,
+            evidence: AnyEvidence(
+              label: '已创建待办',
+              source: 'todo',
+              detail: info,
+            ),
+          );
+        case 'todo_update':
+          final target = await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
+          if (target == null) {
+            return (
+              resultText: '未找到匹配的待办。',
+              evidence: const AnyEvidence(label: '未找到待办', source: 'todo'),
+            );
+          }
+          final nextTitle = (args['title'] is String && (args['title'] as String).trim().isNotEmpty)
+              ? (args['title'] as String).trim()
+              : target.title;
+          final rawTime = args['time'] is String ? (args['time'] as String).trim() : '';
+          final nextAt = rawTime.isEmpty
+              ? target.at
+              : resolveFlexibleTime(rawTime, ctx.currentTime());
+          if (nextAt == null) {
+            return (
+              resultText: '失败：无法识别时间「$rawTime」。',
+              evidence: AnyEvidence(label: '时间无效', source: 'todo', detail: rawTime),
+            );
+          }
+          final updated = target.copyWith(title: nextTitle, at: nextAt);
+          await ctx.reminderStore.update(target, updated);
+          final info = '已更新待办：${updated.time} ${updated.title}';
+          return (
+            resultText: info,
+            evidence: AnyEvidence(label: '已更新待办', source: 'todo', detail: info),
+          );
+        case 'todo_complete':
+          final target = await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
+          if (target == null) {
+            return (
+              resultText: '未找到匹配的待办。',
+              evidence: const AnyEvidence(label: '未找到待办', source: 'todo'),
+            );
+          }
+          final done = args['done'] != false;
+          await ctx.reminderStore.setDone(target, done);
+          final info = '${done ? '已完成' : '已恢复'}待办：${target.title}';
+          return (
+            resultText: info,
+            evidence: AnyEvidence(
+              label: done ? '已完成待办' : '已恢复待办',
+              source: 'todo',
+              detail: info,
+            ),
+          );
+        case 'todo_delete':
+          final target = await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
+          if (target == null) {
+            return (
+              resultText: '未找到匹配的待办。',
+              evidence: const AnyEvidence(label: '未找到待办', source: 'todo'),
+            );
+          }
+          await ctx.reminderStore.delete(target);
+          final info = '已删除待办：${target.title}';
+          return (
+            resultText: info,
+            evidence: AnyEvidence(label: '已删除待办', source: 'todo', detail: info),
+          );
+        case 'schedule_query':
+          final store = ctx.scheduleStore;
+          if (store == null || store.isEmpty) {
+            return (
+              resultText: '本地尚未导入课表。',
+              evidence: const AnyEvidence(label: '已查 · 课表（空）', source: 'schedule'),
+            );
+          }
+          final scope = '${args['scope'] ?? 'today'}';
+          final now = ctx.currentTime().toLocal();
+          final today = now.weekday;
+          final tomorrow = today == 7 ? 1 : today + 1;
+          final filtered = switch (scope) {
+            'today' => store.courses.where((c) => c.weekday == today).toList(),
+            'tomorrow' =>
+              store.courses.where((c) => c.weekday == tomorrow).toList(),
+            _ => store.courses,
+          };
+          final text = filtered.isEmpty
+              ? '该范围（$scope）无课。'
+              : jsonEncode([for (final c in filtered) c.toJson()]);
+          return (
+            resultText: text,
+            evidence: AnyEvidence(
+              label: '已查 · 课表（$scope，${filtered.length} 节）',
+              source: 'schedule',
+              detail: text,
+            ),
+          );
+        case 'exam_query':
+          return (
+            resultText: '本地尚未导入考试安排（将在教务导入功能上线后支持）。',
+            evidence: const AnyEvidence(label: '已查 · 考试（未导入）', source: 'exam'),
+          );
+        case 'grade_query':
+          return (
+            resultText: '本地尚未导入成绩（将在教务导入功能上线后支持）。',
+            evidence: const AnyEvidence(label: '已查 · 成绩（未导入）', source: 'grade'),
+          );
+        case 'memory_write':
+          final text = '${args['text'] ?? ''}';
+          final source = '${args['source'] ?? 'user_said'}';
+          final entry = await ctx.memoryStore.add(text, source: source);
+          return (
+            resultText: '已写入长期记忆（id=${entry.id}, source=${entry.source}）：${entry.text}',
+            evidence: AnyEvidence(
+              label: '已写入记忆 · ${entry.source}',
+              source: 'memory',
+              detail: entry.text,
+            ),
+          );
+        case 'memory_search':
+          final query = '${args['query'] ?? ''}';
+          final hits = ctx.memoryStore.search(query);
+          final text = hits.isEmpty
+              ? '记忆库未命中。'
+              : jsonEncode([for (final h in hits) h.toJson()]);
+          return (
+            resultText: text,
+            evidence: AnyEvidence(
+              label: '已查 · 记忆 ${hits.length} 条',
+              source: 'memory',
+              detail: text,
+            ),
+          );
+        case 'memory_list':
+          final all = ctx.memoryStore.activeEntries;
+          final text = all.isEmpty
+              ? '记忆库为空。'
+              : jsonEncode([for (final h in all) h.toJson()]);
+          return (
+            resultText: text,
+            evidence: AnyEvidence(
+              label: '已查 · 记忆 ${all.length} 条',
+              source: 'memory',
+              detail: text,
+            ),
+          );
+        case 'memory_forget':
+          final match = '${args['match'] ?? ''}'.trim().toLowerCase();
+          final found = ctx.memoryStore.activeEntries.where((e) =>
+              e.id.toLowerCase() == match ||
+              e.text.toLowerCase().contains(match));
+          if (found.isEmpty) {
+            return (
+              resultText: '未找到匹配的记忆条目。',
+              evidence: const AnyEvidence(label: '未找到记忆', source: 'memory'),
+            );
+          }
+          final first = found.first;
+          await ctx.memoryStore.remove(first.id);
+          return (
+            resultText: '已删除记忆：${first.text}',
+            evidence: AnyEvidence(
+              label: '已删除记忆',
+              source: 'memory',
+              detail: first.text,
+            ),
+          );
+        case 'favorite_search':
+          final chat = ctx.chatStore;
+          if (chat == null) {
+            return (
+              resultText: '收藏夹未就绪。',
+              evidence: const AnyEvidence(label: '收藏夹不可用', source: 'favorite'),
+            );
+          }
+          final q = '${args['query'] ?? ''}'.trim().toLowerCase();
+          final hits = chat.notedMessages.where((m) {
+            if (q.isEmpty) return true;
+            return (m.note ?? '').toLowerCase().contains(q) ||
+                (m.textContent ?? '').toLowerCase().contains(q) ||
+                (m.fileName ?? '').toLowerCase().contains(q);
+          }).take(10).toList();
+          final text = hits.isEmpty
+              ? '收藏夹未命中。'
+              : jsonEncode([
+                  for (final m in hits)
+                    {
+                      'id': m.id,
+                      'note': m.note,
+                      'text': m.textContent ?? m.fileName ?? '',
+                      'time': m.timestamp.toIso8601String(),
+                    },
+                ]);
+          return (
+            resultText: text,
+            evidence: AnyEvidence(
+              label: '已查 · 收藏 ${hits.length} 条',
+              source: 'favorite',
+              detail: text,
+            ),
+          );
+        case 'favorite_read':
+          final m = ctx.chatStore?.messageById('${args['id'] ?? ''}');
+          if (m == null) {
+            return (
+              resultText: '未找到该收藏条目。',
+              evidence: const AnyEvidence(label: '未找到收藏', source: 'favorite'),
+            );
+          }
+          final text = jsonEncode({
+            'id': m.id,
+            'note': m.note,
+            'text': m.textContent ?? '',
+            'fileName': m.fileName,
+            'time': m.timestamp.toIso8601String(),
+          });
+          return (
+            resultText: text,
+            evidence: AnyEvidence(label: '已读 · 收藏详情', source: 'favorite', detail: text),
+          );
+        case 'chat_search':
+          final chat = ctx.chatStore;
+          if (chat == null) {
+            return (
+              resultText: '聊天记录未就绪。',
+              evidence: const AnyEvidence(label: '聊天记录不可用', source: 'chat'),
+            );
+          }
+          final q = '${args['query'] ?? ''}'.trim().toLowerCase();
+          final hits = <ChatMessage>[];
+          for (final id in chat.deviceIds) {
+            for (final m in chat.messagesOf(id)) {
+              if (q.isEmpty ||
+                  (m.textContent ?? '').toLowerCase().contains(q) ||
+                  (m.fileName ?? '').toLowerCase().contains(q)) {
+                hits.add(m);
+              }
+            }
+          }
+          hits.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+          final top = hits.take(10).toList();
+          final text = top.isEmpty
+              ? '聊天记录未命中。'
+              : jsonEncode([
+                  for (final m in top)
+                    {
+                      'deviceId': m.deviceId,
+                      'kind': m.kind.name,
+                      'text': m.textContent ?? m.fileName ?? '',
+                      'time': m.timestamp.toIso8601String(),
+                    },
+                ]);
+          return (
+            resultText: text,
+            evidence: AnyEvidence(
+              label: '已查 · 聊天 ${top.length} 条',
+              source: 'chat',
+              detail: text,
+            ),
+          );
+        case 'web_search':
+          final query = '${args['query'] ?? ''}'.trim();
+          if (!ctx.searchConfig.configured) {
+            return (
+              resultText: '未配置搜索 API，未联网核验。请明确告知用户未联网核验。',
+              evidence: AnyEvidence(
+                label: '未配置搜索 · 未联网核验',
+                source: 'web',
+                detail: query,
+              ),
+            );
+          }
+          final res = await webSearch(ctx.searchConfig, query);
+          return (
+            resultText: res,
+            evidence: AnyEvidence(
+              label: '已联网 · ${ctx.searchConfig.provider}',
+              source: 'web',
+              detail: '$query\n$res',
+            ),
+          );
+        case 'send_to_peer':
+        case 'pc_run_command':
+        case 'todo_clear_batch':
+        case 'memory_clear_batch':
+          final actionId = 'act-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}';
+          final summary = switch (name) {
+            'send_to_peer' => '发给「${args['peer'] ?? ''}」：${args['text'] ?? ''}',
+            'pc_run_command' => '运行命令：${args['command'] ?? ''}',
+            'todo_clear_batch' =>
+              args['scope'] == 'all' ? '清空全部待办' : '清空已完成待办',
+            _ => '清空全部长期记忆',
+          };
+          pendingActions.add(AnyPendingAction(
+            id: actionId,
+            toolName: name,
+            summary: summary,
+            args: args,
+          ));
+          return (
+            resultText: '已生成待确认卡片（等待用户点击确认）：$summary',
+            evidence: AnyEvidence(
+              label: '待确认 · $summary',
+              source: 'confirm',
+              detail: jsonEncode(args),
+            ),
+          );
+        default:
+          return (
+            resultText: '未知工具：$name',
+            evidence: AnyEvidence(label: '未知工具：$name', source: 'system'),
+          );
+      }
+    } catch (e) {
+      return (
+        resultText: '工具执行失败：$e',
+        evidence: AnyEvidence(label: '操作失败 · $name', source: 'error', detail: '$e'),
+      );
+    }
+  }
+
+  Future<Reminder?> _findTodo(ReminderStore store, String query) async {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return null;
+    final items = await store.pending();
+    for (final it in items) {
+      if ((it.id ?? '').toLowerCase() == q) return it;
+    }
+    for (final it in items) {
+      if (it.title.toLowerCase().contains(q)) return it;
+    }
+    return null;
+  }
+
+  /// 用户点击确认卡片后真正执行高风险操作。
+  Future<String> executePendingAction(
+    AnyPendingAction action,
+    AnyToolContext ctx,
+  ) async {
+    switch (action.toolName) {
+      case 'send_to_peer':
+        final fn = ctx.sendToPeer;
+        if (fn == null) throw StateError('当前未连接对端发送服务');
+        return fn('${action.args['peer'] ?? ''}', '${action.args['text'] ?? ''}');
+      case 'pc_run_command':
+        if (!Platform.isWindows) throw StateError('仅 Windows 端支持运行主机命令');
+        final cmd = '${action.args['command'] ?? ''}'.trim();
+        if (cmd.isEmpty) throw StateError('命令为空');
+        final result = await Process.run('powershell', ['-NoProfile', '-Command', cmd]);
+        final out = '${result.stdout}${result.stderr}'.trim();
+        return out.isEmpty ? '已执行（退出码 ${result.exitCode}）' : out;
+      case 'todo_clear_batch':
+        final items = await ctx.reminderStore.pending();
+        final onlyDone = action.args['scope'] != 'all';
+        var count = 0;
+        for (final it in items) {
+          if (!onlyDone || it.done) {
+            await ctx.reminderStore.delete(it);
+            count++;
+          }
+        }
+        return '已删除 $count 条待办';
+      case 'memory_clear_batch':
+        final count = await ctx.memoryStore.clearAll();
+        return '已清空 $count 条长期记忆';
+      default:
+        throw StateError('不支持的操作：${action.toolName}');
+    }
+  }
+}
+
+extension<T> on List<T> {
+  Iterable<T> takeLast(int count) =>
+      length <= count ? this : skip(length - count);
+}

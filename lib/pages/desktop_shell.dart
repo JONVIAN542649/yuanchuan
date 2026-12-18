@@ -788,7 +788,7 @@ class _RailState extends State<_Rail> {
       'ai' => _RailButton(
           icon: Icons.auto_awesome_outlined,
           activeIcon: Icons.auto_awesome,
-          tooltip: 'AI 助手',
+          tooltip: widget.appState.anyConfig.assistantName,
           selected: widget.pane == _Pane.ai,
           onTap: () => widget.onSelect(_Pane.ai),
         ),
