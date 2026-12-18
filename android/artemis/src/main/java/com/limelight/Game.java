@@ -3492,7 +3492,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 connecting = false;
                 if (httpConn != null && !isInputOnly && !isFinishing()) {
                     if (remoteCursorAppearance != null) remoteCursorAppearance.close();
-                    remoteCursorAppearance = new RemoteCursorAppearance(this, httpConn,
+                    remoteCursorAppearance = new RemoteCursorAppearance(Game.this, httpConn,
                             getIntent().getStringExtra(EXTRA_PC_UUID));
                     remoteCursorAppearance.detect();
                 }
