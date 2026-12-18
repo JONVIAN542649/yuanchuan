@@ -794,12 +794,12 @@ class AppState extends ChangeNotifier {
         await transferManager.close();
         return;
       }
-      chatStore.onFavoritesChanged = _scheduleFavoritesSync;
       transferManager.addListener(notifyListeners);
       // 聊天层挂在传输引擎上：启动后的新接收记录自动入会话。
       _chatStore = ChatStore(transferManager: transferManager);
       await chatStore.load();
       if (_disposed) return;
+      chatStore.onFavoritesChanged = _scheduleFavoritesSync;
       autoCopyReceived =
           (await SharedPreferences.getInstance()).getBool(_kAutoCopy) ?? true;
       transferManager.addListener(_onTransfersForAutoCopy);
