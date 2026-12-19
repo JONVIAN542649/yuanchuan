@@ -415,9 +415,10 @@ class _ChatPageState extends State<ChatPage> {
     return SizedBox(
       height: 52,
       child: devices.isEmpty
-          ? const Center(
+          // 修复：改用 context.subtle 之后这里不能再是 const（subtle 不是编译期常量）。
+          ? Center(
               child: Text('还没有配对设备，先到"设备"页完成配对',
-                  style: TextStyle(fontSize: 13, color: Color(0xFF71767B))),
+                  style: TextStyle(fontSize: 13, color: context.subtle)),
             )
           : ListView(
               scrollDirection: Axis.horizontal,
@@ -440,8 +441,9 @@ class _ChatPageState extends State<ChatPage> {
                             Container(
                               width: 8,
                               height: 8,
-                              decoration: const BoxDecoration(
-                                color: Color(0xFFE53935),
+                              // 修复：换成主题的危险色，不再写死红色数值。
+                              decoration: BoxDecoration(
+                                color: context.danger,
                                 shape: BoxShape.circle,
                               ),
                             ),
@@ -472,7 +474,7 @@ class _ChatPageState extends State<ChatPage> {
           Icon(
             device?.online == true ? Icons.chat_bubble_outline : Icons.link_off,
             size: 52,
-            color: const Color(0xFF8B98A5),
+            color: context.subtle,
           ),
           const SizedBox(height: 14),
           Text(
@@ -487,7 +489,7 @@ class _ChatPageState extends State<ChatPage> {
             device?.online == true
                 ? '发文字、图片、文件都直接到对方聊天框，自动接收'
                 : '设备暂时离线，发出的内容会在设备上线后自动续传',
-            style: const TextStyle(fontSize: 13, color: Color(0xFF71767B)),
+            style: TextStyle(fontSize: 13, color: context.subtle),
           ),
         ],
       ),
@@ -656,7 +658,9 @@ class _ChatPageState extends State<ChatPage> {
     final textColor = sending ? Colors.white : context.ink;
     final maxWidth = MediaQuery.of(context).size.width * 0.72;
     final note = message.note ?? '';
-    final subtle = const Color(0xFF8B98A5);
+    // 修复：这个灰色(#8B98A5)在白底上对比度约 2.9:1，低于常见的 4.5:1 可读性标准，
+    // 换成主题的 context.subtle（已经按双端配色方案调过对比度）。
+    final subtle = context.subtle;
     final bubble = Container(
       padding: message.kind == ChatKind.image && canOpenMessage(message)
           ? const EdgeInsets.all(4)
@@ -684,7 +688,7 @@ class _ChatPageState extends State<ChatPage> {
                     fontSize: 11.5,
                     color: message.status == ChatStatus.failed
                         ? Colors.red.shade400
-                        : (sending ? Colors.white70 : const Color(0xFF71767B)))),
+                        : (sending ? Colors.white70 : context.subtle))),
           ],
           if (message.active && record != null &&
               record.status == TransferStatus.transferring) ...[
@@ -708,7 +712,7 @@ class _ChatPageState extends State<ChatPage> {
                   '${formatBytes(speed)}/s${eta == null ? '' : ' · 剩余 $eta'}',
                   style: TextStyle(
                       fontSize: 10.5,
-                      color: sending ? Colors.white70 : const Color(0xFF71767B)),
+                      color: sending ? Colors.white70 : context.subtle),
                 ),
               ),
           ],
@@ -729,13 +733,20 @@ class _ChatPageState extends State<ChatPage> {
           Text(_timeLabel(message.timestamp),
               style: TextStyle(fontSize: 11, color: subtle)),
           if (_canCopy(message))
-            _metaButton(Icons.copy_rounded, '复制',
-                () => unawaited(_copyMessage(message))),
+            ...[
+              const SizedBox(width: 2),
+              _metaButton(Icons.copy_rounded, '复制',
+                  () => unawaited(_copyMessage(message))),
+            ],
           if (Platform.isAndroid &&
               message.kind != ChatKind.text &&
               localPathOf(message) != null)
-            _metaButton(Icons.download_rounded, '保存到手机',
-                () => unawaited(_download(message))),
+            ...[
+              const SizedBox(width: 2),
+              _metaButton(Icons.download_rounded, '保存到手机',
+                  () => unawaited(_download(message))),
+            ],
+          const SizedBox(width: 2),
           _metaButton(
               note.isEmpty ? Icons.bookmark_border_rounded : Icons.bookmark_rounded,
               note.isEmpty ? '备注' : '修改备注',
@@ -838,13 +849,15 @@ class _ChatPageState extends State<ChatPage> {
     return Tooltip(
       message: tooltip,
       child: InkWell(
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(8),
         onTap: onTap,
+        // 修复：原来 7/4 的内边距点击区域只有约 29×23dp，还挨在一起容易点错；
+        // 加大到接近 36dp 高，配合调用处新加的间距，不再互相顶在一起。
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           child: Icon(icon,
               size: 15,
-              color: active ? context.ink : const Color(0xFF8B98A5)),
+              color: active ? context.ink : context.subtle),
         ),
       ),
     );
@@ -971,7 +984,7 @@ class _ChatPageState extends State<ChatPage> {
               fontSize: 11,
               color: sendingSubtle(message.direction)
                   ? Colors.white70
-                  : const Color(0xFF71767B)),
+                  : context.subtle),
         ),
       ],
     );

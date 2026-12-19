@@ -205,7 +205,10 @@ class _SchedulePageState extends State<SchedulePage> {
       return Pressable(
         scale: 0.95,
         onTap: () => setState(() => _tab = value),
+        // 修复：原来 14/6 内边距点击区域约 30dp 高，加 ConstrainedBox 兜底最小 44dp。
         child: Container(
+          alignment: Alignment.center,
+          constraints: const BoxConstraints(minHeight: 44),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
           decoration: BoxDecoration(
             color: selected ? context.chip : Colors.transparent,
@@ -267,14 +270,9 @@ class _SchedulePageState extends State<SchedulePage> {
       padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
       child: Row(
         children: [
-          Text('课表',
-              style: TextStyle(
-                fontFamily: context.titleFont,
-                fontSize: 21,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.2,
-                color: context.ink,
-              )),
+          // 修复（审查反馈 8）：页面标题字号原来各页各写一个数字（20/21/24/18），
+          // 统一换成主题里的 pageTitleStyle。
+          Text('课表', style: context.pageTitleStyle),
           const Spacer(),
           if (embedded) ...[
             const SizedBox(width: 4),
@@ -317,10 +315,17 @@ class _SchedulePageState extends State<SchedulePage> {
     if (all.isEmpty) {
       return [
         SliverToBoxAdapter(
+          // 修复（审查反馈 11）：原来只有一行字说"点右上角"，却没给出按钮，统一换成
+          // EmptyState 组件，直接给一个能点的「教务导入」按钮。
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
-            child: Text('还没有课表：点右上角「教务导入」登录学校教务抓取，或导入 CSV / XLSX / ICS 文件',
-                style: TextStyle(fontSize: 14, color: context.subtle, height: 1.5)),
+            padding: const EdgeInsets.fromLTRB(0, 24, 0, 0),
+            child: EmptyState(
+              icon: Icons.calendar_month_outlined,
+              title: '还没有课表',
+              message: '登录学校教务抓取，或导入 CSV / XLSX / ICS 文件',
+              actionLabel: '教务导入',
+              onAction: _showEduImportGuide,
+            ),
           ),
         ),
       ];
@@ -391,7 +396,11 @@ class _SchedulePageState extends State<SchedulePage> {
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-          child: _WeekGrid(courses: filtered),
+          child: _WeekGrid(
+            courses: filtered,
+            startMonday: sem?.startMonday,
+            week: week,
+          ),
         ),
       ),
     ];
@@ -453,21 +462,25 @@ class _SchedulePageState extends State<SchedulePage> {
                   InkWell(
                     borderRadius: BorderRadius.circular(8),
                     onTap: () => _editSemesterStartMonday(context, sem),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 3),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '第1周周一 ${sem.startMonday.month}月${sem.startMonday.day}日',
-                            style: TextStyle(
-                                fontSize: 11.5, color: context.subtle),
-                          ),
-                          const SizedBox(width: 2),
-                          Icon(Icons.edit_outlined,
-                              size: 13, color: context.subtle),
-                        ],
+                    // 修复：原来 6/3 的内边距点击区域只有约 20dp 高，太容易点不中；
+                    // 用 ConstrainedBox 保证至少 44dp 高的点击区域，视觉上文字大小不变。
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '第1周周一 ${sem.startMonday.month}月${sem.startMonday.day}日',
+                              style: TextStyle(
+                                  fontSize: 11.5, color: context.subtle),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(Icons.edit_outlined,
+                                size: 13, color: context.subtle),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -661,15 +674,21 @@ class _SchedulePageState extends State<SchedulePage> {
 // T46 新增：网格周视图。左侧节次/时间轴 + 顶部周一到周日，课程按真实上课时间
 // 纵向定位、按时长拉伸高度，同一时间多门课左右并排不重叠。取代原来按天分组的纵向列表。
 class _WeekGrid extends StatelessWidget {
-  const _WeekGrid({required this.courses});
+  const _WeekGrid({required this.courses, this.startMonday, this.week});
 
   final List<ScheduleCourse> courses;
+  final DateTime? startMonday;
+  final int? week;
 
-  static const _axisWidth = 42.0;
-  static const _dayColumnWidth = 88.0;
-  static const _headerHeight = 30.0;
+  static const _axisWidth = 40.0;
+  static const _minDayColumnWidth = 46.0;
+  static const _headerHeight = 40.0;
   static const _pxPerMinute = 1.15;
 
+  // 修复（审查反馈）：原来列宽写死 42+88×7=658dp，手机屏 360-412dp 宽必须横向滑才能看到
+  // 周四以后；现在按 LayoutBuilder 给的实际宽度算列宽（最窄也保证 46dp，不够才退回横向
+  // 滚动）；表头加真实日期并高亮今天；课块只放课程名，点一下弹底部面板看时间和教室
+  // （原来只有 Tooltip，手机上点了没反应）；时间轴字号从 9.5 提到 10.5。
   @override
   Widget build(BuildContext context) {
     if (courses.isEmpty) {
@@ -679,6 +698,20 @@ class _WeekGrid extends StatelessWidget {
           child: Text('本周没有课', style: TextStyle(color: context.subtle)),
         ),
       );
+    }
+    final today = DateTime.now();
+    DateTime? weekMonday;
+    final sm = startMonday;
+    final wk = week;
+    if (sm != null && wk != null) {
+      weekMonday = DateTime(sm.year, sm.month, sm.day)
+          .add(Duration(days: (wk - 1) * 7));
+    }
+    bool isToday(int weekday) {
+      final wm = weekMonday;
+      if (wm == null) return false;
+      final d = wm.add(Duration(days: weekday - 1));
+      return d.year == today.year && d.month == today.month && d.day == today.day;
     }
     var minStart = 8 * 60;
     var maxEnd = 20 * 60;
@@ -693,92 +726,137 @@ class _WeekGrid extends StatelessWidget {
     for (final c in courses) {
       byDay.putIfAbsent(c.weekday, () => []).add(c);
     }
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: SizedBox(
-        width: _axisWidth + _dayColumnWidth * 7,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              height: _headerHeight,
-              child: Row(
-                children: [
-                  const SizedBox(width: _axisWidth),
-                  for (var d = 1; d <= 7; d++)
-                    SizedBox(
-                      width: _dayColumnWidth,
-                      child: Center(
-                        child: Text(weekdayNames[d - 1],
-                            style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: context.ink)),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            SizedBox(
-              height: gridHeight + 1,
-              child: Stack(
-                children: [
-                  for (var h = minStart; h <= maxEnd; h += 60)
-                    Positioned(
-                      top: (h - minStart) * _pxPerMinute,
-                      left: 0,
-                      right: 0,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SizedBox(
-                            width: _axisWidth,
-                            child: Transform.translate(
-                              offset: const Offset(0, -6),
-                              child: Text('${h ~/ 60}:00',
-                                  textAlign: TextAlign.right,
+    // 修复（审查反馈）：颜色原来按课程名字符编码求和分配，相邻课程容易撞成同一个颜色；
+    // 改成按课程第一次出现的顺序依次分配，撞色概率小很多。
+    final colorIndexOf = <String, int>{};
+    for (final c in courses) {
+      colorIndexOf.putIfAbsent(c.name, () => colorIndexOf.length);
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final available = constraints.maxWidth - _axisWidth;
+        final fitWidth = available / 7;
+        final dayColumnWidth =
+            fitWidth >= _minDayColumnWidth ? fitWidth : _minDayColumnWidth;
+        final needsScroll = dayColumnWidth > fitWidth;
+        final wm = weekMonday;
+        final grid = SizedBox(
+          width: _axisWidth + dayColumnWidth * 7,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                height: _headerHeight,
+                child: Row(
+                  children: [
+                    const SizedBox(width: _axisWidth),
+                    for (var d = 1; d <= 7; d++)
+                      Container(
+                        width: dayColumnWidth,
+                        decoration: isToday(d)
+                            ? BoxDecoration(
+                                color: context.accent.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(8),
+                              )
+                            : null,
+                        child: Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(weekdayNames[d - 1],
                                   style: TextStyle(
-                                      fontSize: 9.5, color: context.subtle)),
-                            ),
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: isToday(d)
+                                          ? context.accent
+                                          : context.ink)),
+                              if (wm != null)
+                                Text(
+                                  '${wm.add(Duration(days: d - 1)).month}/'
+                                  '${wm.add(Duration(days: d - 1)).day}',
+                                  style: TextStyle(
+                                      fontSize: 10,
+                                      color: isToday(d)
+                                          ? context.accent
+                                          : context.subtle),
+                                ),
+                            ],
                           ),
-                          Expanded(
-                              child:
-                                  Divider(height: 1, color: context.line)),
-                        ],
+                        ),
                       ),
-                    ),
-                  for (var d = 0; d <= 7; d++)
-                    Positioned(
-                      left: _axisWidth + d * _dayColumnWidth,
-                      top: 0,
-                      bottom: 0,
-                      child: Container(width: 1, color: context.line),
-                    ),
-                  for (var d = 1; d <= 7; d++)
-                    for (final c in byDay[d] ?? const <ScheduleCourse>[])
-                      Positioned(
-                        left: _axisWidth + (d - 1) * _dayColumnWidth + 2,
-                        width: _dayColumnWidth - 4,
-                        top: (c.start - minStart) * _pxPerMinute + 1,
-                        height:
-                            (c.end - c.start) * _pxPerMinute - 2,
-                        child: _CourseBlock(course: c),
-                      ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
-        ),
-      ),
+              SizedBox(
+                height: gridHeight + 1,
+                child: Stack(
+                  children: [
+                    for (var h = minStart; h <= maxEnd; h += 60)
+                      Positioned(
+                        top: (h - minStart) * _pxPerMinute,
+                        left: 0,
+                        right: 0,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              width: _axisWidth,
+                              child: Transform.translate(
+                                offset: const Offset(0, -6),
+                                child: Text('${h ~/ 60}:00',
+                                    textAlign: TextAlign.right,
+                                    style: TextStyle(
+                                        fontSize: 10.5, color: context.subtle)),
+                              ),
+                            ),
+                            Expanded(
+                                child:
+                                    Divider(height: 1, color: context.line)),
+                          ],
+                        ),
+                      ),
+                    for (var d = 0; d <= 7; d++)
+                      Positioned(
+                        left: _axisWidth + d * dayColumnWidth,
+                        top: 0,
+                        bottom: 0,
+                        child: Container(width: 1, color: context.line),
+                      ),
+                    for (var d = 1; d <= 7; d++)
+                      for (final c in byDay[d] ?? const <ScheduleCourse>[])
+                        Positioned(
+                          left: _axisWidth + (d - 1) * dayColumnWidth + 2,
+                          width: dayColumnWidth - 4,
+                          top: (c.start - minStart) * _pxPerMinute + 1,
+                          height: (c.end - c.start) * _pxPerMinute - 2,
+                          child: _CourseBlock(
+                              course: c, colorIndex: colorIndexOf[c.name]!),
+                        ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+        if (!needsScroll) return grid;
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: grid,
+        );
+      },
     );
   }
 }
 
-/// 网格里的单门课色块：颜色按课程名哈希固定，同一门课每周看着都是同一个颜色。
+/// 网格里的单门课色块：颜色按课程第一次出现的顺序分配（colorIndex 由 _WeekGrid 统一算好传
+/// 进来），同一门课固定一个颜色，相邻课程不容易撞色。
+/// 修复（审查反馈）：原来只有 Tooltip，手机上点了没反应；现在点一下弹底部面板看时间和
+/// 教室，色块本身只显示课程名，在变窄的列里不容易溢出。
 class _CourseBlock extends StatelessWidget {
-  const _CourseBlock({required this.course});
+  const _CourseBlock({required this.course, required this.colorIndex});
 
   final ScheduleCourse course;
+  final int colorIndex;
 
   static const _palette = [
     Color(0xFF5B8DEF), Color(0xFF2BB673), Color(0xFFF7A23B),
@@ -786,18 +864,68 @@ class _CourseBlock extends StatelessWidget {
     Color(0xFFE07B9B), Color(0xFF6E7F8D),
   ];
 
-  Color _colorFor(String name) {
-    final hash = name.codeUnits.fold<int>(0, (a, b) => a + b);
-    return _palette[hash % _palette.length];
+  void _showDetail(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(course.name,
+                  style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      color: ctx.ink)),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Icon(Icons.schedule_rounded, size: 16, color: ctx.subtle),
+                  const SizedBox(width: 6),
+                  Text(
+                      '${course.weekdayLabel} ${formatMinutes(course.start)}'
+                      '-${formatMinutes(course.end)}',
+                      style: TextStyle(fontSize: 13.5, color: ctx.ink)),
+                ],
+              ),
+              if (course.room.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Icon(Icons.room_outlined, size: 16, color: ctx.subtle),
+                    const SizedBox(width: 6),
+                    Text(course.room,
+                        style: TextStyle(fontSize: 13.5, color: ctx.ink)),
+                  ],
+                ),
+              ],
+              if (course.teacher.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Icon(Icons.person_outline_rounded,
+                        size: 16, color: ctx.subtle),
+                    const SizedBox(width: 6),
+                    Text(course.teacher,
+                        style: TextStyle(fontSize: 13.5, color: ctx.ink)),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final color = _colorFor(course.name);
-    return Tooltip(
-      message: '${course.name}\n'
-          '${formatMinutes(course.start)}-${formatMinutes(course.end)}'
-          '${course.room.isEmpty ? '' : '\n${course.room}'}',
+    final color = _palette[colorIndex % _palette.length];
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _showDetail(context),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
         decoration: BoxDecoration(
@@ -805,24 +933,13 @@ class _CourseBlock extends StatelessWidget {
           borderRadius: BorderRadius.circular(6),
           border: Border(left: BorderSide(color: color, width: 3)),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(course.name,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: context.ink)),
-            if (course.room.isNotEmpty)
-              Text(course.room,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 9.5, color: context.subtle)),
-          ],
-        ),
+        child: Text(course.name,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: context.ink)),
       ),
     );
   }

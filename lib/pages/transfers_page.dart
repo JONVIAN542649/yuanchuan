@@ -60,7 +60,7 @@ class TransfersPage extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.swap_vert,
-                                  size: 54, color: Color(0xFF8B98A5)),
+                                  size: 54, color: context.subtle),
                               SizedBox(height: 14),
                               Text('还没有传输记录',
                                   style: TextStyle(
@@ -70,7 +70,7 @@ class TransfersPage extends StatelessWidget {
                               SizedBox(height: 6),
                               Text('在“设备”页选择信任设备即可发送原文件',
                                   style: TextStyle(
-                                      fontSize: 13, color: Color(0xFF71767B))),
+                                      fontSize: 13, color: context.subtle)),
                             ],
                           ),
                         )
@@ -143,7 +143,7 @@ class _RecordCard extends StatelessWidget {
           receiving
               ? '取消后将删除已接收的不完整文件，不会在保存位置留下残缺文件。'
               : '取消后本次发送立即停止，对方的接收进度也会一并取消。',
-          style: const TextStyle(fontSize: 13.5, color: Color(0xFF71767B)),
+          style: TextStyle(fontSize: 13.5, color: context.subtle),
         ),
         actions: [
           TextButton(
@@ -236,8 +236,8 @@ class _RecordCard extends StatelessWidget {
                             '${sending ? '发送给' : '来自'} ${record.deviceName} · ${formatBytes(record.size)}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 12.5, color: Color(0xFF71767B))),
+                            style: TextStyle(
+                                fontSize: 12.5, color: context.subtle)),
                       ],
                     ),
                   ),
@@ -261,8 +261,8 @@ class _RecordCard extends StatelessWidget {
                     ' · ${(record.progress * 100).toStringAsFixed(1)}%'
                     '${speed == null ? '' : ' · ${formatBytes(speed)}/s'}'
                     '${eta == null ? '' : ' · 剩余 $eta'}',
-                    style: const TextStyle(
-                        fontSize: 12.5, color: Color(0xFF71767B))),
+                    style: TextStyle(
+                        fontSize: 12.5, color: context.subtle)),
               ],
               if (record.error != null) ...[
                 const SizedBox(height: 10),
@@ -295,8 +295,8 @@ class _RecordCard extends StatelessWidget {
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    const Icon(Icons.folder_open_outlined,
-                        size: 14, color: Color(0xFF71767B)),
+                    Icon(Icons.folder_open_outlined,
+                        size: 14, color: context.subtle),
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
@@ -305,8 +305,8 @@ class _RecordCard extends StatelessWidget {
                             : '保存位置：${record.savePath}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: Color(0xFF71767B), fontSize: 12.5),
+                        style: TextStyle(
+                            color: context.subtle, fontSize: 12.5),
                       ),
                     ),
                   ],
@@ -359,7 +359,7 @@ class _RecordCard extends StatelessWidget {
                         padding: EdgeInsets.symmetric(horizontal: 12),
                         child: Text('在发送端点“继续”即可续传',
                             style: TextStyle(
-                                color: Color(0xFF71767B), fontSize: 12.5)),
+                                color: context.subtle, fontSize: 12.5)),
                       ),
                     if (active || record.status == TransferStatus.paused)
                       TextButton.icon(

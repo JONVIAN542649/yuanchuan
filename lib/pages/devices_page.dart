@@ -194,7 +194,7 @@ class DevicesPage extends StatelessWidget {
                                   style: TextStyle(
                                       fontSize: 13,
                                       height: 1.4,
-                                      color: Color(0xFF71767B)),
+                                      color: context.subtle),
                                 ),
                               ],
                             ),
@@ -285,7 +285,7 @@ class DevicesPage extends StatelessWidget {
                         child: Column(
                           children: [
                             Icon(Icons.link_outlined,
-                                size: 48, color: Color(0xFF8B98A5)),
+                                size: 48, color: context.subtle),
                             SizedBox(height: 16),
                             Text('还没有配对设备',
                                 style: TextStyle(
@@ -296,7 +296,7 @@ class DevicesPage extends StatelessWidget {
                             Text('电脑显示二维码，手机扫一次；以后打开应用就会自动连接。',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
-                                    fontSize: 12.5, color: Color(0xFF71767B))),
+                                    fontSize: 12.5, color: context.subtle)),
                           ],
                         ),
                       ),
@@ -431,9 +431,9 @@ class _ChatComposerState extends State<_ChatComposer> {
               if (devices.length > 1)
                 Row(
                   children: [
-                    const Text('发送给',
+                    Text('发送给',
                         style:
-                            TextStyle(fontSize: 12, color: Color(0xFF71767B))),
+                            TextStyle(fontSize: 12, color: context.subtle)),
                     const SizedBox(width: 8),
                     DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
@@ -488,8 +488,8 @@ class _ChatComposerState extends State<_ChatComposer> {
                         hintText: target == null
                             ? '先配对设备，再发送文字或文件'
                             : '发送给 ${target.device.name}…',
-                        hintStyle: const TextStyle(
-                            fontSize: 13, color: Color(0xFF8B98A5)),
+                        hintStyle: TextStyle(
+                            fontSize: 13, color: context.subtle),
                         contentPadding: const EdgeInsets.symmetric(
                             horizontal: 2, vertical: 11),
                         border: OutlineInputBorder(
@@ -588,7 +588,7 @@ class _RoundComposerButton extends StatelessWidget {
                   fontSize: 23,
                   height: 1,
                   fontWeight: FontWeight.w500,
-                  color: enabled ? foreground : const Color(0xFF8B98A5),
+                  color: enabled ? foreground : context.subtle,
                 ),
               ),
             ),
@@ -974,7 +974,7 @@ class _ChatScreen extends StatelessWidget {
                       shape: BoxShape.circle,
                       color: device.online
                           ? AppColors.success
-                          : const Color(0xFF8B98A5),
+                          : context.subtle,
                     ),
                   ),
                 ],

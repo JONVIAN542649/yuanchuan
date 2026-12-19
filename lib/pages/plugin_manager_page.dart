@@ -112,14 +112,8 @@ class PluginManagerList extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(4, 14, 4, 12),
                 child: Row(
                   children: [
-                    Text('插件',
-                        style: TextStyle(
-                          fontFamily: context.titleFont,
-                          fontSize: 24,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.3,
-                          color: context.ink,
-                        )),
+                    // 修复（审查反馈 8）：标题字号跟其他页（课表 pageTitleStyle）统一。
+                    Text('插件', style: context.pageTitleStyle),
                     const HelpTip('隐藏只会把插件从列表拿掉，插件数据保留，已设待办仍有效。'),
                   ],
                 ),
@@ -128,9 +122,11 @@ class PluginManagerList extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 12, 4, 16),
                 child: Text(
+                  // 修复（审查反馈 11）：首页那个「插件」分组标题文字已经删掉了（T41），
+                  // 这句文案还在说"出现在首页「插件」下面"，对不上了，改成不依赖那个标题。
                   desktop
-                      ? '还没有添加插件。添加后会出现在左栏「插件」下面。'
-                      : '还没有添加插件。添加后会出现在首页「插件」下面。',
+                      ? '还没有添加插件。添加后会出现在左侧导航栏下面。'
+                      : '还没有添加插件。添加后会出现在首页会话列表下面，或头像上方的快捷栏（课表/待办）。',
                   style: TextStyle(fontSize: 13.5, color: context.subtle),
                 ),
               )

@@ -224,7 +224,13 @@ class _HomeTab extends StatelessWidget {
                         ? '还没有配对设备'
                         : online.isEmpty
                             ? '设备都不在线，消息会在上线后送达'
-                            : '${online.map((d) => d.device.name).join('、')} 在线',
+                            // 修复：设备一多，名字用顿号全拼在一起会挤成好几行；
+                            // 超过 2 台就只报第一个名字 + "等 N 台"，保持一行。
+                            : online.length <= 2
+                                ? '${online.map((d) => d.device.name).join('、')} 在线'
+                                : '${online.first.device.name} 等 ${online.length} 台在线',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 13.5, color: context.subtle),
                   ),
                 ),
@@ -450,6 +456,7 @@ class _BottomBar extends StatelessWidget {
                 child: _BarItem(
                   key: const ValueKey('nav-home'),
                   icon: Icons.home_outlined,
+                  activeIcon: Icons.home_rounded,
                   label: '首页',
                   selected: index == 0,
                   onTap: () => onSelect(0),
@@ -459,6 +466,7 @@ class _BottomBar extends StatelessWidget {
                 child: _BarItem(
                   key: const ValueKey('nav-ai'),
                   icon: Icons.auto_awesome_outlined,
+                  activeIcon: Icons.auto_awesome_rounded,
                   label: aiLabel,
                   selected: index == 1,
                   onTap: () => onSelect(1),
@@ -468,6 +476,7 @@ class _BottomBar extends StatelessWidget {
                 child: _BarItem(
                   key: const ValueKey('nav-plugins'),
                   icon: Icons.grid_view_outlined,
+                  activeIcon: Icons.grid_view_rounded,
                   label: '插件',
                   selected: index == 2,
                   onTap: () => onSelect(2),
@@ -485,36 +494,56 @@ class _BarItem extends StatelessWidget {
   const _BarItem({
     super.key,
     required this.icon,
+    this.activeIcon,
     required this.label,
     required this.selected,
     required this.onTap,
   });
 
   final IconData icon;
+  final IconData? activeIcon;
   final String label;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    // 选中靠颜色 + 字重区分；图标本身是线框，不加彩色方块背景。
+    // 修复：原来选中只靠颜色深浅 + 字重区分，黑白主题下基本看不出来；现在加一条选中下划线，
+    // 选中时图标换成实心版本，再补上读屏语义（按钮 + 是否已选中），色弱/读屏用户也能分清。
     final color = selected ? context.ink : context.subtle;
-    return Pressable(
-      scale: 0.94,
-      onTap: onTap,
-      child: SizedBox.expand(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 21, color: color),
-            const SizedBox(height: 3),
-            Text(label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: color,
-                )),
-          ],
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: Pressable(
+        scale: 0.94,
+        onTap: onTap,
+        child: SizedBox.expand(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(selected ? (activeIcon ?? icon) : icon, size: 21, color: color),
+              const SizedBox(height: 3),
+              Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: color,
+                  )),
+              const SizedBox(height: 2),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                width: selected ? 16 : 0,
+                height: 2.5,
+                decoration: BoxDecoration(
+                  color: context.accent,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

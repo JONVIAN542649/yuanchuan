@@ -46,6 +46,9 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   // T51 修复：聊天消息列表原来没用 SmoothScrollController，鼠标滚轮会一格一格硬跳。
   final _chatScroll = SmoothScrollController();
 
+  // 修复 CI 报错：_workMode 字段声明丢了，但全文件一直在用（_draftKey、_newWorkSession 等）。
+  // 助理模式是默认进入的模式，所以默认 false。
+  bool _workMode = false;
   String _activeSessionId = AnySessionStore.assistantId;
   AnyModelRef? _overrideModel;
   bool _busy = false;
@@ -600,7 +603,11 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                               _config.fullLabelForRef(ref)),
                                         ),
                                     ],
+                                    // 修复：胶囊原来只有 10/4 内边距，点击区域约 24dp 高，
+                                    // 容易点不中；用 ConstrainedBox 兜底最小 40dp。
                                     child: Container(
+                                      alignment: Alignment.center,
+                                      constraints: const BoxConstraints(minHeight: 40),
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 10, vertical: 4),
                                       decoration: BoxDecoration(
@@ -643,6 +650,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                       ),
                                   ],
                                   child: Container(
+                                    alignment: Alignment.center,
+                                    constraints: const BoxConstraints(minHeight: 40),
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 10, vertical: 4),
                                     decoration: BoxDecoration(

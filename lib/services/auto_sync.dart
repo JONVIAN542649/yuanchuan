@@ -331,21 +331,23 @@ class AutoSyncService with WidgetsBindingObserver {
       }
     }
     if (target == null) return;
+    // 修复 CI 报错：target 是 var（不是 final），在 null 检查之后还隔着一次 await 才用它，
+    // 不依赖跨 await 的类型提升是否生效，直接固定成一个不可变的非空局部变量更稳妥。
+    final resolvedTarget = target;
     // 截图/录屏都按“已同步”记一下，避免下载目录监听再发一遍。
     final size = file.lengthSync();
     await _seenMarked(syncKeyFor(path, size));
-    // P1-4 修复：目标设备离线，或发送过程中连接恰好断开时，不能直接丢——
-    // 统一走 _syncOrQueue 积压重试，等设备重新上线后由 flushBacklog 自动补传，
-    // 而不是像以前那样直接调 sendFiles，失败就永久丢失这张截图。
+    // P1-4 修复：目标设备离线，或发送过程中连接恰好断开时，不能直接丢——统一走 _syncOrQueue
+    // 积压重试，等设备重新上线后由 flushBacklog 自动补传，不是直接调 sendFiles 丢了就丢了。
     final targetIsOnline =
-        onlineDevices().any((d) => d.device.id == target.device.id);
+        onlineDevices().any((d) => d.device.id == resolvedTarget.device.id);
     if (!targetIsOnline) {
       await _syncOrQueue(path: path, size: size, isImage: chatKindIsImage(path));
       return;
     }
     try {
       await chatStore.sendFiles(
-        target,
+        resolvedTarget,
         [
           TransferItem(
             id: randomId(),

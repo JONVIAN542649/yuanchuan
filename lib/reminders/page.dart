@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 // ignore: deprecated_member_use
@@ -175,10 +176,37 @@ class _ReminderPageState extends State<ReminderPage> {
     try {
       await _store.delete(item);
       await _reload();
+      // 修复：删除待办原来点了立刻生效、无法撤销，跟清空课表要先确认不一致。
+      // 改成删完弹一条带"撤销"的提示，比弹确认框更顺手，也能反悔。
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('已删除待办：${item.title}'),
+            duration: const Duration(seconds: 4),
+            action: SnackBarAction(
+              label: '撤销',
+              onPressed: () => unawaited(_undoDelete(item)),
+            ),
+          ),
+        );
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('删除待办失败')),
+        );
+      }
+    }
+  }
+
+  Future<void> _undoDelete(Reminder item) async {
+    try {
+      await _store.create(item);
+      await _reload();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('撤销失败，待办恢复不了')),
         );
       }
     }

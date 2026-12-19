@@ -107,6 +107,30 @@ extension AppPalette on BuildContext {
   Color get chip => _p.chip;
   Color get chipHover => _p.chipHover;
 
+  /// 危险色：删除/错误/未读提醒这类强调红，深色模式下用稍亮的红避免看不清。
+  /// 修复：之前好几个页面各自写死 #E53935 这类红色，没有统一的危险色可用。
+  Color get danger => isDark ? const Color(0xFFFF6B6B) : const Color(0xFFE53935);
+
+  // 修复（审查反馈 8/9）：全项目字号有 237 处直接写的数字（24 种），圆角有 17 种，
+  // 页面标题在不同页分别是 20/21/24/18。这里定 5 档字号 + 2 档圆角作为统一规范，
+  // 新代码和逐步替换都用这几个，不再各自现写数字。
+  TextStyle get pageTitleStyle => TextStyle(
+      fontFamily: titleFont,
+      fontSize: 20,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.2,
+      color: ink);
+  TextStyle get sectionTitleStyle =>
+      TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ink);
+  TextStyle get bodyStyle => TextStyle(fontSize: 14, color: ink);
+  TextStyle get captionStyle => TextStyle(fontSize: 12, color: subtle);
+  TextStyle get tinyStyle => TextStyle(fontSize: 11, color: subtle);
+
+  /// 统一卡片圆角：常规卡片用 16，小胶囊/按钮用 12。全项目逐步替换掉散落的
+  /// BorderRadius.circular(12/16/22) 等写法时，优先用这两个。
+  BorderRadius get cardRadius => BorderRadius.circular(16);
+  BorderRadius get chipRadius => BorderRadius.circular(12);
+
   /// 点缀色：电脑是 Claude 的陶土橙，手机是 Grok 的黑 / 白。
   Color get accent => _p.accent;
 
@@ -271,9 +295,11 @@ ThemeData buildAppTheme(
         borderRadius: radius16,
         borderSide: BorderSide(color: line),
       ),
+      // 修复：聚焦态原来跟平时边框同色，看不出正在输入哪一框；
+      // 换成点缀色 + 加粗，一眼能看出当前输入框。
       focusedBorder: OutlineInputBorder(
         borderRadius: radius16,
-        borderSide: BorderSide(color: line),
+        borderSide: BorderSide(color: palette.accent, width: 1.6),
       ),
     ),
     chipTheme: ChipThemeData(
@@ -462,10 +488,21 @@ class _EntranceState extends State<Entrance>
     duration: const Duration(milliseconds: 520),
     value: widget.animate ? 0 : 1,
   );
+  bool _decided = false;
 
+  // 修复：原来列表每一行进场都会播放回弹动画，也不看系统有没有开"减弱动画"（无障碍设置）。
+  // 开了减弱动画就直接定格在终态，不播放这个动画；放到 didChangeDependencies 里判断，
+  // 因为 initState 阶段 MediaQuery 不一定能稳定取到。
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_decided) return;
+    _decided = true;
+    final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (reduceMotion) {
+      _controller.value = 1;
+      return;
+    }
     if (widget.animate) {
       Future<void>.delayed(widget.delay, () {
         if (mounted) _controller.forward();
@@ -573,6 +610,64 @@ class DeviceAvatar extends StatelessWidget {
           // gaplessPlayback：换图/重建时保留上一帧，不会先空白再出现。
           : Image.memory(data,
               fit: BoxFit.cover, gaplessPlayback: true, width: size, height: size),
+    );
+  }
+}
+
+
+/// 统一空状态组件（审查反馈 11）：图标 + 标题 + 可选说明 + 可选按钮。
+/// 之前各页各写一套（待办的最完整，课表只有一行字连按钮都没给），统一成这一个，
+/// 之后新页面的空状态/出错态都用它，出错时传 onRetry 就会带「重试」按钮。
+class EmptyState extends StatelessWidget {
+  const EmptyState({
+    required this.icon,
+    required this.title,
+    this.message,
+    this.actionLabel,
+    this.onAction,
+    this.onRetry,
+    super.key,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? message;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 40, color: context.subtle),
+            const SizedBox(height: 14),
+            Text(title,
+                textAlign: TextAlign.center, style: context.sectionTitleStyle),
+            if (message != null) ...[
+              const SizedBox(height: 6),
+              Text(message!,
+                  textAlign: TextAlign.center, style: context.captionStyle),
+            ],
+            if (onAction != null && actionLabel != null) ...[
+              const SizedBox(height: 16),
+              FilledButton(onPressed: onAction, child: Text(actionLabel!)),
+            ],
+            if (onRetry != null) ...[
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('重试'),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

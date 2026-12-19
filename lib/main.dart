@@ -3,6 +3,8 @@ import 'dart:async';
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+// 修复 CI 报错：PointerDeviceKind 显式从手势库导入，不依赖 material.dart 是否间接导出它。
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 // 桌面端给无边框的小窗补上 8px 透明缩放手柄。
@@ -123,7 +125,11 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
               if ((zoom - 1.0).abs() < 0.001) {
                 appView = MediaQuery(
                   data: media.copyWith(
-                    textScaler: TextScaler.linear(fontScale),
+                    // 修复：原来直接拿 fontScale 整个替换系统字号缩放，相当于手机系统里调的
+                    // "超大字体"对原传完全无效。改成叠加：系统比例 × 应用自己的字号倍率，
+                    // 再夹一个上下限防止两个缩放叠在一起把排版挤爆。
+                    textScaler: TextScaler.linear(
+                        (media.textScaler.scale(1) * fontScale).clamp(0.7, 2.2)),
                   ),
                   child: child!,
                 );
@@ -139,7 +145,8 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
                         padding: media.padding / zoom,
                         viewPadding: media.viewPadding / zoom,
                         viewInsets: media.viewInsets / zoom,
-                        textScaler: TextScaler.linear(fontScale),
+                        textScaler: TextScaler.linear(
+                            (media.textScaler.scale(1) * fontScale).clamp(0.7, 2.2)),
                       ),
                       child: FittedBox(
                         fit: BoxFit.fill,
