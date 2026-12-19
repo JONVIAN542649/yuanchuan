@@ -281,4 +281,178 @@ void main() {
     expect(missing.evidence.single.label, contains('未找到待办'));
     mem.dispose();
   });
+
+  test('AnyHarness：思考强度随请求真实发送、附件进入消息、内置免费搜索解析', () async {
+    final memDir = await Directory.systemTemp.createTemp('any_opt_mem_');
+    final todoDir = await Directory.systemTemp.createTemp('any_opt_todo_');
+    addTearDown(() => memDir.delete(recursive: true));
+    addTearDown(() => todoDir.delete(recursive: true));
+    final now = DateTime(2026, 12, 19, 10);
+    final mem = AnyMemoryStore(localDeviceId: 'pc', directory: memDir, now: () => now);
+    await mem.load();
+    final todos = WindowsReminders(directory: todoDir, now: () => now, alert: (_) async {});
+    addTearDown(todos.stop);
+    Map<String, dynamic>? captured;
+    final ctx = AnyToolContext(
+      reminderStore: todos,
+      memoryStore: mem,
+      searchConfig: const AnySearchConfig(provider: 'builtin'),
+      now: () => now,
+    );
+    const provider = AnyProvider(
+      id: 'p1',
+      presetId: 'openai',
+      name: 'Mock',
+      baseUrl: 'https://example.invalid/v1',
+      apiKey: 'k',
+      models: ['m'],
+    );
+    final harness = AnyHarness(
+      completion: (p, m, req, {onDelta}) async {
+        captured = Map<String, dynamic>.from(req);
+        return {'role': 'assistant', 'content': '收到'};
+      },
+    );
+    await harness.runTurn(
+      provider: provider,
+      modelId: 'm',
+      assistantName: 'Any',
+      workMode: true,
+      history: const [],
+      userText: '分析这份资料',
+      ctx: ctx,
+      reasoningEffort: 'high',
+      attachments: const [
+        AnyAttachment(name: '笔记.txt', text: '附件正文123'),
+        AnyAttachment(
+            name: 'pic.png',
+            dataUrl: 'data:image/png;base64,QUFB',
+            isImage: true),
+      ],
+    );
+    expect(captured?['reasoning_effort'], 'high');
+    final msgs = captured?['messages'] as List;
+    final last = msgs.last as Map;
+    final content = last['content'];
+    expect(content, isA<List>());
+    expect(jsonEncode(content), contains('附件正文123'));
+    expect(jsonEncode(content), contains('data:image/png;base64,QUFB'));
+    await harness.runTurn(
+      provider: provider,
+      modelId: 'm',
+      assistantName: 'Any',
+      workMode: false,
+      history: const [],
+      userText: '你好',
+      ctx: ctx,
+    );
+    expect(captured!.containsKey('reasoning_effort'), isFalse);
+
+    expect(const AnySearchConfig(provider: 'builtin').configured, isTrue);
+    const bingHtml = r'<ol><li class="b_algo"><h2><a href="https://example.com/a">示例标题</a></h2><p>示例摘要 &amp; 内容</p></li></ol>';
+    final parsed = parseBuiltinSearchHtml(bingHtml);
+    expect(parsed.single['title'], '示例标题');
+    expect(parsed.single['url'], 'https://example.com/a');
+    expect(parsed.single['snippet'], '示例摘要 & 内容');
+    const ddgHtml = r'<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fb">DDG 标题</a><a class="result__snippet">DDG 摘要</a>';
+    final parsedDdg = parseBuiltinSearchHtml(ddgHtml);
+    expect(parsedDdg.single['url'], 'https://example.org/b');
+    expect(parsedDdg.single['snippet'], 'DDG 摘要');
+    mem.dispose();
+  });
+
+  test('AnyHarness 工作区文件工具：写/列/读/搜，路径穿越被拒绝', () async {
+    final memDir = await Directory.systemTemp.createTemp('any_file_mem_');
+    final todoDir = await Directory.systemTemp.createTemp('any_file_todo_');
+    final workDir = await Directory.systemTemp.createTemp('any_workspace_');
+    addTearDown(() => memDir.delete(recursive: true));
+    addTearDown(() => todoDir.delete(recursive: true));
+    addTearDown(() => workDir.delete(recursive: true));
+    final now = DateTime(2026, 12, 19, 10);
+    final mem = AnyMemoryStore(localDeviceId: 'pc', directory: memDir, now: () => now);
+    await mem.load();
+    final todos = WindowsReminders(directory: todoDir, now: () => now, alert: (_) async {});
+    addTearDown(todos.stop);
+    final ctx = AnyToolContext(
+      reminderStore: todos,
+      memoryStore: mem,
+      searchConfig: const AnySearchConfig(),
+      now: () => now,
+      workspaceDir: workDir.path,
+    );
+    const provider = AnyProvider(
+      id: 'p1',
+      presetId: 'openai',
+      name: 'Mock',
+      baseUrl: 'https://example.invalid/v1',
+      apiKey: 'k',
+      models: ['m'],
+    );
+    Future<AnyTurnResult> call(String tool, Map<String, dynamic> args) async {
+      var step = 0;
+      final harness = AnyHarness(
+        completion: (p, m, req, {onDelta}) async {
+          step++;
+          if (step == 1) {
+            return {
+              'role': 'assistant',
+              'content': '',
+              'tool_calls': [
+                {
+                  'id': 'c1',
+                  'type': 'function',
+                  'function': {'name': tool, 'arguments': jsonEncode(args)},
+                }
+              ],
+            };
+          }
+          return {'role': 'assistant', 'content': '完成'};
+        },
+      );
+      return harness.runTurn(
+        provider: provider,
+        modelId: 'm',
+        assistantName: 'Any',
+        workMode: true,
+        history: const [],
+        userText: '工作',
+        ctx: ctx,
+      );
+    }
+
+    final wrote = await call('file_write', {
+      'path': 'docs/周报.md',
+      'content': '本周完成：Any 工作区与双端协作。',
+    });
+    expect(wrote.evidence.single.label, contains('已写入'));
+    expect(File('${workDir.path}/docs/周报.md').readAsStringSync(),
+        contains('Any 工作区'));
+
+    final listed = await call('file_list', {});
+    expect(listed.evidence.single.detail, contains('docs/'));
+
+    final read = await call('file_read', {'path': 'docs/周报.md', 'maxChars': 1000});
+    expect(read.evidence.single.detail, 'docs/周报.md');
+    final searched = await call('file_search', {'query': '双端协作'});
+    expect(searched.evidence.single.detail, contains('docs/周报.md'));
+
+    final escaped = await call('file_write', {'path': '../evil.txt', 'content': 'x'});
+    expect(escaped.evidence.single.label, contains('失败'));
+    expect(File('${workDir.parent.path}/evil.txt').existsSync(), isFalse);
+    mem.dispose();
+  });
+
+  test('供应商展示名：不再显示「已迁移接口」，改用域名或预设名', () {
+    expect(friendlyProviderNameForUrl('https://maas-api.cn-xyz/v1'), 'maas-api.cn-xyz');
+    expect(friendlyProviderNameForUrl('https://api.deepseek.com/v1'), 'DeepSeek');
+    const legacy = AnyProvider(
+      id: 'migrated-legacy',
+      presetId: 'custom',
+      name: '已迁移接口',
+      baseUrl: 'https://maas-api.cn-xyz/v1',
+      apiKey: 'k',
+      models: ['spark'],
+    );
+    expect(displayProviderName(legacy), 'maas-api.cn-xyz');
+  });
 }

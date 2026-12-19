@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -15,6 +16,7 @@ import '../models/transfer_models.dart';
 import '../reminders/page.dart';
 import '../services/app_state.dart';
 import '../services/chat_store.dart';
+import '../services/composite_clipboard.dart';
 import '../services/plugin_registry.dart';
 import '../services/speed_monitor.dart';
 import '../services/update_service.dart';
@@ -2003,9 +2005,45 @@ class _DesktopChatState extends State<DesktopChat> {
       for (final message in messages)
         if (message.kind == ChatKind.text) message.textContent ?? '',
     ];
+    final hasText = texts.any((text) => text.trim().isNotEmpty);
+    final hasMedia = messages.any((message) => message.kind != ChatKind.text);
     try {
-      // 剪贴板一次只能放一种：有文字就放文字（文件以文件名列出），全是文件就放文件。
-      if (texts.isNotEmpty) {
+      if (Platform.isWindows && hasText && hasMedia) {
+        final segments = <ClipboardSegment>[];
+        for (final message in messages) {
+          if (message.kind == ChatKind.text) {
+            final text = message.textContent ?? '';
+            if (text.isNotEmpty) segments.add(ClipboardSegment.text(text));
+            continue;
+          }
+          final path = localPathOf(message);
+          final name = message.fileName ?? '文件';
+          if (message.kind == ChatKind.image && path != null) {
+            final file = File(path);
+            if (file.existsSync() && file.lengthSync() <= 1500 * 1024) {
+              final mime = mimeForImagePath(name);
+              segments.add(ClipboardSegment.image(
+                dataUrl: 'data:$mime;base64,${base64Encode(file.readAsBytesSync())}',
+                name: name,
+                localPath: path,
+              ));
+              continue;
+            }
+          }
+          segments.add(ClipboardSegment.file(name: name, path: path));
+        }
+        await WindowPresenter.copyCompositeToClipboard(
+          buildCompositeHtmlFragment(segments),
+          buildCompositePlainText(segments),
+        );
+        final used = [
+          for (final message in messages)
+            if (message.kind != ChatKind.text && localPathOf(message) != null)
+              localPathOf(message)!,
+        ];
+        if (used.isNotEmpty) app.markFilesUsed(used);
+        _toast('已复制图文混排 ${messages.length} 条');
+      } else if (hasText) {
         final buffer = StringBuffer();
         for (final message in messages) {
           if (buffer.isNotEmpty) buffer.writeln();
@@ -2014,11 +2052,12 @@ class _DesktopChatState extends State<DesktopChat> {
               : '[${message.fileName ?? '文件'}]');
         }
         await Clipboard.setData(ClipboardData(text: buffer.toString()));
+        _toast('已复制 ${messages.length} 条');
       } else if (files.isNotEmpty) {
         await WindowPresenter.copyFilesToClipboard(files);
         app.markFilesUsed(files);
+        _toast('已复制 ${messages.length} 条');
       }
-      _toast('已复制 ${messages.length} 条');
       setState(_selected.clear);
     } catch (error) {
       _toast('复制失败：$error');

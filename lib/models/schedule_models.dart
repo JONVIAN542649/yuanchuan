@@ -48,7 +48,13 @@ class ScheduleCourse {
     required this.start,
     required this.end,
     required this.room,
+    List<int> weeks = const [],
+    this.teacher = '',
+    this.credits = 0,
+    this.note = '',
   })  : assert(weekday >= 1 && weekday <= 7),
+        weeks = List.unmodifiable(
+            (weeks.where((w) => w > 0).toSet().toList()..sort())),
         id = scheduleCourseId(name, weekday, start, end, room);
 
   final String id;
@@ -66,6 +72,20 @@ class ScheduleCourse {
   /// 教室 / 上课地点；空字符串表示未填。
   final String room;
 
+  /// 上课周次（如 [1,2,3,5]）；空列表 = 全部周次。
+  final List<int> weeks;
+
+  /// 任课教师。
+  final String teacher;
+
+  /// 学分。
+  final double credits;
+
+  /// 备注（如单双周说明、课程类别）。
+  final String note;
+
+  bool inWeek(int week) => weeks.isEmpty || weeks.contains(week);
+
   String get weekdayLabel => weekdayNames[weekday - 1];
   String get timeLabel => '${formatMinutes(start)}–${formatMinutes(end)}';
 
@@ -75,6 +95,10 @@ class ScheduleCourse {
         'start': start,
         'end': end,
         'room': room,
+        if (weeks.isNotEmpty) 'weeks': weeks,
+        if (teacher.isNotEmpty) 'teacher': teacher,
+        if (credits != 0) 'credits': credits,
+        if (note.isNotEmpty) 'note': note,
       };
 
   static ScheduleCourse? fromJson(Object? raw) {
@@ -88,12 +112,21 @@ class ScheduleCourse {
     if (weekday is! int || weekday < 1 || weekday > 7) return null;
     if (start is! int || end is! int) return null;
     if (start < 0 || end > 24 * 60 || start >= end) return null;
+    final weeks = <int>[
+      if (raw['weeks'] is List)
+        for (final w in raw['weeks'] as List)
+          if (w is int && w > 0) w,
+    ];
     return ScheduleCourse(
       name: name.trim(),
       weekday: weekday,
       start: start,
       end: end,
       room: room is String ? room.trim() : '',
+      weeks: weeks,
+      teacher: raw['teacher'] is String ? (raw['teacher'] as String).trim() : '',
+      credits: raw['credits'] is num ? (raw['credits'] as num).toDouble() : 0,
+      note: raw['note'] is String ? (raw['note'] as String).trim() : '',
     );
   }
 
@@ -127,6 +160,165 @@ class ScheduleImportResult {
   String get summary => total == 0
       ? '课表已清空'
       : '导入 $total 门课（新增 $added、移除 $removed、未变 $unchanged）';
+}
+
+/// 学期信息：第几学期、第 1 周周一日期与总周数。
+class SemesterMeta {
+  const SemesterMeta({
+    required this.name,
+    required this.startMonday,
+    this.totalWeeks = 20,
+  });
+
+  final String name;
+  final DateTime startMonday;
+  final int totalWeeks;
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'startMonday': startMonday.toIso8601String(),
+        'totalWeeks': totalWeeks,
+      };
+
+  static SemesterMeta? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final name = raw['name'];
+    final start = raw['startMonday'] is String
+        ? DateTime.tryParse(raw['startMonday'] as String)
+        : null;
+    if (name is! String || name.trim().isEmpty || start == null) return null;
+    final total = raw['totalWeeks'];
+    return SemesterMeta(
+      name: name.trim(),
+      startMonday: DateTime(start.year, start.month, start.day),
+      totalWeeks: total is int && total > 0 ? total : 20,
+    );
+  }
+}
+
+/// 考试安排条目。
+class ExamItem {
+  const ExamItem({
+    required this.course,
+    required this.date,
+    this.start = 9 * 60,
+    this.end = 11 * 60,
+    this.room = '',
+    this.seat = '',
+    this.note = '',
+  });
+
+  final String course;
+  final DateTime date;
+  final int start;
+  final int end;
+  final String room;
+  final String seat;
+  final String note;
+
+  String get dateLabel =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+  String get timeLabel => '${formatMinutes(start)}–${formatMinutes(end)}';
+
+  Map<String, dynamic> toJson() => {
+        'course': course,
+        'date': date.toIso8601String(),
+        'start': start,
+        'end': end,
+        'room': room,
+        'seat': seat,
+        'note': note,
+      };
+
+  static ExamItem? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final course = raw['course'];
+    final dateRaw = raw['date'];
+    if (course is! String || course.trim().isEmpty) return null;
+    final date =
+        dateRaw is String ? DateTime.tryParse(dateRaw) : null;
+    if (date == null) return null;
+    int minutes(Object? value, int fallback) {
+      if (value is int) return value.clamp(0, 24 * 60 - 1);
+      if (value is String) {
+        final parsed = ScheduleParser.parseClock(value);
+        if (parsed != null) return parsed;
+      }
+      return fallback;
+    }
+
+    final start = minutes(raw['start'], 9 * 60);
+    final end = minutes(raw['end'], 11 * 60);
+    return ExamItem(
+      course: course.trim(),
+      date: DateTime(date.year, date.month, date.day),
+      start: start,
+      end: end > start ? end : start + 60,
+      room: raw['room'] is String ? (raw['room'] as String).trim() : '',
+      seat: raw['seat'] is String ? (raw['seat'] as String).trim() : '',
+      note: raw['note'] is String ? (raw['note'] as String).trim() : '',
+    );
+  }
+}
+
+/// 成绩条目。
+class GradeItem {
+  const GradeItem({
+    required this.course,
+    this.term = '',
+    this.credits = 0,
+    this.score = 0,
+    this.gpa = 0,
+    this.category = '',
+  });
+
+  final String course;
+  final String term;
+  final double credits;
+  final double score;
+  final double gpa;
+  final String category;
+
+  Map<String, dynamic> toJson() => {
+        'course': course,
+        'term': term,
+        'credits': credits,
+        'score': score,
+        'gpa': gpa,
+        'category': category,
+      };
+
+  static GradeItem? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final course = raw['course'];
+    if (course is! String || course.trim().isEmpty) return null;
+    double number(Object? value) {
+      if (value is num) return value.toDouble();
+      if (value is String) return double.tryParse(value.trim()) ?? 0;
+      return 0;
+    }
+
+    return GradeItem(
+      course: course.trim(),
+      term: raw['term'] is String ? (raw['term'] as String).trim() : '',
+      credits: number(raw['credits']),
+      score: number(raw['score']),
+      gpa: number(raw['gpa']),
+      category: raw['category'] is String ? (raw['category'] as String).trim() : '',
+    );
+  }
+}
+
+/// 默认展示的教学周：第 1 周从 [startMonday] 起算，周日 20:00 及以后自动预览下一周，
+/// 结果钳位在 1..totalWeeks。
+int defaultDisplayWeek(DateTime now, DateTime startMonday, int totalWeeks) {
+  final total = totalWeeks < 1 ? 1 : totalWeeks;
+  final startUtc = DateTime.utc(startMonday.year, startMonday.month, startMonday.day);
+  final todayUtc = DateTime.utc(now.year, now.month, now.day);
+  final days = todayUtc.difference(startUtc).inDays;
+  var week = days < 0 ? 1 : days ~/ 7 + 1;
+  if (now.weekday == DateTime.sunday && now.hour >= 20) week += 1;
+  return week.clamp(1, total);
 }
 
 /// 课表导入解析：CSV / TSV / 分号分隔，带表头。

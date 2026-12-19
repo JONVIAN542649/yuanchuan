@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import '../models/chat_models.dart';
 import '../models/schedule_models.dart';
 import '../reminders/time_parser.dart' show resolveTime;
@@ -19,6 +21,21 @@ typedef AnyCompletionFn = Future<Map<String, dynamic>> Function(
   void Function(String delta)? onDelta,
 });
 
+/// 随当前这一轮用户消息一起发送的附件（不写进二进制历史）。
+class AnyAttachment {
+  const AnyAttachment({
+    required this.name,
+    this.text,
+    this.dataUrl,
+    this.isImage = false,
+  });
+
+  final String name;
+  final String? text;
+  final String? dataUrl;
+  final bool isImage;
+}
+
 /// Tool 宿主上下文：把 Any 接到真实的本地 Store 与局域网能力。
 class AnyToolContext {
   AnyToolContext({
@@ -30,6 +47,7 @@ class AnyToolContext {
     this.sendToPeer,
     this.listPeers,
     this.now,
+    this.workspaceDir,
   });
 
   final ReminderStore reminderStore;
@@ -41,7 +59,14 @@ class AnyToolContext {
   final List<String> Function()? listPeers;
   final DateTime Function()? now;
 
+  /// 工作区目录；为空时退回系统临时目录下的 YuanChuanAnyWorkspace。
+  final String? workspaceDir;
+
   DateTime currentTime() => (now ?? DateTime.now)();
+
+  String get effectiveWorkspaceDir =>
+      workspaceDir ??
+      '${Directory.systemTemp.path}${Platform.pathSeparator}YuanChuanAnyWorkspace';
 }
 
 class AnyTurnResult {
@@ -293,6 +318,8 @@ Future<String> performWebSearch(AnySearchConfig config, String query) async {
             if (r is Map)
               {'title': r['title'], 'url': r['url'], 'snippet': r['content']},
         ]);
+      case 'builtin':
+        return await _builtinFreeSearch(client, q);
       default:
         return '未配置搜索 API，未联网核验。';
     }
@@ -301,6 +328,142 @@ Future<String> performWebSearch(AnySearchConfig config, String query) async {
   } finally {
     client.close(force: true);
   }
+}
+
+/// 免费内置网页搜索：免 Key、免付费，先必应后 DuckDuckGo，解析公开结果页。
+Future<String> _builtinFreeSearch(HttpClient client, String q) async {
+  final engines = [
+    Uri.parse('https://www.bing.com/search').replace(
+        queryParameters: {'q': q, 'setlang': 'zh-hans', 'count': '8'}),
+    Uri.parse('https://html.duckduckgo.com/html/')
+        .replace(queryParameters: {'q': q}),
+  ];
+  for (final uri in engines) {
+    try {
+      final req = await client.getUrl(uri);
+      req.followRedirects = true;
+      req.headers.set(HttpHeaders.userAgentHeader,
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36');
+      req.headers.set(HttpHeaders.acceptHeader,
+          'text/html,application/xhtml+xml');
+      final resp = await req.close().timeout(const Duration(seconds: 15));
+      if (resp.statusCode != 200) {
+        await resp.drain<void>();
+        continue;
+      }
+      final html = await _readCapped(resp, 1024 * 1024);
+      final items = parseBuiltinSearchHtml(html);
+      if (items.isNotEmpty) return jsonEncode(items.take(6).toList());
+    } catch (_) {}
+  }
+  return '免费搜索未返回结果（可能被网络拦截或需要验证），未联网核验。';
+}
+
+/// 解析免费搜索返回的 HTML（必应 / DuckDuckGo 公开结果页）。
+List<Map<String, String>> parseBuiltinSearchHtml(String html) {
+  final bing = _parseBingSearchHtml(html);
+  if (bing.isNotEmpty) return bing;
+  return _parseDuckDuckGoSearchHtml(html);
+}
+
+List<Map<String, String>> _parseBingSearchHtml(String html) {
+  final out = <Map<String, String>>[];
+  final blockPattern = RegExp(
+    r'<li[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>(.*?)</li>',
+    caseSensitive: false,
+    dotAll: true,
+  );
+  final linkPattern = RegExp(
+    r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+    caseSensitive: false,
+    dotAll: true,
+  );
+  final snippetPattern = RegExp(r'<p[^>]*>(.*?)</p>',
+      caseSensitive: false, dotAll: true);
+  for (final block in blockPattern.allMatches(html)) {
+    final body = block.group(1) ?? '';
+    final link = linkPattern.firstMatch(body);
+    if (link == null) continue;
+    final title = _cleanSearchHtml(link.group(2) ?? '');
+    final url = _resolveSearchUrl(link.group(1) ?? '');
+    if (title.isEmpty || url.isEmpty) continue;
+    final snippet =
+        _cleanSearchHtml(snippetPattern.firstMatch(body)?.group(1) ?? '');
+    out.add({'title': title, 'url': url, 'snippet': snippet});
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+List<Map<String, String>> _parseDuckDuckGoSearchHtml(String html) {
+  final out = <Map<String, String>>[];
+  final linkPattern = RegExp(
+    r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+    caseSensitive: false,
+    dotAll: true,
+  );
+  final snippetPattern = RegExp(
+    r'class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div)>',
+    caseSensitive: false,
+    dotAll: true,
+  );
+  final snippets = [for (final m in snippetPattern.allMatches(html)) m.group(1) ?? ''];
+  var index = 0;
+  for (final link in linkPattern.allMatches(html)) {
+    final title = _cleanSearchHtml(link.group(2) ?? '');
+    final url = _resolveSearchUrl(link.group(1) ?? '');
+    if (title.isEmpty || url.isEmpty) {
+      index++;
+      continue;
+    }
+    final snippet = index < snippets.length ? _cleanSearchHtml(snippets[index]) : '';
+    out.add({'title': title, 'url': url, 'snippet': snippet});
+    index++;
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+String _cleanSearchHtml(String raw) {
+  final noTags = raw.replaceAll(RegExp(r'<[^>]+>'), ' ');
+  return noTags
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&apos;', "'")
+      .replaceAll(RegExp(r'&#(x?[0-9a-fA-F]+);'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+String _resolveSearchUrl(String raw) {
+  var value = raw.trim();
+  if (value.isEmpty) return '';
+  try {
+    if (value.startsWith('//')) value = 'https:$value';
+    var uri = Uri.parse(value);
+    if (uri.host.toLowerCase().contains('duckduckgo.com')) {
+      final target = uri.queryParameters['uddg'];
+      if (target != null && target.isNotEmpty) {
+        uri = Uri.parse(target);
+        value = uri.toString();
+      }
+    }
+    if (uri.host.toLowerCase().contains('bing.com') &&
+        uri.path.startsWith('/ck/')) {
+      final u = uri.queryParameters['u'];
+      if (u != null && u.startsWith('a1')) {
+        final encoded = u.substring(2);
+        final padded = encoded + '=' * ((4 - encoded.length % 4) % 4);
+        final decoded = utf8.decode(base64Url.decode(padded));
+        value = decoded;
+      }
+    }
+  } catch (_) {}
+  return value;
 }
 
 List<Map<String, dynamic>> anyToolSchemas() => [
@@ -344,12 +507,13 @@ List<Map<String, dynamic>> anyToolSchemas() => [
       ),
       _fnTool(
         'schedule_query',
-        '查询本地课表。scope 可选 today / tomorrow / week / all。',
+        '查询本地课表。scope 可选 today / tomorrow / week（当前教学周）/ all；week 可选指定教学周。',
         {
           'scope': {
             'type': 'string',
             'enum': ['today', 'tomorrow', 'week', 'all'],
           },
+          'week': {'type': 'integer', 'description': '可选：查看第几教学周'},
         },
       ),
       _fnTool('exam_query', '查询本地考试安排（未导入时如实告知）。', {}),
@@ -423,6 +587,32 @@ List<Map<String, dynamic>> anyToolSchemas() => [
         {
           'query': {'type': 'string'},
         },
+        required: const ['query'],
+      ),
+      _fnTool(
+        'file_list',
+        '列出工作区目录中的文件与子目录（工作区是本机安全沙箱目录）。',
+        {'path': {'type': 'string', 'description': '相对工作区的子目录，默认根目录'}},
+      ),
+      _fnTool(
+        'file_read',
+        '读取工作区内的文本文件内容。',
+        {
+          'path': {'type': 'string'},
+          'maxChars': {'type': 'integer', 'description': '最多返回字符数，默认 8000'},
+        },
+        required: const ['path'],
+      ),
+      _fnTool(
+        'file_write',
+        '在工作区内新建或覆盖一个文本文件（父目录自动创建）。',
+        {'path': {'type': 'string'}, 'content': {'type': 'string'}},
+        required: const ['path', 'content'],
+      ),
+      _fnTool(
+        'file_search',
+        '按文件名或文本内容在工作区中搜索文件。',
+        {'query': {'type': 'string'}},
         required: const ['query'],
       ),
       _fnTool(
@@ -520,6 +710,10 @@ class AnyHarness {
 
 当前长期记忆（CORE.md 摘要）：
 $memLines
+
+工作区（file_list / file_read / file_write / file_search 的沙箱根目录）：
+${ctx.effectiveWorkspaceDir}
+工作模式下可用来读写文件完成实际任务；Windows 电脑端还可用 pc_run_command（需确认卡片）。
 ''';
   }
 
@@ -532,7 +726,34 @@ $memLines
     required String userText,
     required AnyToolContext ctx,
     void Function(String delta)? onDelta,
+    String reasoningEffort = 'auto',
+    List<AnyAttachment> attachments = const [],
   }) async {
+    var effectiveUserText = userText;
+    final textAttachments = [
+      for (final a in attachments)
+        if (!a.isImage && (a.text ?? '').isNotEmpty) a,
+    ];
+    if (textAttachments.isNotEmpty) {
+      final appendix = textAttachments
+          .map((a) => '[附件 ${a.name}]\n${a.text}')
+          .join('\n\n');
+      effectiveUserText = '$effectiveUserText\n\n$appendix';
+    }
+    final imageAttachments = [
+      for (final a in attachments)
+        if (a.isImage && (a.dataUrl ?? '').isNotEmpty) a,
+    ];
+    final Object userContent = imageAttachments.isEmpty
+        ? effectiveUserText
+        : <Map<String, dynamic>>[
+            {'type': 'text', 'text': effectiveUserText},
+            for (final a in imageAttachments)
+              {
+                'type': 'image_url',
+                'image_url': {'url': a.dataUrl},
+              },
+          ];
     final messages = <Map<String, dynamic>>[
       {
         'role': 'system',
@@ -544,7 +765,7 @@ $memLines
       },
       for (final m in history.takeLast(16))
         {'role': m.role, 'content': m.content},
-      {'role': 'user', 'content': userText},
+      {'role': 'user', 'content': userContent},
     ];
     final tools = anyToolSchemas();
     final evidence = <AnyEvidence>[];
@@ -552,14 +773,16 @@ $memLines
     var finalContent = '';
 
     for (var step = 0; step < maxSteps; step++) {
+      final request = <String, dynamic>{
+        'messages': messages,
+        'tools': tools,
+        'tool_choice': 'auto',
+        if (reasoningEffort != 'auto') 'reasoning_effort': reasoningEffort,
+      };
       final reply = await completion(
         provider,
         modelId,
-        {
-          'messages': messages,
-          'tools': tools,
-          'tool_choice': 'auto',
-        },
+        request,
         onDelta: step == 0 ? onDelta : null,
       );
       final rawCalls = reply['tool_calls'];
@@ -764,32 +987,68 @@ $memLines
           final now = ctx.currentTime().toLocal();
           final today = now.weekday;
           final tomorrow = today == 7 ? 1 : today + 1;
-          final filtered = switch (scope) {
+          int? weekNum = args['week'] is int ? args['week'] as int : null;
+          if (weekNum == null && (scope == 'week' || scope == 'all')) {
+            final sem = store.semester;
+            if (sem != null) {
+              weekNum = defaultDisplayWeek(now, sem.startMonday, sem.totalWeeks);
+            }
+          }
+          var filtered = switch (scope) {
             'today' => store.courses.where((c) => c.weekday == today).toList(),
             'tomorrow' =>
               store.courses.where((c) => c.weekday == tomorrow).toList(),
-            _ => store.courses,
+            _ => store.courses.toList(),
           };
+          if (weekNum != null) {
+            filtered = filtered.where((c) => c.inWeek(weekNum!)).toList();
+          }
           final text = filtered.isEmpty
               ? '该范围（$scope）无课。'
               : jsonEncode([for (final c in filtered) c.toJson()]);
           return (
             resultText: text,
             evidence: AnyEvidence(
-              label: '已查 · 课表（$scope，${filtered.length} 节）',
+              label: '已查 · 课表（$scope${weekNum != null ? '，第$weekNum周' : ''}，${filtered.length} 节）',
               source: 'schedule',
               detail: text,
             ),
           );
         case 'exam_query':
+          final store = ctx.scheduleStore;
+          final exams = store?.exams ?? const [];
+          if (exams.isEmpty) {
+            return (
+              resultText: '本地尚未导入考试安排。',
+              evidence: const AnyEvidence(label: '已查 · 考试（未导入）', source: 'exam'),
+            );
+          }
+          final text = jsonEncode([for (final e in exams) e.toJson()]);
           return (
-            resultText: '本地尚未导入考试安排（将在教务导入功能上线后支持）。',
-            evidence: const AnyEvidence(label: '已查 · 考试（未导入）', source: 'exam'),
+            resultText: text,
+            evidence: AnyEvidence(
+              label: '已查 · 考试 ${exams.length} 场',
+              source: 'exam',
+              detail: text,
+            ),
           );
         case 'grade_query':
+          final store = ctx.scheduleStore;
+          final grades = store?.grades ?? const [];
+          if (grades.isEmpty) {
+            return (
+              resultText: '本地尚未导入成绩。',
+              evidence: const AnyEvidence(label: '已查 · 成绩（未导入）', source: 'grade'),
+            );
+          }
+          final text = jsonEncode([for (final g in grades) g.toJson()]);
           return (
-            resultText: '本地尚未导入成绩（将在教务导入功能上线后支持）。',
-            evidence: const AnyEvidence(label: '已查 · 成绩（未导入）', source: 'grade'),
+            resultText: text,
+            evidence: AnyEvidence(
+              label: '已查 · 成绩 ${grades.length} 门',
+              source: 'grade',
+              detail: text,
+            ),
           );
         case 'memory_write':
           final text = '${args['text'] ?? ''}';
@@ -957,14 +1216,25 @@ $memLines
             );
           }
           final res = await webSearch(ctx.searchConfig, query);
+          final providerLabel = ctx.searchConfig.provider == 'builtin'
+              ? '内置免费'
+              : ctx.searchConfig.provider;
           return (
             resultText: res,
             evidence: AnyEvidence(
-              label: '已联网 · ${ctx.searchConfig.provider}',
+              label: '已联网 · $providerLabel',
               source: 'web',
               detail: '$query\n$res',
             ),
           );
+        case 'file_list':
+          return _fileList(ctx, '${args['path'] ?? ''}');
+        case 'file_read':
+          return _fileRead(ctx, '${args['path'] ?? ''}', args['maxChars']);
+        case 'file_write':
+          return _fileWrite(ctx, '${args['path'] ?? ''}', '${args['content'] ?? ''}');
+        case 'file_search':
+          return _fileSearch(ctx, '${args['query'] ?? ''}');
         case 'send_to_peer':
         case 'pc_run_command':
         case 'todo_clear_batch':
@@ -1003,6 +1273,146 @@ $memLines
         evidence: AnyEvidence(label: '操作失败 · $name', source: 'error', detail: '$e'),
       );
     }
+  }
+
+  String _resolveWorkspacePath(String root, String raw) {
+    final cleaned = raw.trim().replaceAll('\\', '/');
+    if (cleaned.startsWith('/') || RegExp(r'^[A-Za-z]:').hasMatch(cleaned)) {
+      throw const FormatException('请使用工作区内的相对路径');
+    }
+    final segments =
+        cleaned.split('/').where((s) => s.isNotEmpty && s != '.').toList();
+    if (segments.contains('..')) {
+      throw const FormatException('路径不能包含 ..');
+    }
+    return p.joinAll([root, ...segments]);
+  }
+
+  ({String resultText, AnyEvidence evidence}) _fileList(
+      AnyToolContext ctx, String rel) {
+    final root = ctx.effectiveWorkspaceDir;
+    final dir = Directory(rel.trim().isEmpty
+        ? root
+        : _resolveWorkspacePath(root, rel));
+    if (!dir.existsSync()) {
+      return (
+        resultText: '目录不存在：$rel（工作区：$root）',
+        evidence: AnyEvidence(label: '未找到目录', source: 'file', detail: '$root / $rel'),
+      );
+    }
+    final entries = dir.listSync()..sort((a, b) => a.path.compareTo(b.path));
+    final lines = <String>[];
+    for (final item in entries.take(200)) {
+      final name = p.basename(item.path);
+      if (item is Directory) {
+        lines.add('$name/');
+      } else if (item is File) {
+        lines.add('$name  (${item.lengthSync()} B)');
+      }
+    }
+    final text = lines.isEmpty ? '目录为空：$root' : lines.join('\n');
+    return (
+      resultText: text,
+      evidence: AnyEvidence(label: '已查 · 工作区文件 ${lines.length} 项', source: 'file', detail: text),
+    );
+  }
+
+  ({String resultText, AnyEvidence evidence}) _fileRead(
+      AnyToolContext ctx, String rel, Object? maxCharsArg) {
+    final root = ctx.effectiveWorkspaceDir;
+    final path = _resolveWorkspacePath(root, rel);
+    final file = File(path);
+    if (!file.existsSync()) {
+      return (
+        resultText: '文件不存在：$rel',
+        evidence: AnyEvidence(label: '未找到文件', source: 'file', detail: rel),
+      );
+    }
+    final bytes = file.readAsBytesSync();
+    if (bytes.length > 512 * 1024) {
+      return (
+        resultText: '文件超过 512KB，暂不直接读取：$rel',
+        evidence: AnyEvidence(label: '文件过大 · 未读取', source: 'file', detail: rel),
+      );
+    }
+    final maxChars = maxCharsArg is int
+        ? maxCharsArg.clamp(500, 20000)
+        : 8000;
+    var text = utf8.decode(bytes, allowMalformed: true);
+    if (text.length > maxChars) {
+      text = '${text.substring(0, maxChars)}\n…（已截断，共 ${bytes.length} 字节）';
+    }
+    return (
+      resultText: text,
+      evidence: AnyEvidence(label: '已读 · 工作区文件', source: 'file', detail: rel),
+    );
+  }
+
+  ({String resultText, AnyEvidence evidence}) _fileWrite(
+      AnyToolContext ctx, String rel, String content) {
+    if (rel.trim().isEmpty) throw const FormatException('缺少文件路径');
+    if (content.length > 200000) {
+      return (
+        resultText: '内容超过 200000 字符上限，未写入。',
+        evidence: const AnyEvidence(label: '文件写入失败', source: 'file'),
+      );
+    }
+    final root = ctx.effectiveWorkspaceDir;
+    final path = _resolveWorkspacePath(root, rel);
+    final file = File(path);
+    file.parent.createSync(recursive: true);
+    file.writeAsStringSync(content, flush: true);
+    final info = '已写入 $rel（${content.length} 字符）';
+    return (
+      resultText: info,
+      evidence: AnyEvidence(label: '已写入 · 工作区文件', source: 'file', detail: info),
+    );
+  }
+
+  ({String resultText, AnyEvidence evidence}) _fileSearch(
+      AnyToolContext ctx, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) throw const FormatException('搜索词为空');
+    final root = ctx.effectiveWorkspaceDir;
+    final dir = Directory(root);
+    if (!dir.existsSync()) {
+      return (
+        resultText: '工作区为空。',
+        evidence: const AnyEvidence(label: '未找到文件', source: 'file'),
+      );
+    }
+    final matches = <String>[];
+    var scanned = 0;
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+      if (entity is! File) continue;
+      if (++scanned > 400) break;
+      final rel = p.relative(entity.path, from: root).replaceAll('\\', '/');
+      if (rel.toLowerCase().contains(q)) {
+        matches.add(rel);
+        if (matches.length >= 20) break;
+        continue;
+      }
+      if (entity.lengthSync() > 256 * 1024) continue;
+      try {
+        final text = entity.readAsStringSync();
+        final idx = text.toLowerCase().indexOf(q);
+        if (idx >= 0) {
+          final start = idx > 40 ? idx - 40 : 0;
+          final end = (idx + q.length + 40).clamp(0, text.length);
+          matches.add('$rel: …${text.substring(start, end).replaceAll('\n', ' ')}…');
+          if (matches.length >= 20) break;
+        }
+      } catch (_) {}
+    }
+    final text = matches.isEmpty ? '工作区内没有匹配「$query」的文件。' : matches.join('\n');
+    return (
+      resultText: text,
+      evidence: AnyEvidence(
+        label: '已查 · 工作区搜索 ${matches.length} 条',
+        source: 'file',
+        detail: text,
+      ),
+    );
   }
 
   Future<Reminder?> _findTodo(ReminderStore store, String query) async {

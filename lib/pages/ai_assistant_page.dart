@@ -1,8 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
+import '../models/transfer_models.dart';
 import '../reminders/store.dart';
 import '../services/any_config.dart';
 import '../services/any_harness.dart';
@@ -39,6 +44,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   AnyModelRef? _overrideModel;
   bool _busy = false;
   String _streamingText = '';
+  final List<AnyAttachment> _attachments = [];
 
   AnyConfigStore get _config => widget.appState.anyConfig;
   AnySessionStore get _sessions => widget.appState.anySessions;
@@ -60,6 +66,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         chatStore: widget.appState.maybeChatStore,
         sendToPeer: widget.appState.sendTextByPeerQuery,
         listPeers: () => [for (final d in widget.appState.devices) d.device.name],
+        workspaceDir: widget.appState.anyWorkspaceDir,
       );
 
   @override
@@ -77,10 +84,102 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
 
   void _restoreDraft() {
     final text = widget.appState.draftStore.read(_draftKey);
+    // 只在文本真正变化时才覆盖，避免光标被重置到最后一行。
+    if (_input.text == text) return;
     _input.value = TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
     );
+  }
+
+  Future<void> _newWorkSession() async {
+    if (_busy) return;
+    await widget.appState.draftStore.flush();
+    final created = await _sessions.createWorkSession();
+    if (!mounted) return;
+    setState(() {
+      _workMode = true;
+      _activeSessionId = created.id;
+      _overrideModel = null;
+    });
+    _restoreDraft();
+  }
+
+  static const _textExtensions = {
+    'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'yaml', 'yml', 'xml',
+    'html', 'htm', 'log', 'dart', 'py', 'js', 'ts', 'java', 'kt', 'c', 'cpp',
+    'h', 'go', 'rs', 'sh', 'bat', 'ps1', 'sql', 'ini', 'conf', 'toml', 'tex',
+  };
+  static const _imageExtensions = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'};
+
+  Future<List<int>> _readAttachmentBytes(
+      TransferItem item, int maxBytes) async {
+    if (item.data != null) return item.data!;
+    final path = item.path;
+    if (path != null) {
+      final file = File(path);
+      final length = await file.length();
+      if (length > maxBytes) throw StateError('文件过大');
+      return file.readAsBytes();
+    }
+    final gateway = widget.appState.gateway;
+    final builder = BytesBuilder();
+    var offset = 0;
+    while (true) {
+      final chunk = await gateway.readChunk(item, offset, 32 * 1024);
+      if (chunk.isEmpty) break;
+      builder.add(chunk);
+      offset += chunk.length;
+      if (offset > maxBytes) throw StateError('文件过大');
+    }
+    return builder.takeBytes();
+  }
+
+  Future<void> _pickAttachments() async {
+    if (_busy) return;
+    final items = await widget.appState.gateway.pickFiles();
+    for (final item in items) {
+      try {
+        final ext = p.extension(item.name).replaceFirst('.', '').toLowerCase();
+        if (_imageExtensions.contains(ext)) {
+          final mime = const {
+            'jpg': 'image/jpeg',
+            'jpeg': 'image/jpeg',
+            'png': 'image/png',
+            'gif': 'image/gif',
+            'webp': 'image/webp',
+            'bmp': 'image/bmp',
+          }[ext]!;
+          final bytes = await _readAttachmentBytes(item, 1200 * 1024);
+          final attachment = AnyAttachment(
+            name: item.name,
+            dataUrl: 'data:$mime;base64,${base64Encode(bytes)}',
+            isImage: true,
+          );
+          if (mounted) setState(() => _attachments.add(attachment));
+        } else if (_textExtensions.contains(ext) || item.isText) {
+          final bytes = await _readAttachmentBytes(item, 512 * 1024);
+          var text = utf8.decode(bytes, allowMalformed: true);
+          if (text.length > 12000) {
+            text = '${text.substring(0, 12000)}\n…（已截断）';
+          }
+          final attachment = AnyAttachment(name: item.name, text: text);
+          if (mounted) setState(() => _attachments.add(attachment));
+        } else {
+          final bytes = await _readAttachmentBytes(item, 64 * 1024);
+          final attachment = AnyAttachment(
+            name: item.name,
+            text: '（二进制文件，未读取内容，大小约 ${bytes.length} 字节）',
+          );
+          if (mounted) setState(() => _attachments.add(attachment));
+        }
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('添加附件失败（${item.name}）：$error')));
+        }
+      }
+    }
   }
 
   Future<void> _switchMode(bool workMode) async {
@@ -147,19 +246,24 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
 
   Future<void> _send() async {
     final text = _input.text.trim();
-    if (_busy || text.isEmpty) return;
+    if (_busy || (text.isEmpty && _attachments.isEmpty)) return;
     final resolved = _currentModel();
     final sessionId = _workMode ? _activeSessionId : AnySessionStore.assistantId;
     final now = DateTime.now();
+    final attachments = List<AnyAttachment>.of(_attachments);
 
     _input.clear();
+    setState(_attachments.clear);
     widget.appState.draftStore.clear(_draftKey);
+    final displayText = attachments.isEmpty
+        ? text
+        : '$text${text.isEmpty ? '' : '\n'}${attachments.map((a) => '[附件] ${a.name}').join('\n')}';
     await _sessions.appendMessage(
       sessionId,
       AnyChatMessage(
         id: 'u-${now.microsecondsSinceEpoch}',
         role: 'user',
-        content: text,
+        content: displayText,
         timestamp: now,
       ),
     );
@@ -194,6 +298,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         history: prior,
         userText: text,
         ctx: _toolContext,
+        reasoningEffort: _config.reasoningEffort,
+        attachments: attachments,
         onDelta: (delta) {
           if (mounted) setState(() => _streamingText += delta);
         },
@@ -279,10 +385,38 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         final resolved = _currentModel();
 
         final header = Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+          padding: const EdgeInsets.fromLTRB(6, 8, 6, 6),
           child: Row(
             children: [
-              // 左侧：模式切换 / 工作模式会话列表
+              // 工作模式：左上角为对话列表（三根渐短横杠）+ 新建对话；助理模式不显示。
+              if (_workMode) ...[
+                IconButton(
+                  tooltip: '工作对话列表',
+                  onPressed: _openWorkSessions,
+                  icon: const _WorkListIcon(),
+                ),
+                IconButton(
+                  tooltip: '新建对话',
+                  onPressed: _busy ? null : _newWorkSession,
+                  icon: Icon(Icons.add_comment_outlined, color: context.ink),
+                ),
+              ],
+              Expanded(
+                child: Center(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: context.titleFont,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: context.ink,
+                    ),
+                  ),
+                ),
+              ),
+              // 右上角：模式切换胶囊（助理/工作），位于设置图标左边。
               PopupMenuButton<String>(
                 tooltip: '切换模式',
                 onSelected: (value) {
@@ -335,21 +469,6 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                       Icon(Icons.arrow_drop_down_rounded,
                           size: 16, color: context.subtle),
                     ],
-                  ),
-                ),
-              ),
-              Expanded(
-                child: Center(
-                  child: Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: context.titleFont,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
-                      color: context.ink,
-                    ),
                   ),
                 ),
               ),
@@ -478,12 +597,44 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                               ),
                             ),
                           ),
+                        if (_attachments.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: [
+                                for (var i = 0; i < _attachments.length; i++)
+                                  InputChip(
+                                    avatar: Icon(
+                                      _attachments[i].isImage
+                                          ? Icons.image_outlined
+                                          : Icons.attach_file_rounded,
+                                      size: 15,
+                                    ),
+                                    label: Text(
+                                      _attachments[i].name,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    onDeleted: _busy
+                                        ? null
+                                        : () => setState(
+                                            () => _attachments.removeAt(i)),
+                                  ),
+                              ],
+                            ),
+                          ),
                         Row(
                           children: [
+                            IconButton(
+                              tooltip: '添加附件',
+                              onPressed: _busy ? null : _pickAttachments,
+                              icon: Icon(Icons.attach_file_rounded,
+                                  color: context.subtle),
+                            ),
                             Expanded(
                               child: TextField(
                                 controller: _input,
-                                maxLength: 4000,
                                 minLines: 1,
                                 maxLines: 5,
                                 onChanged: (value) => widget.appState.draftStore
@@ -530,6 +681,34 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         if (widget.embedded) return body;
         return Scaffold(backgroundColor: context.canvas, body: body);
       },
+    );
+  }
+}
+
+/// 工作模式左上角的对话列表图标：三根逐渐缩短的横杠。
+class _WorkListIcon extends StatelessWidget {
+  const _WorkListIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    Widget bar(double width) => Container(
+          width: width,
+          height: 2.2,
+          margin: const EdgeInsets.symmetric(vertical: 1.7),
+          decoration: BoxDecoration(
+            color: context.ink,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        );
+    return SizedBox(
+      width: 24,
+      height: 24,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [bar(20), bar(14), bar(8)],
+        ),
+      ),
     );
   }
 }

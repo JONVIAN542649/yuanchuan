@@ -176,6 +176,26 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                     ),
                     const SizedBox(height: 12),
                     _CardSection(
+                      title: '思考强度',
+                      child: DropdownButtonFormField<String>(
+                        key: ValueKey('reasoning-${cfg.reasoningEffort}'),
+                        initialValue: cfg.reasoningEffort,
+                        decoration: const InputDecoration(
+                          labelText: '推理强度（真实随请求发送 reasoning_effort）',
+                        ),
+                        items: [
+                          for (final option in anyReasoningEffortOptions)
+                            DropdownMenuItem(
+                              value: option.$1,
+                              child: Text(option.$2),
+                            ),
+                        ],
+                        onChanged: (value) => unawaited(
+                            cfg.setReasoningEffort(value ?? 'auto')),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    _CardSection(
                       title: '供应商（OpenAI 兼容）',
                       trailing: FilledButton.tonalIcon(
                         onPressed: () => _addOrEditProvider(),
@@ -196,7 +216,7 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                                   ListTile(
                                     contentPadding: EdgeInsets.zero,
                                     title: Text(
-                                      p.name,
+                                      displayProviderName(p),
                                       style: TextStyle(
                                         fontWeight: FontWeight.w600,
                                         color: context.ink,
@@ -246,6 +266,9 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                             items: const [
                               DropdownMenuItem(value: 'none', child: Text('不使用')),
                               DropdownMenuItem(
+                                  value: 'builtin',
+                                  child: Text('内置免费（必应 / DuckDuckGo）')),
+                              DropdownMenuItem(
                                   value: 'tavily', child: Text('Tavily')),
                               DropdownMenuItem(value: 'exa', child: Text('Exa')),
                               DropdownMenuItem(
@@ -268,6 +291,7 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                             ),
                           ],
                           if (_searchProvider != 'none' &&
+                              _searchProvider != 'builtin' &&
                               _searchProvider != 'searxng') ...[
                             const SizedBox(height: 10),
                             TextField(
@@ -284,7 +308,9 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                             children: [
                               Expanded(
                                 child: Text(
-                                  '未配置时，查外部资料会明确告知“未联网核验”。',
+                                  _searchProvider == 'builtin'
+                                      ? '免费，无需 API Key；先必应后 DuckDuckGo 自动回退。'
+                                      : '未配置时，查外部资料会明确告知“未联网核验”。',
                                   style: TextStyle(
                                     fontSize: 12,
                                     color: context.subtle,
@@ -469,7 +495,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     final e = widget.existing;
     _presetId = e?.presetId ?? 'deepseek';
     final preset = presetById(_presetId);
-    _nameController = TextEditingController(text: e?.name ?? preset.label);
+    _nameController =
+        TextEditingController(text: e == null ? preset.label : displayProviderName(e));
     _urlController = TextEditingController(text: e?.baseUrl ?? preset.baseUrl);
     _keyController = TextEditingController(text: e?.apiKey ?? '');
     _manualModelController = TextEditingController();
@@ -557,7 +584,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       id: id,
       presetId: _presetId,
       name: _nameController.text.trim().isEmpty
-          ? preset.label
+          ? friendlyProviderNameForUrl(base)
           : _nameController.text.trim(),
       baseUrl: base,
       apiKey: key,

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
@@ -37,6 +38,7 @@ import 'sound_service.dart';
 import 'transfer_manager.dart';
 import 'tray_service.dart';
 import 'update_service.dart';
+import 'composite_clipboard.dart';
 import 'window_presenter.dart';
 
 /// 应用根导航；接收确认弹窗从任意形态（完整窗/小窗）弹出时使用。
@@ -164,6 +166,11 @@ class AppState extends ChangeNotifier {
   final AnyConfigStore anyConfig = AnyConfigStore();
   final AnySessionStore anySessions = AnySessionStore();
   AnyMemoryStore? _anyMemory;
+  String? _anyWorkspaceDir;
+
+  /// Any 工作模式的文件工作区（应用文档目录下的 YuanChuanAnyWorkspace）。
+  String? get anyWorkspaceDir => _anyWorkspaceDir;
+
   AnyMemoryStore get anyMemory =>
       _anyMemory ??= AnyMemoryStore(localDeviceId: identityService.identity.id);
   TransferManager? _transferManager;
@@ -807,6 +814,13 @@ class AppState extends ChangeNotifier {
       final identity = await identityService.load();
       _anyMemory = AnyMemoryStore(localDeviceId: identity.id);
       await _anyMemory!.load();
+      try {
+        final docs = await getApplicationDocumentsDirectory();
+        final workDir = Directory(
+            '${docs.path}${Platform.pathSeparator}YuanChuanAnyWorkspace');
+        await workDir.create(recursive: true);
+        _anyWorkspaceDir = workDir.path;
+      } catch (_) {}
       if (_disposed) return;
       await deviceStore.load();
       if (_disposed) return;
@@ -837,6 +851,21 @@ class AppState extends ChangeNotifier {
         applySchedule: (peer, data) => scheduleStore.merge(peer, data),
         readMemory: (_) => anyMemory.payload(),
         applyMemory: (_, data) => anyMemory.merge(data),
+        applyCompositeClipboard: Platform.isWindows
+            ? (peer, segments) async {
+                final parsed = <ClipboardSegment>[
+                  for (final raw in segments)
+                    if (ClipboardSegment.fromJson(raw) case final segment?)
+                      segment,
+                ];
+                if (parsed.isEmpty) throw StateError('没有可写入的内容');
+                await WindowPresenter.copyCompositeToClipboard(
+                  buildCompositeHtmlFragment(parsed),
+                  buildCompositePlainText(parsed),
+                );
+                return '已写入电脑剪贴板';
+              }
+            : null,
         allowRecent: gateway.isAndroid ? _allowRecent : null,
         sendRecent: gateway.isAndroid ? (peer, items) async {
           await chatStore.sendFiles(peer, items);

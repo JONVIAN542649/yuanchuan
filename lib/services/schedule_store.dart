@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/schedule_models.dart';
+import 'edu_import.dart';
 
 /// 课表插件：本地存储 + 双端同步。
 ///
@@ -23,11 +24,17 @@ class ScheduleStore extends ChangeNotifier {
   static const _revisionKey = 'local_file_drop.schedule.revision';
   static const _syncedKey = 'local_file_drop.schedule.synced';
   static const _clearedKey = 'local_file_drop.schedule.cleared';
+  static const _semesterKey = 'local_file_drop.schedule.semester';
+  static const _examsKey = 'local_file_drop.schedule.exams';
+  static const _gradesKey = 'local_file_drop.schedule.grades';
 
   /// 导入文件的大小上限：2 MiB，覆盖 CSV / HTML / .xlsx 课表。
   static const maxImportBytes = 2 * 1024 * 1024;
 
   List<ScheduleCourse> _courses = const [];
+  SemesterMeta? _semester;
+  List<ExamItem> _exams = const [];
+  List<GradeItem> _grades = const [];
   String _revision = '';
   int _clock = 0;
   bool _cleared = false;
@@ -38,7 +45,11 @@ class ScheduleStore extends ChangeNotifier {
   SharedPreferences? _preferences;
 
   List<ScheduleCourse> get courses => List.unmodifiable(_courses);
-  bool get isEmpty => _courses.isEmpty;
+  SemesterMeta? get semester => _semester;
+  List<ExamItem> get exams => List.unmodifiable(_exams);
+  List<GradeItem> get grades => List.unmodifiable(_grades);
+  bool get isEmpty =>
+      _courses.isEmpty && _exams.isEmpty && _grades.isEmpty;
 
   /// 当前版本；空字符串表示从未导入过。
   String get revision => _revision;
@@ -75,6 +86,30 @@ class ScheduleStore extends ChangeNotifier {
     _revision = preferences.getString(_revisionKey) ?? '';
     if (_revision.isNotEmpty) _observe(_revision);
     _cleared = preferences.getBool(_clearedKey) ?? false;
+    final semRaw = preferences.getString(_semesterKey);
+    if (semRaw != null) {
+      try {
+        _semester = SemesterMeta.fromJson(jsonDecode(semRaw));
+      } catch (_) {}
+    }
+    final examsRaw = preferences.getString(_examsKey);
+    if (examsRaw != null) {
+      try {
+        _exams = [
+          for (final item in jsonDecode(examsRaw) as List)
+            if (ExamItem.fromJson(item) case final exam?) exam,
+        ];
+      } catch (_) {}
+    }
+    final gradesRaw = preferences.getString(_gradesKey);
+    if (gradesRaw != null) {
+      try {
+        _grades = [
+          for (final item in jsonDecode(gradesRaw) as List)
+            if (GradeItem.fromJson(item) case final grade?) grade,
+        ];
+      } catch (_) {}
+    }
     final synced = preferences.getString(_syncedKey);
     if (synced != null) {
       try {
@@ -89,8 +124,13 @@ class ScheduleStore extends ChangeNotifier {
 
   bool get _ready => _loaded;
 
-  /// 导入整份课表。解析失败抛 [ScheduleImportException]，本地数据保持原样。
+  /// 导入整份课表（支持 CSV/TSV/HTML/XLSX 转出的文本，也支持 JSON 课表/考试/成绩）。
+  /// 解析失败抛 [ScheduleImportException]，本地数据保持原样。
   Future<ScheduleImportResult> importText(String text) async {
+    final trimmed = text.trimLeft();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      return importBundle(parseScheduleJson(text));
+    }
     final parsed = ScheduleParser.parse(text);
     final before = {for (final course in _courses) course.id: course};
     final after = {for (final course in parsed) course.id: course};
@@ -98,6 +138,8 @@ class ScheduleStore extends ChangeNotifier {
     final removed = before.keys.where((id) => !after.containsKey(id)).length;
     final unchanged = after.length - added;
     _courses = parsed;
+    _exams = const [];
+    _grades = const [];
     _cleared = parsed.isEmpty;
     _revision = _stamp();
     _synced.clear();
@@ -111,10 +153,45 @@ class ScheduleStore extends ChangeNotifier {
     );
   }
 
+  /// 导入 JSON 包：课程为空时保留原有课表；semester/exams/grades 缺省则不改动。
+  Future<ScheduleImportResult> importBundle(ScheduleImportBundle bundle) async {
+    final before = {for (final course in _courses) course.id: course};
+    final next = bundle.courses.isEmpty ? _courses : bundle.courses;
+    final after = {for (final course in next) course.id: course};
+    final added = after.keys.where((id) => !before.containsKey(id)).length;
+    final removed = before.keys.where((id) => !after.containsKey(id)).length;
+    final unchanged = after.length - added;
+    _courses = List.of(next)..sort(ScheduleParser.compareCourses);
+    _cleared = _courses.isEmpty && _exams.isEmpty && _grades.isEmpty;
+    if (bundle.semester != null) _semester = bundle.semester;
+    if (bundle.exams != null) {
+      _exams = List.of(bundle.exams!)..sort((a, b) {
+        final byDate = a.date.compareTo(b.date);
+        if (byDate != 0) return byDate;
+        final byStart = a.start.compareTo(b.start);
+        return byStart != 0 ? byStart : a.course.compareTo(b.course);
+      });
+    }
+    if (bundle.grades != null) _grades = List.of(bundle.grades!);
+    _revision = _stamp();
+    _synced.clear();
+    await _persist();
+    notifyListeners();
+    return ScheduleImportResult(
+      total: _courses.length,
+      added: added,
+      removed: removed,
+      unchanged: unchanged,
+    );
+  }
+
   /// 清空课表。保留 revision 递增，好让对端知道这是「主动删除」而不是「数据丢失」。
   Future<void> clear() async {
-    if (_courses.isEmpty) return;
+    if (isEmpty) return;
     _courses = const [];
+    _semester = null;
+    _exams = const [];
+    _grades = const [];
     _cleared = true;
     _revision = _stamp();
     _synced.clear();
@@ -164,7 +241,12 @@ class ScheduleStore extends ChangeNotifier {
       for (final course
           in (_courses.toList()..sort(ScheduleParser.compareCourses)))
         '${course.name}\u0001${course.weekday}\u0001${course.start}'
-            '\u0001${course.end}\u0001${course.room}',
+            '\u0001${course.end}\u0001${course.room}'
+            '\u0001${course.weeks.join(',')}\u0001${course.teacher}'
+            '\u0001${course.credits}\u0001${course.note}',
+      'semester:\u0001${jsonEncode(_semester?.toJson())}',
+      'exams:\u0001${jsonEncode([for (final e in _exams) e.toJson()])}',
+      'grades:\u0001${jsonEncode([for (final g in _grades) g.toJson()])}',
     ].join('\u0002');
     return sha256.convert(utf8.encode(canonical)).toString();
   }
@@ -175,6 +257,9 @@ class ScheduleStore extends ChangeNotifier {
         'digest': contentDigest,
         'cleared': _cleared,
         'courses': [for (final course in _courses) course.toJson()],
+        'semester': _semester?.toJson(),
+        'exams': [for (final exam in _exams) exam.toJson()],
+        'grades': [for (final grade in _grades) grade.toJson()],
       };
 
   /// 合并对端载荷。返回是否发生了改变。
@@ -210,7 +295,25 @@ class ScheduleStore extends ChangeNotifier {
     }
     remoteCourses.sort(ScheduleParser.compareCourses);
     final remoteCleared = incoming['cleared'] == true;
-    if (remoteCourses.isEmpty && !remoteCleared) {
+    final parsedExams = incoming['exams'] is List
+        ? [
+            for (final item in incoming['exams'] as List)
+              if (ExamItem.fromJson(item) case final exam?) exam,
+          ]
+        : null;
+    final parsedGrades = incoming['grades'] is List
+        ? [
+            for (final item in incoming['grades'] as List)
+              if (GradeItem.fromJson(item) case final grade?) grade,
+          ]
+        : null;
+    final SemesterMeta? parsedSemester = incoming.containsKey('semester')
+        ? SemesterMeta.fromJson(incoming['semester'])
+        : _semester;
+    if (remoteCourses.isEmpty &&
+        !remoteCleared &&
+        (parsedExams?.isEmpty ?? true) &&
+        (parsedGrades?.isEmpty ?? true)) {
       // 空数据且对方没有明确说「我清空了」：不覆盖本地。
       return false;
     }
@@ -218,6 +321,9 @@ class ScheduleStore extends ChangeNotifier {
     if (order <= 0) return false;
     final hadContent = _courses.isNotEmpty;
     _courses = remoteCourses;
+    if (incoming.containsKey('semester')) _semester = parsedSemester;
+    if (parsedExams != null) _exams = parsedExams;
+    if (parsedGrades != null) _grades = parsedGrades;
     _cleared = remoteCleared;
     _revision = remoteRevision;
     _synced[peerId] = remoteRevision;
@@ -268,6 +374,15 @@ class ScheduleStore extends ChangeNotifier {
       _coursesKey,
       jsonEncode([for (final course in _courses) course.toJson()]),
     );
+    if (_semester == null) {
+      await preferences.remove(_semesterKey);
+    } else {
+      await preferences.setString(_semesterKey, jsonEncode(_semester!.toJson()));
+    }
+    await preferences.setString(_examsKey,
+        jsonEncode([for (final exam in _exams) exam.toJson()]));
+    await preferences.setString(_gradesKey,
+        jsonEncode([for (final grade in _grades) grade.toJson()]));
     await preferences.setString(_revisionKey, _revision);
     await preferences.setBool(_clearedKey, _cleared);
     await preferences.setString(_syncedKey, jsonEncode(_synced));

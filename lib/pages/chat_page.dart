@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 // Keep the Material API used by this Flutter stable project.
@@ -11,6 +12,7 @@ import 'package:flutter/services.dart';
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import '../services/app_state.dart';
+import '../services/composite_clipboard.dart';
 import '../services/speed_monitor.dart';
 import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
@@ -220,6 +222,52 @@ class _ChatPageState extends State<ChatPage> {
       for (final m in picked)
         if (m.kind == ChatKind.text) m.textContent ?? '',
     ];
+    final hasText = texts.any((text) => text.trim().isNotEmpty);
+    final hasMedia = picked.any((m) => m.kind != ChatKind.text);
+    final targetDevice = _selectedDeviceId;
+    if (!Platform.isWindows &&
+        targetDevice != null &&
+        hasText &&
+        hasMedia) {
+      try {
+        final segments = <ClipboardSegment>[];
+        for (final m in picked) {
+          if (m.kind == ChatKind.text) {
+            final text = m.textContent ?? '';
+            if (text.isNotEmpty) segments.add(ClipboardSegment.text(text));
+            continue;
+          }
+          final name = m.fileName ?? '文件';
+          final path = localPathOf(m);
+          if (m.kind == ChatKind.image && path != null) {
+            final file = File(path);
+            if (file.existsSync() && file.lengthSync() <= 700 * 1024) {
+              final mime = mimeForImagePath(name);
+              segments.add(ClipboardSegment.image(
+                dataUrl: 'data:$mime;base64,${base64Encode(file.readAsBytesSync())}',
+                name: name,
+                localPath: path,
+              ));
+              continue;
+            }
+          }
+          segments.add(ClipboardSegment.file(name: name, path: path));
+        }
+        if (segments.isNotEmpty) {
+          final message = await widget.appState.transferManager
+              .sendCompositeClipboard(
+                  targetDevice, [for (final s in segments) s.toJson()]);
+          if (mounted) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text(message)));
+            setState(_selectedIds.clear);
+          }
+          return;
+        }
+      } catch (_) {
+        // 对端不可达或不支持时回退到手机本地纯文本复制。
+      }
+    }
     try {
       if (texts.isNotEmpty || !Platform.isWindows) {
         final buffer = StringBuffer();

@@ -93,6 +93,35 @@ AnyProviderPreset presetById(String id) {
   return anyProviderPresets.last;
 }
 
+/// 按接口地址给出人类看得懂的供应商名：已知预设用其名称，未知地址取域名。
+String friendlyProviderNameForUrl(String baseUrl) {
+  final uri = Uri.tryParse(normalizeAnyBaseUrl(baseUrl));
+  final host = (uri?.host ?? '').toLowerCase();
+  if (host.isEmpty) return '自定义接口';
+  for (final preset in anyProviderPresets) {
+    final pu = Uri.tryParse(preset.baseUrl);
+    if (pu != null && pu.host.toLowerCase() == host) return preset.label;
+  }
+  return host.replaceFirst(RegExp(r'^www\.'), '');
+}
+
+/// 展示名：历史遗留的占位名「已迁移接口」不再展示，按实际地址推导。
+String displayProviderName(AnyProvider provider) {
+  final name = provider.name.trim();
+  if (name.isEmpty || name == '已迁移接口') {
+    return friendlyProviderNameForUrl(provider.baseUrl);
+  }
+  return name;
+}
+
+/// 思考强度档位（真实随请求发送 reasoning_effort 参数；auto 表示不传、由模型决定）。
+const List<(String, String)> anyReasoningEffortOptions = [
+  ('auto', '跟随模型（不传参数）'),
+  ('low', '低'),
+  ('medium', '中'),
+  ('high', '高'),
+];
+
 /// 标准化 Base URL：允许用户粘贴完整 `/chat/completions`，统一归一为无尾斜杠的 API 前缀。
 String normalizeAnyBaseUrl(String raw) {
   var value = raw.trim();
@@ -268,13 +297,14 @@ class AnySearchConfig {
     this.apiKey = '',
   });
 
-  /// `none` | `tavily` | `exa` | `bocha` | `searxng`
+  /// `none` | `builtin`（免费网页搜索，无需 Key） | `tavily` | `exa` | `bocha` | `searxng`
   final String provider;
   final String endpoint;
   final String apiKey;
 
   bool get configured {
     if (provider == 'none') return false;
+    if (provider == 'builtin') return true;
     if (provider == 'searxng') return isAllowedAiEndpoint(endpoint);
     return apiKey.trim().isNotEmpty;
   }
@@ -316,6 +346,7 @@ class AnyConfigStore extends ChangeNotifier {
   AnyModelRef? _assistantDefaultModel;
   AnyModelRef? _workDefaultModel;
   AnySearchConfig _search = const AnySearchConfig();
+  String _reasoningEffort = 'auto';
 
   String get assistantName =>
       _assistantName.trim().isEmpty ? defaultAssistantName : _assistantName;
@@ -325,6 +356,9 @@ class AnyConfigStore extends ChangeNotifier {
   AnyModelRef? get assistantDefaultModel => _assistantDefaultModel;
   AnyModelRef? get workDefaultModel => _workDefaultModel;
   AnySearchConfig get search => _search;
+
+  /// 思考强度：auto / low / medium / high；不是外壳，会随聊天请求真实发送。
+  String get reasoningEffort => _reasoningEffort;
 
   List<AnyModelRef> get allModels => [
         for (final p in _providers)
@@ -371,7 +405,9 @@ class AnyConfigStore extends ChangeNotifier {
   String labelForRef(AnyModelRef? ref) {
     if (ref == null) return '自动';
     final p = providerById(ref.providerId);
-    return p == null ? ref.modelId : '${p.name} · ${ref.modelId}';
+    return p == null
+        ? ref.modelId
+        : '${displayProviderName(p)} · ${ref.modelId}';
   }
 
   Future<void> load() async {
@@ -391,9 +427,18 @@ class AnyConfigStore extends ChangeNotifier {
             if (item is Map && item['id'] is String) {
               final id = item['id'] as String;
               final parsed = AnyProvider.fromPublicJson(item, secrets[id] ?? '');
-              if (parsed != null) _providers.add(parsed);
+              if (parsed == null) continue;
+              final name = parsed.name.trim();
+              _providers.add(name.isEmpty || name == '已迁移接口'
+                  ? parsed.copyWith(
+                      name: friendlyProviderNameForUrl(parsed.baseUrl))
+                  : parsed);
             }
           }
+        }
+        final effort = data['reasoningEffort'];
+        if (effort is String && anyReasoningEffortOptions.any((e) => e.$1 == effort)) {
+          _reasoningEffort = effort;
         }
         _fastModel = AnyModelRef.fromJson(data['fastModel']);
         _thinkingModel = AnyModelRef.fromJson(data['thinkingModel']);
@@ -449,7 +494,7 @@ class AnyConfigStore extends ChangeNotifier {
       _providers.add(AnyProvider(
         id: id,
         presetId: 'custom',
-        name: '已迁移接口',
+        name: friendlyProviderNameForUrl(endpoint),
         baseUrl: endpoint,
         apiKey: key,
         models: [model],
@@ -473,6 +518,7 @@ class AnyConfigStore extends ChangeNotifier {
         'assistantDefaultModel': _assistantDefaultModel?.toJson(),
         'workDefaultModel': _workDefaultModel?.toJson(),
         'search': _search.toPublicJson(),
+        'reasoningEffort': _reasoningEffort,
       }),
     );
     final secrets = <String, String>{
@@ -552,6 +598,15 @@ class AnyConfigStore extends ChangeNotifier {
 
   Future<void> setSearchConfig(AnySearchConfig config) async {
     _search = config;
+    await _save();
+    notifyListeners();
+  }
+
+  /// 设置思考强度并落盘；会随下一次聊天请求生效。
+  Future<void> setReasoningEffort(String effort) async {
+    _reasoningEffort = anyReasoningEffortOptions.any((e) => e.$1 == effort)
+        ? effort
+        : 'auto';
     await _save();
     notifyListeners();
   }

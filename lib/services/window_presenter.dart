@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart' show MethodChannel;
+import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -16,6 +17,7 @@ import 'package:win32/win32.dart' as win32;
 import 'package:window_manager/legacy.dart';
 
 import 'app_state.dart';
+import 'composite_clipboard.dart';
 
 /// EnumWindows 回调要求顶层函数：先把目标 PID 存进全局，再枚举本进程可见窗口。
 int _enumTargetPid = 0;
@@ -720,6 +722,64 @@ class WindowPresenter with WindowListener {
       if (hGlobal.address != 0) {
         win32.GlobalFree(hGlobal);
       }
+    }
+  }
+
+  /// 把图文混排内容写入 Windows 剪贴板：同一次 Open/Empty/Close 事务内
+  /// 写入 `HTML Format`（CF_HTML，含准确 UTF-8 字节偏移）与 `CF_UNICODETEXT`。
+  static Future<void> copyCompositeToClipboard(
+      String htmlFragment, String plainText) async {
+    if (!Platform.isWindows) return;
+    final hwnd = _findFlutterWindow();
+    if (win32.OpenClipboard(hwnd) == 0) {
+      throw StateError('剪贴板暂不可用，请稍后重试');
+    }
+    try {
+      win32.EmptyClipboard();
+      final formatName = cfHtmlClipboardFormat.toNativeUtf16();
+      int htmlFormat;
+      try {
+        htmlFormat = win32.RegisterClipboardFormat(formatName);
+      } finally {
+        calloc.free(formatName);
+      }
+      if (htmlFormat == 0) throw StateError('注册 HTML 剪贴板格式失败');
+      final payload = buildCfHtmlPayload(htmlFragment);
+      _setClipboardBytes(htmlFormat, utf8.encode(payload));
+      const cfUnicodeText = 13;
+      _setClipboardBytes(cfUnicodeText, _utf16LeBytes(plainText));
+    } finally {
+      win32.CloseClipboard();
+    }
+  }
+
+  static Uint8List _utf16LeBytes(String text) {
+    final units = text.codeUnits;
+    final bytes = Uint8List((units.length + 1) * 2);
+    final view = ByteData.sublistView(bytes);
+    for (var i = 0; i < units.length; i++) {
+      view.setUint16(i * 2, units[i], Endian.little);
+    }
+    return bytes;
+  }
+
+  static void _setClipboardBytes(int format, List<int> bytes) {
+    final memory = win32.GlobalAlloc(win32.GMEM_MOVEABLE, bytes.length);
+    if (memory.address == 0) throw StateError('分配剪贴板内存失败');
+    final locked = win32.GlobalLock(memory);
+    if (locked.address == 0) {
+      win32.GlobalFree(memory);
+      throw StateError('锁定剪贴板内存失败');
+    }
+    try {
+      locked.cast<ffi.Uint8>().asTypedList(bytes.length).setAll(0, bytes);
+    } finally {
+      win32.GlobalUnlock(memory);
+    }
+    final placed = win32.SetClipboardData(format, memory.address);
+    if (placed == 0) {
+      win32.GlobalFree(memory);
+      throw StateError('写入剪贴板失败');
     }
   }
 

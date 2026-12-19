@@ -90,6 +90,7 @@ class TransferManager extends ChangeNotifier {
     this.applySchedule,
     this.readMemory,
     this.applyMemory,
+    this.applyCompositeClipboard,
     this.favoriteMessage,
     this.attachFavorite,
     this.allowRecent,
@@ -113,6 +114,10 @@ class TransferManager extends ChangeNotifier {
   final Map<String, dynamic> Function(String peer)? readMemory;
   final Future<int> Function(String peer, Map<String, dynamic> data)?
       applyMemory;
+
+  /// 远端（手机）图文多选复制：电脑端组装 CF_HTML + 纯文本写入剪贴板。
+  final Future<String> Function(String peer, List<Map<String, dynamic>> segments)?
+      applyCompositeClipboard;
   final _syncingMemory = <String>{};
   final void Function(DiscoveredDevice peer)? onLanContact;
   final Future<bool> Function(TrustedDevice peer)? allowRecent;
@@ -996,6 +1001,30 @@ class TransferManager extends ChangeNotifier {
               if (otp.height != null) 'height': otp.height,
             });
             break;
+          case 'copyComposite':
+            final handler = applyCompositeClipboard;
+            if (peer == null || handler == null) {
+              await channel.sendJson('copyCompositeResult', {
+                'ok': false,
+                'message': '对端暂不支持写入剪贴板（请更新电脑端原传）',
+              });
+              return;
+            }
+            try {
+              final raw = message.header['segments'];
+              final segments = <Map<String, dynamic>>[
+                if (raw is List)
+                  for (final item in raw)
+                    if (item is Map) Map<String, dynamic>.from(item),
+              ];
+              final detail = await handler(channel.peerId, segments);
+              await channel
+                  .sendJson('copyCompositeResult', {'ok': true, 'detail': detail});
+            } catch (error) {
+              await channel.sendJson(
+                  'copyCompositeResult', {'ok': false, 'message': '$error'});
+            }
+            return;
           case 'avatar':
             // 头像走独立加密帧（上限 3MB），不再受握手帧大小限制。
             onPeerAvatar?.call(channel.peerId,
@@ -1775,6 +1804,35 @@ class TransferManager extends ChangeNotifier {
     } catch (error) {
       debugPrint('头像发送失败：$error');
       return false;
+    } finally {
+      await _closeChannel(channel);
+    }
+  }
+
+  /// 手机端把图文混排片段（文本 + 图片 data URL / 文件）发给电脑端，
+  /// 绕过手机剪贴板，由电脑端直接写入 Windows 剪贴板。
+  Future<String> sendCompositeClipboard(
+      String deviceId, List<Map<String, dynamic>> segments) async {
+    SecureChannel? channel;
+    try {
+      channel = await _openSenderChannel(deviceId, directOnly: true);
+      if (channel == null) {
+        throw StateError('无法直连对端，请确认两台设备在同一局域网且原传在线');
+      }
+      if (!isPrivateLan(channel.socket.remoteAddress)) {
+        throw StateError('仅支持局域网直连');
+      }
+      await channel.sendJson('copyComposite', {'segments': segments});
+      final reply = await channel.read(timeout: const Duration(seconds: 20));
+      if (reply.type != 'copyCompositeResult') {
+        throw StateError(
+            reply.header['message'] as String? ?? '对端不支持接收组合剪贴板');
+      }
+      if (reply.header['ok'] != true) {
+        throw StateError(
+            reply.header['message'] as String? ?? '电脑端写入剪贴板失败');
+      }
+      return '已发送到电脑剪贴板，直接 Ctrl+V';
     } finally {
       await _closeChannel(channel);
     }

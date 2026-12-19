@@ -3,8 +3,10 @@ import 'dart:async';
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/schedule_models.dart';
+import '../services/edu_import.dart';
 import '../services/app_state.dart';
 import '../services/schedule_import.dart';
 import '../services/schedule_store.dart';
@@ -34,8 +36,12 @@ class SchedulePage extends StatefulWidget {
 
 enum _ScheduleView { today, week }
 
+enum _ScheduleTab { courses, exams, grades }
+
 class _SchedulePageState extends State<SchedulePage> {
   _ScheduleView _view = _ScheduleView.today;
+  _ScheduleTab _tab = _ScheduleTab.courses;
+  int? _selectedWeek;
   bool _importing = false;
 
   AppState get app => widget.appState;
@@ -72,6 +78,49 @@ class _SchedulePageState extends State<SchedulePage> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _showEduImportGuide() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('教务导入（河工大 · 正方 V-9.0）'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                  '1. 在电脑浏览器登录 https://jwglxt.haut.edu.cn 并进入课表页面。'),
+              const SizedBox(height: 6),
+              const Text('2. 按 F12 打开控制台，粘贴并运行下方只读探针脚本；它只复制字段名与脱敏结构，不含姓名、学号、密码或 Cookie。'),
+              const SizedBox(height: 6),
+              const Text('3. 把探针结果交给开发 Agent 生成映射，或直接导入导出的 JSON（courses / semester / exams / grades）。'),
+              const SizedBox(height: 6),
+              const Text('4. 本机导入 JSON 后，课表 / 考试 / 成绩与学期进度都会自动同步到已配对设备。'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(
+                  const ClipboardData(text: hautZhengfangProbeScript));
+              if (ctx.mounted) Navigator.pop(ctx);
+              _toast('探针脚本已复制');
+            },
+            child: const Text('复制只读探针脚本'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              unawaited(_import());
+            },
+            child: const Text('选择 JSON 文件导入'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _confirmClear() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -102,9 +151,15 @@ class _SchedulePageState extends State<SchedulePage> {
     return ListenableBuilder(
       listenable: Listenable.merge([store, app]),
       builder: (context, _) {
-        final body = _view == _ScheduleView.today ? _todayBody() : _weekBody();
+        final body = switch (_tab) {
+          _ScheduleTab.courses =>
+            _view == _ScheduleView.today ? _todayBody() : _weekBody(),
+          _ScheduleTab.exams => _examsBody(),
+          _ScheduleTab.grades => _gradesBody(),
+        };
         final content = CustomScrollView(
           slivers: [
+            SliverToBoxAdapter(child: _tabBar(context)),
             SliverToBoxAdapter(child: _syncBanner(context)),
             ...body,
             const SliverToBoxAdapter(child: SizedBox(height: 32)),
@@ -139,7 +194,52 @@ class _SchedulePageState extends State<SchedulePage> {
     );
   }
 
+  Widget _tabBar(BuildContext context) {
+    Widget tab(String label, _ScheduleTab value) {
+      final selected = _tab == value;
+      return Pressable(
+        scale: 0.95,
+        onTap: () => setState(() => _tab = value),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected ? context.chip : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border:
+                Border.all(color: selected ? Colors.transparent : context.line),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? context.ink : context.subtle,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+      child: Row(
+        children: [
+          tab('课表', _ScheduleTab.courses),
+          const SizedBox(width: 6),
+          tab('考试', _ScheduleTab.exams),
+          const SizedBox(width: 6),
+          tab('成绩', _ScheduleTab.grades),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _actions(BuildContext context) => [
+        IconButton(
+          tooltip: '教务导入',
+          onPressed: _showEduImportGuide,
+          icon: const Icon(Icons.school_outlined),
+        ),
         IconButton(
           tooltip: '导入课表',
           onPressed: _importing ? null : _import,
@@ -320,8 +420,8 @@ class _SchedulePageState extends State<SchedulePage> {
   }
 
   List<Widget> _weekBody() {
-    final week = store.thisWeek;
-    if (week.isEmpty) {
+    final all = store.thisWeek;
+    if (all.isEmpty) {
       return [
         SliverToBoxAdapter(
           child: Padding(
@@ -332,14 +432,270 @@ class _SchedulePageState extends State<SchedulePage> {
         ),
       ];
     }
+    final sem = store.semester;
+    final autoWeek = sem != null
+        ? defaultDisplayWeek(DateTime.now(), sem.startMonday, sem.totalWeeks)
+        : null;
+    final week = (_selectedWeek ?? autoWeek)
+        ?.clamp(1, sem?.totalWeeks ?? 60);
+    final filtered = week == null
+        ? all
+        : all.where((c) => c.inWeek(week)).toList();
     final byDay = <int, List<ScheduleCourse>>{};
-    for (final course in week) {
+    for (final course in filtered) {
       byDay.putIfAbsent(course.weekday, () => []).add(course);
     }
     return [
+      SliverToBoxAdapter(child: _semesterOverview(context, week)),
+      if (week != null)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: '上一周',
+                  onPressed: week > 1
+                      ? () => setState(() => _selectedWeek = week - 1)
+                      : null,
+                  icon: const Icon(Icons.chevron_left_rounded),
+                ),
+                Text('第 $week 周',
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: context.ink)),
+                IconButton(
+                  tooltip: '下一周',
+                  onPressed: week < (sem?.totalWeeks ?? 60)
+                      ? () => setState(() => _selectedWeek = week + 1)
+                      : null,
+                  icon: const Icon(Icons.chevron_right_rounded),
+                ),
+                if (autoWeek != null && week != autoWeek)
+                  TextButton(
+                    onPressed: () => setState(() => _selectedWeek = null),
+                    child: const Text('回到本周'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      if (week != null && filtered.isEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+            child: Text('第 $week 周没有课',
+                style: TextStyle(fontSize: 14, color: context.subtle)),
+          ),
+        ),
       for (var weekday = 1; weekday <= 7; weekday++)
         if (byDay[weekday] case final courses?)
           _daySection(context, weekdayNames[weekday - 1], courses, empty: ''),
+    ];
+  }
+
+  Widget _semesterOverview(BuildContext context, int? week) {
+    final sem = store.semester;
+    final courses = store.thisWeek;
+    if (sem == null && courses.every((c) => c.credits == 0 && c.weeks.isEmpty)) {
+      return const SizedBox.shrink();
+    }
+    final uniqueNames = courses.map((c) => c.name).toSet().length;
+    // 同一门课按名称去重计学分：取第一门有学分的记录。
+    final byName = <String, double>{};
+    for (final c in courses) {
+      if (c.credits > 0 && !byName.containsKey(c.name)) {
+        byName[c.name] = c.credits;
+      }
+    }
+    final credits = byName.values.fold<double>(0, (a, b) => a + b);
+    final minutes = courses.fold<int>(0, (sum, c) => sum + (c.end - c.start));
+    final stats = <String, String>{
+      '课程': '$uniqueNames 门',
+      '总学分': credits > 0 ? credits.toStringAsFixed(credits == credits.roundToDouble() ? 0 : 1) : '—',
+      '总课时': '${(minutes / 45).toStringAsFixed(1)} 节',
+      '本周进度': sem != null && week != null ? '第 $week / ${sem.totalWeeks} 周' : '—',
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: context.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: context.line),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(sem == null ? '学期概览' : '${sem.name} · 学期概览',
+                style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: context.ink)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 18,
+              runSpacing: 6,
+              children: [
+                for (final entry in stats.entries)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(entry.value,
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: context.ink)),
+                      Text(entry.key,
+                          style:
+                              TextStyle(fontSize: 11.5, color: context.subtle)),
+                    ],
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _examsBody() {
+    final exams = store.exams;
+    if (exams.isEmpty) {
+      return [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+            child: Text('还没有考试安排，导入教务 JSON 后在这里查看',
+                style: TextStyle(fontSize: 14, color: context.subtle)),
+          ),
+        ),
+      ];
+    }
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+          child: Column(
+            children: [
+              for (final exam in exams)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: context.surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: context.line),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(exam.course,
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: context.ink)),
+                      const SizedBox(height: 4),
+                      Text('${exam.dateLabel} ${exam.timeLabel}'
+                          '${exam.room.isEmpty ? '' : ' · ${exam.room}'}'
+                          '${exam.seat.isEmpty ? '' : ' · 座位 ${exam.seat}'}',
+                          style: TextStyle(fontSize: 13, color: context.subtle)),
+                      if (exam.note.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(exam.note,
+                              style: TextStyle(
+                                  fontSize: 12, color: context.subtle)),
+                        ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _gradesBody() {
+    final grades = store.grades;
+    if (grades.isEmpty) {
+      return [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+            child: Text('还没有成绩记录，导入教务 JSON 后在这里查看',
+                style: TextStyle(fontSize: 14, color: context.subtle)),
+          ),
+        ),
+      ];
+    }
+    var creditSum = 0.0;
+    var gpaWeighted = 0.0;
+    for (final g in grades) {
+      creditSum += g.credits;
+      gpaWeighted += g.gpa * g.credits;
+    }
+    final avgGpa = creditSum > 0 ? gpaWeighted / creditSum : 0.0;
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+          child: Text(
+              '共 ${grades.length} 门 · 总学分 ${creditSum.toStringAsFixed(1)} · 加权绩点 ${avgGpa.toStringAsFixed(2)}',
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: context.ink)),
+        ),
+      ),
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+          child: Column(
+            children: [
+              for (final g in grades)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: context.surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: context.line),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(g.course,
+                                style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: context.ink)),
+                            if (g.term.isNotEmpty || g.category.isNotEmpty)
+                              Text(
+                                  [g.term, g.category]
+                                      .where((s) => s.isNotEmpty)
+                                      .join(' · '),
+                                  style: TextStyle(
+                                      fontSize: 12, color: context.subtle)),
+                          ],
+                        ),
+                      ),
+                      Text(
+                          '${g.score > 0 ? g.score.toStringAsFixed(g.score == g.score.roundToDouble() ? 0 : 1) : '—'} 分 · 绩点 ${g.gpa.toStringAsFixed(1)}',
+                          style: TextStyle(fontSize: 12.5, color: context.subtle)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     ];
   }
 }

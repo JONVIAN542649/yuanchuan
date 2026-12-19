@@ -26,9 +26,133 @@ class _MobileFavoritesState extends State<MobileFavorites> {
   ChatStore get store => widget.store;
   String? selected;
 
+  Future<String?> _askText({required String title, String initial = ''}) async {
+    final controller = TextEditingController(text: initial);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(controller: controller, autofocus: true, maxLength: 20),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    final value = controller.text.trim();
+    controller.dispose();
+    return ok == true && value.isNotEmpty ? value : null;
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _createFolder() async {
+    final name = await _askText(title: '新建收藏夹文件夹');
+    if (name == null) return;
+    if (!store.createFolder(name)) {
+      _toast('文件夹已存在或名称无效');
+      return;
+    }
+    if (mounted) setState(() => selected = name);
+  }
+
+  Future<void> _manageFolder(String folder) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: Text('管理文件夹「$folder」'),
+              dense: true,
+            ),
+            ListTile(
+              leading: const Icon(Icons.drive_file_rename_outline),
+              title: const Text('重命名'),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('删除文件夹（里面的收藏回到未分类）'),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'rename') {
+      final name = await _askText(title: '重命名文件夹', initial: folder);
+      if (name == null) return;
+      if (!store.renameFolder(folder, name)) {
+        _toast('文件夹已存在或名称无效');
+        return;
+      }
+      if (mounted) setState(() => selected = name);
+    } else if (action == 'delete') {
+      store.deleteFolder(folder);
+      if (mounted) setState(() => selected = null);
+    }
+  }
+
+  Future<void> _moveToFolder(ChatMessage item) async {
+    final choices = store.favoriteFolders;
+    final choice = await showModalBottomSheet<int>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(title: Text('移动到收藏夹')),
+            ListTile(
+                title: const Text('未分类'),
+                onTap: () => Navigator.pop(ctx, -1)),
+            for (final (index, name) in choices.indexed)
+              ListTile(
+                  title: Text(name), onTap: () => Navigator.pop(ctx, index)),
+            ListTile(
+                leading: const Icon(Icons.add_rounded),
+                title: const Text('新建文件夹并移入'),
+                onTap: () => Navigator.pop(ctx, -2)),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == -2) {
+      final name = await _askText(title: '新建收藏夹文件夹');
+      if (name == null) return;
+      if (!store.createFolder(name)) {
+        _toast('文件夹已存在或名称无效');
+        return;
+      }
+      store.moveToFolder(item.id, name);
+      return;
+    }
+    store.moveToFolder(
+        item.id, choice < 0 ? null : choices.elementAtOrNull(choice));
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('收藏夹')),
+        appBar: AppBar(
+          title: const Text('收藏夹'),
+          actions: [
+            IconButton(
+              tooltip: '新建文件夹',
+              onPressed: _createFolder,
+              icon: const Icon(Icons.create_new_folder_outlined),
+            ),
+          ],
+        ),
         body: ListenableBuilder(
             listenable: store,
             builder: (context, _) {
@@ -48,11 +172,16 @@ class _MobileFavoritesState extends State<MobileFavorites> {
                             Padding(
                                 padding:
                                     const EdgeInsets.symmetric(horizontal: 4),
-                                child: ChoiceChip(
-                                  label: Text(name ?? '全部'),
-                                  selected: name == current,
-                                  onSelected: (_) =>
-                                      setState(() => selected = name),
+                                child: GestureDetector(
+                                  onLongPress: name == null
+                                      ? null
+                                      : () => _manageFolder(name),
+                                  child: ChoiceChip(
+                                    label: Text(name ?? '全部'),
+                                    selected: name == current,
+                                    onSelected: (_) =>
+                                        setState(() => selected = name),
+                                  ),
                                 )),
                         ],
                       )),
@@ -132,7 +261,15 @@ class _MobileFavoritesState extends State<MobileFavorites> {
                       ],
                     ));
           },
-          trailing: IconButton(
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: '分类到文件夹',
+                icon: const Icon(Icons.drive_file_move_outlined),
+                onPressed: () => _moveToFolder(item),
+              ),
+              IconButton(
             tooltip: '移出收藏夹',
             icon: const Icon(Icons.bookmark_rounded),
             onPressed: () async {
@@ -154,6 +291,8 @@ class _MobileFavoritesState extends State<MobileFavorites> {
                 store.setNote(item.id, null);
               }
             },
+              ),
+            ],
           ),
         );
       },
