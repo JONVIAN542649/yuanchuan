@@ -183,6 +183,65 @@ void main() {
     expect(senderStore.messagesOf(receiverIdentity.id), isEmpty);
   });
 
+  test('截屏必须指定目标，切换默认设备和重启后仍然只交给原设备一次', () async {
+    final file = File(p.join(temp.path, 'capture.png'))
+      ..writeAsBytesSync([1, 2, 3]);
+    online = [otherPc];
+    await sync.sendCapture(file.path);
+    expect(sync.backlogLength, 0);
+    expect(senderStore.messagesOf(otherPc.device.id), isEmpty);
+    await sync.setPreferredTargetId(receiverIdentity.id);
+    await sync.sendCapture(file.path);
+    expect(sync.backlogLength, 1);
+    await sync.setPreferredTargetId(otherPc.device.id);
+    await sync.load();
+    await sync.flushBacklog();
+    expect(senderStore.messagesOf(otherPc.device.id), isEmpty);
+    online = [otherPc, endpoint];
+    await Future.wait([sync.flushBacklog(), sync.flushBacklog()]);
+    await sync.sendCapture(file.path);
+    await waitUntil(() =>
+        receiver.records.any((r) => r.status == TransferStatus.completed));
+    expect(senderStore.messagesOf(receiverIdentity.id).single.source, '悬浮球截屏');
+    expect(senderStore.messagesOf(otherPc.device.id), isEmpty);
+    expect(sync.backlogLength, 0);
+  });
+
+  test('录屏绑定开始时的目标，旧无目标队列不会自动发送', () async {
+    final file = File(p.join(temp.path, 'video.mp4'))
+      ..writeAsBytesSync([4, 5, 6]);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('local_file_drop.sync.backlog', [
+      jsonEncode({'path': file.path, 'size': 3})
+    ]);
+    await sync.load();
+    online = [otherPc, endpoint];
+    await sync.setPreferredTargetId(otherPc.device.id);
+    await sync.sendCapture(file.path, capturedTarget: receiverIdentity.id);
+    await waitUntil(() =>
+        receiver.records.any((r) => r.status == TransferStatus.completed));
+    expect(senderStore.messagesOf(receiverIdentity.id).single.source, '悬浮球录屏');
+    expect(senderStore.messagesOf(otherPc.device.id), isEmpty);
+    expect(sync.pausedCount, 1);
+  });
+
+  test('系统截图也要求指定设备，自动下载不抢目标', () async {
+    final dir = Directory(p.join(temp.path, 'Screenshots'))..createSync();
+    final file = File(p.join(dir.path, 'screen.png'))
+      ..writeAsBytesSync([4, 5, 6]);
+    online = [otherPc];
+    await sync.handleNativeDownload(file.path, 3);
+    expect(senderStore.messagesOf(otherPc.device.id), isEmpty);
+    await sync.setPreferredTargetId(receiverIdentity.id);
+    await sync.handleNativeDownload(file.path, 3);
+    expect(sync.backlogLength, 1);
+    online = [otherPc, endpoint];
+    await sync.flushBacklog();
+    await waitUntil(() =>
+        receiver.records.any((r) => r.status == TransferStatus.completed));
+    expect(senderStore.messagesOf(receiverIdentity.id).single.source, '系统截屏');
+  });
+
   test('离线积压，上线补传（断连暂停/重连补传语义）', () async {
     final image = File(p.join(temp.path, 'download', 'later.jpg'));
     await image.create(recursive: true);

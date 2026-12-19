@@ -28,12 +28,13 @@ class MainActivity : FlutterActivity() {
             var sharedChannel: MethodChannel? = null
 
             /// 悬浮球截屏 / 录屏完成：交给 Dart 发给电脑。
-            fun notifyCaptured(path: String, video: Boolean) {
+            @Volatile var captureTarget: String = ""
+            fun notifyCaptured(path: String, video: Boolean, target: String) {
                 val channel = sharedChannel ?: return
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     channel.invokeMethod(
                         "onCaptured",
-                        mapOf("path" to path, "video" to video),
+                        mapOf("path" to path, "video" to video, "target" to target),
                     )
                 }
             }
@@ -110,6 +111,10 @@ class MainActivity : FlutterActivity() {
         sharedChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         sharedChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
+                "captureTarget" -> {
+                    captureTarget = call.arguments as? String ?: ""
+                    result.success(null)
+                }
                 "forgetStream" -> {
                     getSharedPreferences("yuan_stream", MODE_PRIVATE).edit()
                         .remove(call.argument<String>("device")!!).apply()
