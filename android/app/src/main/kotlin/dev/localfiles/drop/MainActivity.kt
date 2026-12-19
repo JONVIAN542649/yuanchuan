@@ -71,7 +71,9 @@ class MainActivity : FlutterActivity() {
     private val pickFilesRequest = 9201
     private val pickFolderRequest = 9202
     private val pickImagesRequest = 9205
+    private val eduWebViewRequest = 9301
     private var pendingResult: MethodChannel.Result? = null
+    private var pendingEduResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cryptoExecutor = java.util.concurrent.Executors.newFixedThreadPool(4)
     private var previewPlayer: android.media.MediaPlayer? = null
@@ -86,6 +88,25 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         ReminderReceiver.bind(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yuanchuan/edu_webview")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "openAndExtract") {
+                    result.notImplemented()
+                } else if (pendingEduResult != null) {
+                    result.error("BUSY", "已有一个教务窗口正在打开", null)
+                } else {
+                    pendingEduResult = result
+                    try {
+                        val intent = Intent(this, EduWebViewActivity::class.java)
+                            .putExtra("url", call.argument<String>("url") ?: "https://jwglxt.haut.edu.cn")
+                            .putExtra("script", call.argument<String>("script") ?: "")
+                        startActivityForResult(intent, eduWebViewRequest)
+                    } catch (error: Throwable) {
+                        pendingEduResult = null
+                        result.error("OPEN_FAILED", error.message ?: "无法打开教务窗口", null)
+                    }
+                }
+            }
         sharedChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         sharedChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -508,6 +529,16 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == eduWebViewRequest) {
+            val pending = pendingEduResult
+            pendingEduResult = null
+            if (resultCode == Activity.RESULT_OK) {
+                pending?.success(data?.getStringExtra("json"))
+            } else {
+                pending?.success(null)
+            }
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != pickFilesRequest && requestCode != pickFolderRequest &&
             requestCode != pickImagesRequest) return

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_file_drop/models/schedule_models.dart';
+import 'package:local_file_drop/services/edu_extract.dart';
 import 'package:local_file_drop/services/edu_import.dart';
 import 'package:local_file_drop/services/schedule_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -102,6 +103,56 @@ void main() {
     expect(restarted.exams.single.room, '教三-201');
     expect(restarted.grades, hasLength(2));
     expect(restarted.contentDigest, store.contentDigest);
+  });
+
+  test('WebView 抓取结果规整：拆分双重 JSON 编码后可直接导入课表/考试/成绩', () async {
+    final extracted = {
+      'source': 'yuanchuan-edu-webview',
+      'courses': [
+        {
+          'name': '线性代数',
+          'weekday': 2,
+          'start': 600,
+          'end': 700,
+          'room': '教二-105',
+          'weeks': [1, 2, 3, 4, 5, 6, 7, 8],
+          'teacher': '李老师',
+          'credits': 0,
+          'note': '',
+        }
+      ],
+      'exams': [],
+      'grades': [],
+    };
+    final doubleEncoded = jsonEncode(jsonEncode(extracted));
+    final normalized = normalizeExtractedJson(doubleEncoded);
+    expect(normalized, startsWith('{'));
+    expect(normalized, contains('线性代数'));
+    final bundle = parseScheduleJson(normalized);
+    expect(bundle.courses.single.room, '教二-105');
+    expect(bundle.semester, isNull);
+    expect(normalizeExtractedJson({'a': 1}), '{"a":1}');
+  });
+
+  test('ICS 日历导入：课程名、星期、起止时间、教室与重复次数', () async {
+    const ics = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:大学物理\r\nDTSTART:20260907T100000\r\nDTEND:20260907T114000\r\nLOCATION:教一-203\r\nRRULE:FREQ=WEEKLY;COUNT=12\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nSUMMARY:大学英语\r\nDTSTART:20260909T140000\r\nDTEND:20260909T153000\r\nLOCATION:外语楼-305\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+    final courses = parseIcsCourses(ics);
+    expect(courses, hasLength(2));
+    expect(courses.first.name, '大学物理');
+    expect(courses.first.weekday, 1);
+    expect(courses.first.start, 10 * 60);
+    expect(courses.first.end, 11 * 60 + 40);
+    expect(courses.first.room, '教一-203');
+    expect(courses.first.weeks, hasLength(12));
+    expect(courses.last.weekday, 3);
+    expect(courses.last.weeks, isEmpty);
+
+    SharedPreferences.setMockInitialValues({});
+    final store = ScheduleStore(localDeviceId: 'pc');
+    await store.load();
+    final result = await store.importText(ics);
+    expect(result.total, 2);
+    expect(store.courses.last.room, '外语楼-305');
   });
 
   test('JSON 导入非法内容不破坏旧数据；双端同步携带考试与成绩', () async {

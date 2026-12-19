@@ -131,6 +131,13 @@ class ScheduleStore extends ChangeNotifier {
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       return importBundle(parseScheduleJson(text));
     }
+    if (trimmed.toUpperCase().startsWith('BEGIN:VCALENDAR')) {
+      final courses = parseIcsCourses(text);
+      if (courses.isEmpty) {
+        throw const ScheduleImportException('ICS 里没有可导入的课程事件');
+      }
+      return importBundle(ScheduleImportBundle(courses: courses));
+    }
     final parsed = ScheduleParser.parse(text);
     final before = {for (final course in _courses) course.id: course};
     final after = {for (final course in parsed) course.id: course};

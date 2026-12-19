@@ -11,6 +11,7 @@ import '../services/app_state.dart';
 import '../services/schedule_import.dart';
 import '../services/schedule_store.dart';
 import '../theme/app_theme.dart';
+import 'edu_webview_import_page.dart';
 
 /// 课表插件界面。
 ///
@@ -88,14 +89,13 @@ class _SchedulePageState extends State<SchedulePage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text(
-                  '1. 在电脑浏览器登录 https://jwglxt.haut.edu.cn 并进入课表页面。'),
+              const Text('方式 A（推荐）：点「打开内置教务窗口」在 App 内登录 jwglxt.haut.edu.cn，进入课表/考试/成绩页面后点抓取，自动识别并导入。'),
               const SizedBox(height: 6),
-              const Text('2. 按 F12 打开控制台，粘贴并运行下方只读探针脚本；它只复制字段名与脱敏结构，不含姓名、学号、密码或 Cookie。'),
+              const Text('方式 B：在电脑浏览器登录 https://jwglxt.haut.edu.cn 并进入课表页面，按 F12 打开控制台粘贴只读探针脚本；它只复制字段名与脱敏结构，不含姓名、学号、密码或 Cookie。'),
               const SizedBox(height: 6),
-              const Text('3. 把探针结果交给开发 Agent 生成映射，或直接导入导出的 JSON（courses / semester / exams / grades）。'),
+              const Text('方式 C：直接导入 JSON（courses / semester / exams / grades）或 CSV / XLSX 课表文件。'),
               const SizedBox(height: 6),
-              const Text('4. 本机导入 JSON 后，课表 / 考试 / 成绩与学期进度都会自动同步到已配对设备。'),
+              const Text('导入后，课表 / 考试 / 成绩与学期进度都会自动同步到已配对设备。'),
             ],
           ),
         ),
@@ -107,7 +107,18 @@ class _SchedulePageState extends State<SchedulePage> {
               if (ctx.mounted) Navigator.pop(ctx);
               _toast('探针脚本已复制');
             },
-            child: const Text('复制只读探针脚本'),
+            child: const Text('复制探针脚本'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => EduWebViewImportPage(appState: app),
+                ),
+              );
+            },
+            child: const Text('打开内置教务窗口'),
           ),
           FilledButton(
             onPressed: () {
@@ -460,11 +471,18 @@ class _SchedulePageState extends State<SchedulePage> {
                       : null,
                   icon: const Icon(Icons.chevron_left_rounded),
                 ),
-                Text('第 $week 周',
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: context.ink)),
+                Builder(builder: (context) {
+                  final now = DateTime.now();
+                  final previewNext = _selectedWeek == null &&
+                      now.weekday == DateTime.sunday &&
+                      now.hour >= 20;
+                  return Text(
+                      previewNext ? '第 $week 周 · 已提前预览下周' : '第 $week 周',
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: context.ink));
+                }),
                 IconButton(
                   tooltip: '下一周',
                   onPressed: week < (sem?.totalWeeks ?? 60)

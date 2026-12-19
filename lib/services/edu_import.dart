@@ -184,3 +184,66 @@ const String hautZhengfangProbeScript = r'''
   console.log('已复制脱敏字段结构到剪贴板，请直接粘贴给开发 Agent（不含个人隐私）。', out);
 })();
 ''';
+/// 极简 ICS 日历解析：VEVENT 的 SUMMARY→课程名，DTSTART/DTEND→星期与时间，
+/// LOCATION→教室；RRULE 的 COUNT 次数按第 1..n 周记（无 RRULE 则视为全部周次）。
+List<ScheduleCourse> parseIcsCourses(String text) {
+  final unfolded = text.replaceAll(RegExp(r'\r?\n[ \t]'), '');
+  final byId = <String, ScheduleCourse>{};
+  final events = RegExp(r'BEGIN:VEVENT(.*?)END:VEVENT',
+      dotAll: true, caseSensitive: false).allMatches(unfolded);
+  String? field(String body, String name) {
+    final match = RegExp('^$name(?:[^:]*):(.+)\$',
+            multiLine: true, caseSensitive: false)
+        .firstMatch(body);
+    return match?.group(1)?.trim();
+  }
+
+  ({int hour, int minute})? clockOf(String raw) {
+    final match = RegExp(r'T(\d{2})(\d{2})').firstMatch(raw);
+    if (match == null) return null;
+    final hour = int.parse(match.group(1)!);
+    final minute = int.parse(match.group(2)!);
+    if (hour > 23 || minute > 59) return null;
+    return (hour: hour, minute: minute);
+  }
+
+  int? weeksOf(String? rrule) {
+    if (rrule == null) return null;
+    final count = RegExp(r'COUNT=(\d+)').firstMatch(rrule);
+    if (count == null) return null;
+    final n = int.parse(count.group(1)!).clamp(1, 60);
+    return n;
+  }
+
+  for (final event in events) {
+    final body = event.group(1) ?? '';
+    final summary = field(body, 'SUMMARY');
+    final dtstart = field(body, 'DTSTART');
+    if (summary == null || summary.isEmpty || dtstart == null) continue;
+    final dateMatch = RegExp(r'(\d{4})(\d{2})(\d{2})').firstMatch(dtstart);
+    final startClock = clockOf(dtstart);
+    if (dateMatch == null || startClock == null) continue;
+    final date = DateTime(int.parse(dateMatch.group(1)!),
+        int.parse(dateMatch.group(2)!), int.parse(dateMatch.group(3)!));
+    final start = startClock.hour * 60 + startClock.minute;
+    var end = start + 100;
+    final dtend = field(body, 'DTEND');
+    final endClock = dtend == null ? null : clockOf(dtend);
+    if (endClock != null) {
+      final candidate = endClock.hour * 60 + endClock.minute;
+      if (candidate > start) end = candidate;
+    }
+    final count = weeksOf(field(body, 'RRULE'));
+    final course = ScheduleCourse(
+      name: summary,
+      weekday: date.weekday,
+      start: start,
+      end: end,
+      room: field(body, 'LOCATION') ?? '',
+      weeks: count == null ? const [] : [for (var w = 1; w <= count; w++) w],
+      note: 'ICS 导入',
+    );
+    byId[course.id] = course;
+  }
+  return byId.values.toList()..sort(ScheduleParser.compareCourses);
+}
