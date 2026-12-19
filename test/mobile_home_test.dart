@@ -284,15 +284,19 @@ void main() {
     expect(find.text('课表'), findsNothing);
 
     final bar = find.byKey(const ValueKey('mobile-bottom-bar'));
-    void checkBar() {
+    // 底栏选中态会把图标换成实心版（_BarItem 的无障碍/视觉修复），
+    // 所以这里要按当前选中的是第几项来判断该找描边还是实心图标。
+    void checkBar({int selected = 0}) {
       final decoration = tester.widget<Container>(bar).decoration as BoxDecoration;
       expect(decoration.color, Colors.transparent);
-      for (final icon in [
-        Icons.home_outlined,
-        Icons.auto_awesome_outlined,
-        Icons.grid_view_outlined,
-      ]) {
-        expect(find.descendant(of: bar, matching: find.byIcon(icon)),
+      const pairs = [
+        (Icons.home_outlined, Icons.home_rounded),
+        (Icons.auto_awesome_outlined, Icons.auto_awesome_rounded),
+        (Icons.grid_view_outlined, Icons.grid_view_rounded),
+      ];
+      for (var i = 0; i < pairs.length; i++) {
+        final expectedIcon = i == selected ? pairs[i].$2 : pairs[i].$1;
+        expect(find.descendant(of: bar, matching: find.byIcon(expectedIcon)),
             findsOneWidget);
       }
     }
@@ -301,7 +305,7 @@ void main() {
     // 底栏「插件」打开管理页。
     await tester.tap(find.byKey(const ValueKey('nav-plugins')));
     await tester.pumpAndSettle();
-    checkBar();
+    checkBar(selected: 2);
     expect(find.text('还没有添加插件。添加后会出现在首页「插件」下面。'), findsOneWidget);
     expect(find.text('可添加'), findsOneWidget);
     expect(find.text('课表'), findsOneWidget);
