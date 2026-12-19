@@ -322,23 +322,22 @@ void main() {
     expect(find.text('课表'), findsOneWidget);
     expect(find.text('插件'), findsNWidgets(2)); // 分隔标题 + 底栏入口
 
-    // 单击一次课表 → 默认就是今天在上、明天在下，不需要再点日期。
+    // 单击一次课表 → 默认展开整周视图（方案要求），再点「今明」看今天与明天。
     await tester.tap(find.text('课表'));
+    await tester.pumpAndSettle();
+    expect(find.text('本周'), findsOneWidget);
+    expect(find.text('今明'), findsOneWidget);
+    expect(find.textContaining('还没有课表'), findsOneWidget);
+    expect(find.text('今天无课'), findsNothing);
+
+    await tester.tap(find.text('今明'));
     await tester.pumpAndSettle();
     expect(find.text('今天'), findsOneWidget);
     expect(find.text('明天'), findsOneWidget);
     expect(find.text('今天无课'), findsOneWidget);
     expect(find.text('明天无课'), findsOneWidget);
-    expect(find.text('本周'), findsOneWidget);
-    expect(find.text('今明'), findsOneWidget);
     expect(tester.getTopLeft(find.text('明天')).dy,
         greaterThan(tester.getTopLeft(find.text('今天')).dy));
-
-    // 「本周」另放入口，不取代默认视图。
-    await tester.tap(find.text('本周'));
-    await tester.pumpAndSettle();
-    expect(find.text('还没有课表，点右上角导入一份 CSV'), findsOneWidget);
-    expect(find.text('今天无课'), findsNothing);
   });
 
   testWidgets('课表页：今天和明天的全部课程按时间排好，离线对端显示待同步', (tester) async {
@@ -374,6 +373,9 @@ void main() {
         .pumpWidget(MaterialApp(home: SchedulePage(appState: h.appState)));
     await tester.pumpAndSettle();
 
+    // 默认是整周视图：切到「今明」看今天与明天的排序。
+    await tester.tap(find.text('今明'));
+    await tester.pumpAndSettle();
     expect(find.text('今天'), findsOneWidget);
     expect(find.text('明天'), findsOneWidget);
     expect(find.text('今天无课'), findsNothing);

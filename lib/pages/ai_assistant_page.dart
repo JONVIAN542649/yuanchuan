@@ -135,9 +135,10 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     return builder.takeBytes();
   }
 
-  Future<void> _pickAttachments() async {
+  Future<void> _pickAttachments({required bool images}) async {
     if (_busy) return;
-    final items = await widget.appState.gateway.pickFiles();
+    final gateway = widget.appState.gateway;
+    final items = images ? await gateway.pickImages() : await gateway.pickFiles();
     for (final item in items) {
       try {
         final ext = p.extension(item.name).replaceFirst('.', '').toLowerCase();
@@ -384,25 +385,15 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         final modelOptions = _config.allModels;
         final resolved = _currentModel();
 
+        // 标题用 Stack 叠在整行之上，左右按钮宽度不对称时也真正居中。
         final header = Padding(
-          padding: const EdgeInsets.fromLTRB(6, 8, 6, 6),
-          child: Row(
-            children: [
-              // 工作模式：左上角为对话列表（三根渐短横杠）+ 新建对话；助理模式不显示。
-              if (_workMode) ...[
-                IconButton(
-                  tooltip: '工作对话列表',
-                  onPressed: _openWorkSessions,
-                  icon: const _WorkListIcon(),
-                ),
-                IconButton(
-                  tooltip: '新建对话',
-                  onPressed: _busy ? null : _newWorkSession,
-                  icon: Icon(Icons.add_comment_outlined, color: context.ink),
-                ),
-              ],
-              Expanded(
-                child: Center(
+          padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
+          child: SizedBox(
+            height: 44,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                IgnorePointer(
                   child: Text(
                     name,
                     maxLines: 1,
@@ -415,69 +406,81 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                     ),
                   ),
                 ),
-              ),
-              // 右上角：模式切换胶囊（助理/工作），位于设置图标左边。
-              PopupMenuButton<String>(
-                tooltip: '切换模式',
-                onSelected: (value) {
-                  if (value == 'assistant') unawaited(_switchMode(false));
-                  if (value == 'work') unawaited(_switchMode(true));
-                  if (value == 'sessions') unawaited(_openWorkSessions());
-                },
-                itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: 'assistant',
-                    child: Text(_workMode ? '切换到助理模式' : '助理模式（当前）'),
-                  ),
-                  PopupMenuItem(
-                    value: 'work',
-                    child: Text(_workMode ? '工作模式 · 新建对话' : '切换到工作模式'),
-                  ),
-                  if (_workMode)
-                    const PopupMenuItem(
-                      value: 'sessions',
-                      child: Text('工作对话列表'),
-                    ),
-                ],
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: context.surface,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: context.line),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        _workMode
-                            ? Icons.work_outline_rounded
-                            : Icons.auto_awesome_outlined,
-                        size: 14,
-                        color: context.ink,
+                Row(
+                  children: [
+                    if (_workMode) ...[
+                      IconButton(
+                        tooltip: '工作对话列表',
+                        onPressed: _openWorkSessions,
+                        icon: const _WorkListIcon(),
                       ),
-                      const SizedBox(width: 5),
-                      Text(
-                        _workMode ? '工作' : '助理',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: context.ink,
+                      IconButton(
+                        tooltip: '新建对话',
+                        onPressed: _busy ? null : _newWorkSession,
+                        icon:
+                            Icon(Icons.add_comment_outlined, color: context.ink),
+                      ),
+                    ],
+                    const Spacer(),
+                    PopupMenuButton<String>(
+                      tooltip: '切换模式',
+                      onSelected: (value) {
+                        if (value == 'assistant') unawaited(_switchMode(false));
+                        if (value == 'work') unawaited(_switchMode(true));
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'assistant',
+                          child: Text(_workMode ? '切换到助理模式' : '助理模式（当前）'),
+                        ),
+                        PopupMenuItem(
+                          value: 'work',
+                          child: Text(_workMode ? '切换到工作模式' : '切换到工作模式'),
+                        ),
+                      ],
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: context.surface,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: context.line),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _workMode
+                                  ? Icons.work_outline_rounded
+                                  : Icons.auto_awesome_outlined,
+                              size: 14,
+                              color: context.ink,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              _workMode ? '工作' : '助理',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: context.ink,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(Icons.arrow_drop_down_rounded,
+                                size: 16, color: context.subtle),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 2),
-                      Icon(Icons.arrow_drop_down_rounded,
-                          size: 16, color: context.subtle),
-                    ],
-                  ),
+                    ),
+                    IconButton(
+                      tooltip: '$name 设置',
+                      onPressed: _openSettings,
+                      icon: Icon(Icons.hub_outlined, color: context.ink),
+                    ),
+                  ],
                 ),
-              ),
-              IconButton(
-                tooltip: '$name 设置',
-                onPressed: _openSettings,
-                icon: Icon(Icons.hub_outlined, color: context.ink),
-              ),
-            ],
+              ],
+            ),
           ),
         );
 
@@ -574,7 +577,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                 for (final ref in modelOptions)
                                   PopupMenuItem(
                                     value: ref,
-                                    child: Text(_config.labelForRef(ref)),
+                                    child: Text(_config.fullLabelForRef(ref)),
                                   ),
                               ],
                               child: Container(
@@ -588,7 +591,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                 child: Text(
                                   resolved == null
                                       ? '选择模型'
-                                      : '${resolved.$1.name} · ${resolved.$2}',
+                                      : '${displayProviderName(resolved.$1)} · ${shortModelName(resolved.$2)}',
                                   style: TextStyle(
                                     fontSize: 11.5,
                                     color: context.subtle,
@@ -626,10 +629,35 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                           ),
                         Row(
                           children: [
-                            IconButton(
-                              tooltip: '添加附件',
-                              onPressed: _busy ? null : _pickAttachments,
-                              icon: Icon(Icons.attach_file_rounded,
+                            PopupMenuButton<String>(
+                              tooltip: '添加图片或文件',
+                              enabled: !_busy,
+                              onSelected: (value) => unawaited(
+                                  _pickAttachments(images: value == 'image')),
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'image',
+                                  child: ListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    leading:
+                                        Icon(Icons.image_outlined, size: 20),
+                                    title: Text('图片'),
+                                  ),
+                                ),
+                                PopupMenuItem(
+                                  value: 'file',
+                                  child: ListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: Icon(
+                                        Icons.insert_drive_file_outlined,
+                                        size: 20),
+                                    title: Text('文件'),
+                                  ),
+                                ),
+                              ],
+                              icon: Icon(Icons.add_circle_outline_rounded,
                                   color: context.subtle),
                             ),
                             Expanded(

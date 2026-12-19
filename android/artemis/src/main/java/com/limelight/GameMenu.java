@@ -266,6 +266,7 @@ public class GameMenu implements Game.GameMenuCallbacks {
                 () -> sendKeys(new short[]{KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_V})));
         if (game.allowChangeMouseMode) {
             items.add(new StreamToolbar.Action("mouse", "鼠标模式", "触控板按手指移动距离控制光标。绝对触控会把光标移到落指位置。", () -> game.selectMouseMode(dialogScreenContext)));
+            items.add(new StreamToolbar.Action("speed", "光标灵敏度", "手指移动同样距离，灵敏度越高光标走得越远。", () -> game.showTouchSensitivity(dialogScreenContext)));
         }
         if (game.hasRemoteCursorAppearance()) {
             items.add(new StreamToolbar.Action("cursor", "光标外观",

@@ -14,7 +14,9 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('AnyConfigStore 预设 11 项、地址校验并自动迁移旧配置', () async {
-    expect(anyProviderPresets.length, 11);
+    expect(anyProviderPresets.length, greaterThanOrEqualTo(20));
+    expect(anyProviderPresets.map((p) => p.id).toSet().length,
+        anyProviderPresets.length);
     expect(isAllowedAiEndpoint('https://api.deepseek.com/v1'), isTrue);
     expect(isAllowedAiEndpoint('http://localhost:11434/v1'), isTrue);
     expect(isAllowedAiEndpoint('http://192.168.1.5:1234/v1'), isTrue);

@@ -7,6 +7,7 @@ import '../services/any_config.dart';
 import '../services/any_memory.dart';
 import '../theme/app_theme.dart';
 import 'any_memory_page.dart';
+import 'settings_page.dart' show HelpTip;
 
 /// Any 设置页：自定义助手名、多供应商/拉取模型、快慢双模型槽位、可选搜索 API 与记忆库入口。
 class AnySettingsPage extends StatefulWidget {
@@ -70,6 +71,19 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
   }
 
   Future<void> _addOrEditProvider({AnyProvider? existing}) async {
+    if (existing == null) {
+      final preset = await _pickPreset();
+      if (preset == null) return;
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (_) => _ProviderEditorDialog(
+          configStore: widget.configStore,
+          preset: preset,
+        ),
+      );
+      return;
+    }
     await showDialog<void>(
       context: context,
       builder: (_) => _ProviderEditorDialog(
@@ -77,6 +91,75 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
         existing: existing,
       ),
     );
+  }
+
+  /// 供应商列表页：分组展示全部预设，点一个直接进编辑。
+  Future<AnyProviderPreset?> _pickPreset() {
+    return showModalBottomSheet<AnyProviderPreset>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.75,
+        maxChildSize: 0.92,
+        builder: (ctx, controller) => ListView(
+          controller: controller,
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 24),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+              child: Text('选择供应商',
+                  style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: context.ink)),
+            ),
+            for (final p in anyProviderPresets)
+              ListTile(
+                dense: true,
+                leading: _ProviderAvatar(label: p.label),
+                title: Text(p.label),
+                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                onTap: () => Navigator.pop(ctx, p),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _renameProvider(AnyProvider provider) async {
+    final controller =
+        TextEditingController(text: displayProviderName(provider));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('供应商昵称'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 16,
+          decoration: const InputDecoration(
+            hintText: '例如：公司代理、我的 DeepSeek',
+            counterText: '',
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    final value = controller.text.trim();
+    controller.dispose();
+    if (ok == true) {
+      await widget.configStore.renameProvider(provider.id, value);
+    }
   }
 
   @override
@@ -121,9 +204,10 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                     const SizedBox(height: 12),
                     _CardSection(
                       title: '模型槽位',
+                      help: '助理/工作默认决定两种模式的起步模型；快模型用于日常小事，思考模型用于复杂推理。',
                       child: models.isEmpty
                           ? Text(
-                              '先在下方添加供应商并收藏至少一个模型，即可分配快模型/思考模型。',
+                              '先在下方添加供应商并拉取至少一个模型，即可分配槽位。',
                               style: TextStyle(
                                 fontSize: 13,
                                 color: context.subtle,
@@ -177,26 +261,25 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                     const SizedBox(height: 12),
                     _CardSection(
                       title: '思考强度',
-                      child: DropdownButtonFormField<String>(
-                        key: ValueKey('reasoning-${cfg.reasoningEffort}'),
-                        initialValue: cfg.reasoningEffort,
-                        decoration: const InputDecoration(
-                          labelText: '推理强度（真实随请求发送 reasoning_effort）',
-                        ),
-                        items: [
+                      help: '真实随请求发送 reasoning_effort。选「跟随模型」则不传该参数，由供应商自己决定。',
+                      child: SegmentedButton<String>(
+                        showSelectedIcon: false,
+                        segments: [
                           for (final option in anyReasoningEffortOptions)
-                            DropdownMenuItem(
+                            ButtonSegment(
                               value: option.$1,
-                              child: Text(option.$2),
+                              label: Text(option.$1 == 'auto' ? '跟随' : option.$2),
                             ),
                         ],
-                        onChanged: (value) => unawaited(
-                            cfg.setReasoningEffort(value ?? 'auto')),
+                        selected: {cfg.reasoningEffort},
+                        onSelectionChanged: (values) => unawaited(
+                            cfg.setReasoningEffort(values.first)),
                       ),
                     ),
                     const SizedBox(height: 12),
                     _CardSection(
-                      title: '供应商（OpenAI 兼容）',
+                      title: '供应商',
+                      help: '支持任意 OpenAI 兼容接口；地址只在编辑页出现，列表只显示昵称。',
                       trailing: FilledButton.tonalIcon(
                         onPressed: () => _addOrEditProvider(),
                         icon: const Icon(Icons.add_rounded, size: 18),
@@ -204,7 +287,7 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                       ),
                       child: cfg.providers.isEmpty
                           ? Text(
-                              '预置 OpenAI、DeepSeek、硅基流动、OpenRouter、Gemini、Kimi、智谱 GLM、通义千问、Ollama、LM Studio 等 11 种接口。',
+                              '点右上角「添加」选择供应商，填入 API Key 即可。',
                               style: TextStyle(
                                 fontSize: 13,
                                 color: context.subtle,
@@ -213,43 +296,11 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                           : Column(
                               children: [
                                 for (final p in cfg.providers)
-                                  ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    title: Text(
-                                      displayProviderName(p),
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                        color: context.ink,
-                                      ),
-                                    ),
-                                    subtitle: Text(
-                                      '${p.models.length} 个模型 · ${p.baseUrl}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: context.subtle,
-                                      ),
-                                    ),
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Switch(
-                                          value: p.enabled,
-                                          onChanged: (v) => unawaited(
-                                            cfg.upsertProvider(
-                                                p.copyWith(enabled: v)),
-                                          ),
-                                        ),
-                                        IconButton(
-                                          tooltip: '编辑',
-                                          icon: const Icon(Icons.edit_outlined,
-                                              size: 19),
-                                          onPressed: () =>
-                                              _addOrEditProvider(existing: p),
-                                        ),
-                                      ],
-                                    ),
+                                  _ProviderTile(
+                                    provider: p,
+                                    config: cfg,
+                                    onEdit: () => _addOrEditProvider(existing: p),
+                                    onRename: () => _renameProvider(p),
                                   ),
                               ],
                             ),
@@ -364,16 +415,20 @@ class _CardSection extends StatelessWidget {
     required this.title,
     required this.child,
     this.trailing,
+    this.help,
   });
 
   final String title;
   final Widget child;
   final Widget? trailing;
 
+  /// 说明收进圆圈问号里，不再摊在卡片上。
+  final String? help;
+
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       decoration: BoxDecoration(
         color: context.surface,
         borderRadius: BorderRadius.circular(14),
@@ -384,20 +439,116 @@ class _CardSection extends StatelessWidget {
         children: [
           Row(
             children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w600,
-                  color: context.ink,
+              Flexible(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: context.ink,
+                  ),
                 ),
               ),
+              if (help != null) HelpTip(help!),
               const Spacer(),
               if (trailing != null) trailing!,
             ],
           ),
           const SizedBox(height: 10),
           child,
+        ],
+      ),
+    );
+  }
+}
+
+/// 供应商圆形字标：只用昵称首字，不出现网址。
+class _ProviderAvatar extends StatelessWidget {
+  const _ProviderAvatar({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final initial = label.trim().isEmpty ? '?' : label.trim().characters.first;
+    return Container(
+      width: 34,
+      height: 34,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: context.chip,
+        shape: BoxShape.circle,
+        border: Border.all(color: context.line),
+      ),
+      child: Text(initial,
+          style: TextStyle(
+              fontSize: 14, fontWeight: FontWeight.w600, color: context.ink)),
+    );
+  }
+}
+
+/// 供应商一行：昵称 + 模型数；地址只在编辑页出现。
+class _ProviderTile extends StatelessWidget {
+  const _ProviderTile({
+    required this.provider,
+    required this.config,
+    required this.onEdit,
+    required this.onRename,
+  });
+
+  final AnyProvider provider;
+  final AnyConfigStore config;
+  final VoidCallback onEdit;
+  final VoidCallback onRename;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = displayProviderName(provider);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          _ProviderAvatar(label: name),
+          const SizedBox(width: 12),
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: onEdit,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            color: context.ink)),
+                    const SizedBox(height: 2),
+                    Text('${provider.models.length} 个模型',
+                        style: TextStyle(fontSize: 12, color: context.subtle)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '改昵称',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(Icons.drive_file_rename_outline,
+                size: 18, color: context.subtle),
+            onPressed: onRename,
+          ),
+          Switch(
+            value: provider.enabled,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: (v) => unawaited(
+                config.upsertProvider(provider.copyWith(enabled: v))),
+          ),
         ],
       ),
     );
@@ -428,14 +579,17 @@ class _ModelSlotRow extends StatelessWidget {
       child: Row(
         children: [
           SizedBox(
-            width: 78,
-            child: Text(label, style: TextStyle(color: context.ink)),
+            width: 72,
+            child: Text(label,
+                style: TextStyle(fontSize: 13.5, color: context.subtle)),
           ),
           Expanded(
             child: DropdownButton<String>(
               isExpanded: true,
+              isDense: true,
               value: selectedKey,
               underline: const SizedBox.shrink(),
+              alignment: AlignmentDirectional.centerEnd,
               items: [
                 const DropdownMenuItem(value: '', child: Text('自动')),
                 for (final ref in options)
@@ -444,6 +598,7 @@ class _ModelSlotRow extends StatelessWidget {
                     child: Text(
                       config.labelForRef(ref),
                       overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13.5, color: context.ink),
                     ),
                   ),
               ],
@@ -467,10 +622,12 @@ class _ProviderEditorDialog extends StatefulWidget {
   const _ProviderEditorDialog({
     required this.configStore,
     this.existing,
+    this.preset,
   });
 
   final AnyConfigStore configStore;
   final AnyProvider? existing;
+  final AnyProviderPreset? preset;
 
   @override
   State<_ProviderEditorDialog> createState() => _ProviderEditorDialogState();
@@ -493,11 +650,12 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   void initState() {
     super.initState();
     final e = widget.existing;
-    _presetId = e?.presetId ?? 'deepseek';
+    _presetId = e?.presetId ?? widget.preset?.id ?? 'deepseek';
     final preset = presetById(_presetId);
-    _nameController =
-        TextEditingController(text: e == null ? preset.label : displayProviderName(e));
-    _urlController = TextEditingController(text: e?.baseUrl ?? preset.baseUrl);
+    _nameController = TextEditingController(
+        text: e == null ? preset.label : displayProviderName(e));
+    _urlController = TextEditingController(
+        text: e?.baseUrl ?? widget.preset?.baseUrl ?? preset.baseUrl);
     _keyController = TextEditingController(text: e?.apiKey ?? '');
     _manualModelController = TextEditingController();
     _selectedModels = {...?e?.models};

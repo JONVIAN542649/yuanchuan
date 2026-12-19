@@ -40,7 +40,7 @@ enum _ScheduleView { today, week }
 enum _ScheduleTab { courses, exams, grades }
 
 class _SchedulePageState extends State<SchedulePage> {
-  _ScheduleView _view = _ScheduleView.today;
+  _ScheduleView _view = _ScheduleView.week;
   _ScheduleTab _tab = _ScheduleTab.courses;
   int? _selectedWeek;
   bool _importing = false;
@@ -289,6 +289,11 @@ class _SchedulePageState extends State<SchedulePage> {
           if (embedded) ...[
             const SizedBox(width: 4),
             IconButton(
+              tooltip: '教务导入',
+              onPressed: _showEduImportGuide,
+              icon: const Icon(Icons.school_outlined),
+            ),
+            IconButton(
               tooltip: '导入课表',
               onPressed: _importing ? null : _import,
               icon: const Icon(Icons.file_upload_outlined),
@@ -437,8 +442,8 @@ class _SchedulePageState extends State<SchedulePage> {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
-            child: Text('还没有课表，点右上角导入一份 CSV',
-                style: TextStyle(fontSize: 14, color: context.subtle)),
+            child: Text('还没有课表：点右上角「教务导入」登录学校教务抓取，或导入 CSV / XLSX / ICS 文件',
+                style: TextStyle(fontSize: 14, color: context.subtle, height: 1.5)),
           ),
         ),
       ];

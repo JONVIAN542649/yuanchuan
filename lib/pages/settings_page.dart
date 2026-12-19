@@ -573,9 +573,10 @@ class _SettingsPageState extends State<SettingsPage>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   DropdownButton<String>(
-                    value: state.messageSound,
+                    value: normalizeSoundId(state.messageSound),
                     underline: const SizedBox.shrink(),
                     borderRadius: BorderRadius.circular(14),
+                    isDense: true,
                     items: [
                       for (final s in notificationSounds)
                         DropdownMenuItem(value: s.id, child: Text(s.label)),
@@ -603,9 +604,10 @@ class _SettingsPageState extends State<SettingsPage>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   DropdownButton<String>(
-                    value: state.todoSound,
+                    value: normalizeSoundId(state.todoSound),
                     underline: const SizedBox.shrink(),
                     borderRadius: BorderRadius.circular(14),
+                    isDense: true,
                     items: [
                       for (final s in notificationSounds)
                         DropdownMenuItem(value: s.id, child: Text(s.label)),

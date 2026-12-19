@@ -97,7 +97,10 @@ import android.view.ViewOutlineProvider;
 import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowManager;
+import android.content.res.ColorStateList;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.view.inputmethod.InputMethodManager;
@@ -3915,6 +3918,86 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
      *
      * @param context The context to use to decide where to show the dialog.
      */
+    /// 触控灵敏度：直接改串流期间的 prefConfig，RelativeTouchContext 每次移动都读它，即时生效。
+    void showTouchSensitivity(Context context) {
+        if (prefConfig == null) return;
+        final StreamDialogs.Palette palette = StreamDialogs.Palette.of(context);
+        LinearLayout content = new LinearLayout(context);
+        content.setOrientation(LinearLayout.VERTICAL);
+        final ColorStateList monoTint = ColorStateList.valueOf(palette.ink);
+
+        final TextView value = new TextView(context);
+        value.setTextColor(palette.ink);
+        value.setText("灵敏度  " + prefConfig.touchPadSensitivity + "%");
+        content.addView(value);
+
+        SeekBar bar = new SeekBar(context);
+        bar.setMax(250);
+        bar.setProgress(Math.max(0, Math.min(250, prefConfig.touchPadSensitivity - 25)));
+        bar.setProgressTintList(monoTint);
+        bar.setThumbTintList(monoTint);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                prefConfig.touchPadSensitivity = 25 + progress;
+                prefConfig.touchPadYSensitity = prefConfig.touchPadSensitivity;
+                value.setText("灵敏度  " + prefConfig.touchPadSensitivity + "%");
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                ProfilesManager.getInstance().getOverlayingSharedPreferences(Game.this)
+                        .edit()
+                        .putInt("seekbar_touchpad_sensitivity_opacity", prefConfig.touchPadSensitivity)
+                        .putInt("seekbar_touchpad_sensitivity_y_opacity", prefConfig.touchPadSensitivity)
+                        .apply();
+            }
+        });
+        content.addView(bar);
+
+        StreamDialogs.showCustom(context, "光标灵敏度", "手指移动同样距离，灵敏度越高光标走得越远。",
+                content, null, null, "完成", null, null);
+    }
+
+    // 触控灵敏度：直接改串流期间的 prefConfig，RelativeTouchContext 每次移动都读它，即时生效。
+    void showTouchSensitivity(Context context) {
+        if (prefConfig == null) return;
+        final StreamDialogs.Palette palette = StreamDialogs.Palette.of(context);
+        LinearLayout content = new LinearLayout(context);
+        content.setOrientation(LinearLayout.VERTICAL);
+        final ColorStateList monoTint = ColorStateList.valueOf(palette.ink);
+
+        final TextView value = new TextView(context);
+        value.setTextColor(palette.ink);
+        value.setText("灵敏度  " + prefConfig.touchPadSensitivity + "%");
+        content.addView(value);
+
+        SeekBar bar = new SeekBar(context);
+        bar.setMax(250);
+        bar.setProgress(Math.max(0, Math.min(250, prefConfig.touchPadSensitivity - 25)));
+        bar.setProgressTintList(monoTint);
+        bar.setThumbTintList(monoTint);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                prefConfig.touchPadSensitivity = 25 + progress;
+                prefConfig.touchPadYSensitity = prefConfig.touchPadSensitivity;
+                value.setText("灵敏度  " + prefConfig.touchPadSensitivity + "%");
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                ProfilesManager.getInstance().getOverlayingSharedPreferences(Game.this)
+                        .edit()
+                        .putInt("seekbar_touchpad_sensitivity_opacity", prefConfig.touchPadSensitivity)
+                        .putInt("seekbar_touchpad_sensitivity_y_opacity", prefConfig.touchPadSensitivity)
+                        .apply();
+            }
+        });
+        content.addView(bar);
+
+        StreamDialogs.showCustom(context, "光标灵敏度", "手指移动同样距离，灵敏度越高光标走得越远。",
+                content, null, null, "完成", null, null);
+    }
+
     public void selectMouseMode(Context context){
         String[] allModes = getResources().getStringArray(R.array.mouse_mode_names);
 

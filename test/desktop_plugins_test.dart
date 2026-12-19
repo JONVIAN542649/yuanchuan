@@ -99,19 +99,21 @@ void main() {
     // 在插件管理页直接点击卡片即可打开课表插件。
     await tester.tap(find.byKey(const ValueKey('plugin-schedule')));
     await tester.pumpAndSettle();
-    expect(find.text('今天'), findsOneWidget);
-    expect(find.text('明天'), findsOneWidget);
+    expect(find.text('本周'), findsOneWidget);
+    expect(find.text('今明'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
 
-    // 点左栏课表图标 → 直接进默认「今明」视图。
+    // 点左栏课表图标 → 默认整周视图；点「今明」看今天与明天。
     await tester.tap(find.byTooltip('课表'));
+    await tester.pumpAndSettle();
+    expect(find.text('本周'), findsOneWidget);
+    await tester.tap(find.text('今明'));
     await tester.pumpAndSettle();
     expect(find.text('今天'), findsOneWidget);
     expect(find.text('明天'), findsOneWidget);
     expect(find.text('今天无课'), findsOneWidget);
     expect(find.text('明天无课'), findsOneWidget);
-    expect(find.text('本周'), findsOneWidget);
     // 关闭插件视图回到管理面板。
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
@@ -142,6 +144,9 @@ void main() {
     final menuItem = find.widgetWithText(PopupMenuItem<String>, '课表');
     expect(menuItem, findsOneWidget);
     await tester.tap(menuItem);
+    await tester.pumpAndSettle();
+    expect(find.text('本周'), findsOneWidget);
+    await tester.tap(find.text('今明'));
     await tester.pumpAndSettle();
     expect(find.text('今天'), findsOneWidget);
     expect(find.text('明天无课'), findsOneWidget);

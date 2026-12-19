@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../reminders/page.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
+import 'settings_page.dart' show HelpTip;
 import 'schedule_page.dart';
 
 /// 打开某个插件（两端共用的手机端入口）。
@@ -54,7 +55,14 @@ class PluginManagerPage extends StatelessWidget {
     }
     return Scaffold(
       backgroundColor: context.canvas,
-      appBar: AppBar(title: const Text('插件'), centerTitle: true),
+      appBar: AppBar(
+        title: const Text('插件'),
+        centerTitle: true,
+        actions: [
+          HelpTip('隐藏只会把插件从列表拿掉，插件数据保留，已设待办仍有效。'),
+          const SizedBox(width: 8),
+        ],
+      ),
       body: SafeArea(child: PluginManagerList(appState: appState)),
     );
   }
@@ -280,13 +288,6 @@ class PluginManagerList extends StatelessWidget {
                   ),
                 ),
             ],
-            const SizedBox(height: 20),
-            Text(
-              desktop
-                  ? '隐藏（移进「更多」）只会把插件从左栏拿掉，插件数据保留，已设待办仍有效；随时可以从左栏「更多」打开。'
-                  : '隐藏只会把插件从首页拿掉，插件数据保留，已设待办仍有效。',
-              style: TextStyle(fontSize: 12, color: context.subtle),
-            ),
           ],
         );
       },

@@ -24,66 +24,27 @@ class AnyProviderPreset {
 }
 
 const List<AnyProviderPreset> anyProviderPresets = [
-  AnyProviderPreset(
-    id: 'openai',
-    label: 'OpenAI',
-    baseUrl: 'https://api.openai.com/v1',
-  ),
-  AnyProviderPreset(
-    id: 'deepseek',
-    label: 'DeepSeek',
-    baseUrl: 'https://api.deepseek.com/v1',
-  ),
-  AnyProviderPreset(
-    id: 'siliconflow',
-    label: '硅基流动',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-  ),
-  AnyProviderPreset(
-    id: 'openrouter',
-    label: 'OpenRouter',
-    baseUrl: 'https://openrouter.ai/api/v1',
-  ),
-  AnyProviderPreset(
-    id: 'gemini',
-    label: 'Gemini',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-  ),
-  AnyProviderPreset(
-    id: 'moonshot',
-    label: 'Kimi',
-    baseUrl: 'https://api.moonshot.cn/v1',
-  ),
-  AnyProviderPreset(
-    id: 'zhipu',
-    label: '智谱 GLM',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-  ),
-  AnyProviderPreset(
-    id: 'dashscope',
-    label: '通义千问',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-  ),
-  AnyProviderPreset(
-    id: 'ollama',
-    label: 'Ollama',
-    baseUrl: 'http://localhost:11434/v1',
-    requiresKey: false,
-    allowLocalHttp: true,
-  ),
-  AnyProviderPreset(
-    id: 'lmstudio',
-    label: 'LM Studio',
-    baseUrl: 'http://localhost:1234/v1',
-    requiresKey: false,
-    allowLocalHttp: true,
-  ),
-  AnyProviderPreset(
-    id: 'custom',
-    label: '自定义 OpenAI 兼容',
-    baseUrl: 'https://',
-    allowLocalHttp: true,
-  ),
+  AnyProviderPreset(id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1'),
+  AnyProviderPreset(id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1'),
+  AnyProviderPreset(id: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1'),
+  AnyProviderPreset(id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1'),
+  AnyProviderPreset(id: 'gemini', label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai'),
+  AnyProviderPreset(id: 'moonshot', label: 'Kimi 月之暗面', baseUrl: 'https://api.moonshot.cn/v1'),
+  AnyProviderPreset(id: 'zhipu', label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4'),
+  AnyProviderPreset(id: 'dashscope', label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1'),
+  AnyProviderPreset(id: 'volcengine', label: '火山方舟 豆包', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'),
+  AnyProviderPreset(id: 'hunyuan', label: '腾讯混元', baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1'),
+  AnyProviderPreset(id: 'baichuan', label: '百川智能', baseUrl: 'https://api.baichuan-ai.com/v1'),
+  AnyProviderPreset(id: 'minimax', label: 'MiniMax', baseUrl: 'https://api.minimax.chat/v1'),
+  AnyProviderPreset(id: 'stepfun', label: '阶跃星辰', baseUrl: 'https://api.stepfun.com/v1'),
+  AnyProviderPreset(id: 'xinghuo', label: '讯飞星火', baseUrl: 'https://spark-api-open.xf-yun.com/v1'),
+  AnyProviderPreset(id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1'),
+  AnyProviderPreset(id: 'mistral', label: 'Mistral', baseUrl: 'https://api.mistral.ai/v1'),
+  AnyProviderPreset(id: 'xai', label: 'xAI Grok', baseUrl: 'https://api.x.ai/v1'),
+  AnyProviderPreset(id: 'together', label: 'Together AI', baseUrl: 'https://api.together.xyz/v1'),
+  AnyProviderPreset(id: 'ollama', label: 'Ollama（本机）', baseUrl: 'http://localhost:11434/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'lmstudio', label: 'LM Studio（本机）', baseUrl: 'http://localhost:1234/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'custom', label: '自定义接口', baseUrl: 'https://', allowLocalHttp: true),
 ];
 
 AnyProviderPreset presetById(String id) {
@@ -112,6 +73,14 @@ String displayProviderName(AnyProvider provider) {
     return friendlyProviderNameForUrl(provider.baseUrl);
   }
   return name;
+}
+
+/// 模型短名：去掉供应商前缀与路径噪声，只留模型本身（如 spark-x2.6）。
+String shortModelName(String modelId) {
+  var value = modelId.trim();
+  final slash = value.lastIndexOf('/');
+  if (slash >= 0 && slash < value.length - 1) value = value.substring(slash + 1);
+  return value;
 }
 
 /// 思考强度档位（真实随请求发送 reasoning_effort 参数；auto 表示不传、由模型决定）。
@@ -402,12 +371,18 @@ class AnyConfigStore extends ChangeNotifier {
     return null;
   }
 
+  /// 模型标签：默认只显示模型短名（不塞网址），下拉里可再用 [fullLabelForRef]。
   String labelForRef(AnyModelRef? ref) {
     if (ref == null) return '自动';
+    return shortModelName(ref.modelId);
+  }
+
+  /// 完整标签：供应商昵称 + 模型短名。
+  String fullLabelForRef(AnyModelRef? ref) {
+    if (ref == null) return '自动';
     final p = providerById(ref.providerId);
-    return p == null
-        ? ref.modelId
-        : '${displayProviderName(p)} · ${ref.modelId}';
+    final model = shortModelName(ref.modelId);
+    return p == null ? model : '${displayProviderName(p)} · $model';
   }
 
   Future<void> load() async {
@@ -564,6 +539,21 @@ class AnyConfigStore extends ChangeNotifier {
       _fastModel = AnyModelRef(
           providerId: normalized.id, modelId: normalized.models.first);
     }
+    await _save();
+    notifyListeners();
+  }
+
+  /// 只改昵称：保持地址、密钥、模型不变。
+  Future<void> renameProvider(String id, String nickname) async {
+    final index = _providers.indexWhere((p) => p.id == id);
+    if (index < 0) return;
+    final trimmed = nickname.trim();
+    final current = _providers[index];
+    _providers[index] = current.copyWith(
+      name: trimmed.isEmpty
+          ? friendlyProviderNameForUrl(current.baseUrl)
+          : trimmed,
+    );
     await _save();
     notifyListeners();
   }
