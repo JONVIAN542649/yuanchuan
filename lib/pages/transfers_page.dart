@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../theme/app_theme.dart';
 import '../models/transfer_models.dart';
 import '../services/app_state.dart';
 import '../services/speed_monitor.dart';
@@ -55,7 +56,7 @@ class TransfersPage extends StatelessWidget {
                   ),
                 Expanded(
                   child: records.isEmpty
-                      ? const Center(
+                      ? Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -355,7 +356,7 @@ class _RecordCard extends StatelessWidget {
                           label:
                               const Text('继续', style: TextStyle(fontSize: 13)))
                     else
-                      const Padding(
+                      Padding(
                         padding: EdgeInsets.symmetric(horizontal: 12),
                         child: Text('在发送端点“继续”即可续传',
                             style: TextStyle(

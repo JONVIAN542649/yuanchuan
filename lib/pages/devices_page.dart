@@ -187,7 +187,7 @@ class DevicesPage extends StatelessWidget {
                                       height: 1.25),
                                 ),
                                 const SizedBox(height: 3),
-                                const Text(
+                                Text(
                                   '局域网服务已启动 · 文件不经过云端',
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
@@ -278,7 +278,7 @@ class DevicesPage extends StatelessWidget {
                           color: context.ink)),
                   const SizedBox(height: 12),
                   if (devices.isEmpty)
-                    const Card(
+                    Card(
                       child: Padding(
                         padding:
                             EdgeInsets.symmetric(horizontal: 24, vertical: 44),
