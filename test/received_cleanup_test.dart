@@ -42,9 +42,15 @@ class _State extends Fake implements AppState {
   final _Store chatStore = _Store();
 }
 
+// Windows runners may expose TEMP via an 8.3 alias. Use the physical
+// directory for fixtures so the production path guard stays strict.
+Directory _fixtureDirectory(String prefix) =>
+    Directory(Directory.systemTemp.resolveSymbolicLinksSync())
+        .createTempSync(prefix);
+
 void main() {
   testWidgets('清理页面默认不选，取消不删，确认只删勾选的两份收件', (tester) async {
-    final dir = Directory.systemTemp.createTempSync('yc_ui_');
+    final dir = _fixtureDirectory('yc_ui_');
     addTearDown(() => dir.deleteSync(recursive: true));
     final app = _State(dir);
     final now = DateTime.now();
@@ -107,7 +113,7 @@ void main() {
   });
 
   test('只删除核验通过的收件，拒绝发送、转发、替换、越界及缺失历史', () async {
-    final tmp = await Directory.systemTemp.createTemp('yc_guard_');
+    final tmp = _fixtureDirectory('yc_guard_');
     addTearDown(() => tmp.delete(recursive: true));
     final root = Directory(p.join(tmp.path, 'inbox'))..createSync();
     final file = File(p.join(root.path, 'test'))..writeAsStringSync('abc');
