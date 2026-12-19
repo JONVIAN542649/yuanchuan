@@ -260,19 +260,36 @@ void main() {
       );
     }
 
+    // P0-2 修复后：改/完成/删除待办都先生成待确认卡片，不直接改数据；
+    // 这里用一个只回空内容的 harness 模拟用户点击确认卡片后才真正执行。
+    final confirmHarness = AnyHarness(
+      completion: (p, m, req, {onDelta}) async =>
+          {'role': 'assistant', 'content': ''},
+    );
+
     final updated = await run('todo_update', {
       'match': '交实验报告',
       'title': '交周报',
     });
-    expect(updated.evidence.single.label, contains('已更新待办'));
+    expect(updated.evidence.single.label, contains('待确认'));
+    expect(updated.pendingActions.single.toolName, 'todo_update');
+    final updateMsg = await confirmHarness.executePendingAction(
+        updated.pendingActions.single, ctx);
+    expect(updateMsg, contains('已更新待办'));
     expect((await todos.pending()).single.title, '交周报');
 
     final completed = await run('todo_complete', {'match': '交周报'});
-    expect(completed.evidence.single.label, contains('已完成待办'));
+    expect(completed.evidence.single.label, contains('待确认'));
+    final completeMsg = await confirmHarness.executePendingAction(
+        completed.pendingActions.single, ctx);
+    expect(completeMsg, contains('已完成待办'));
     expect((await todos.pending()).single.done, isTrue);
 
     final removed = await run('todo_delete', {'match': '交周报'});
-    expect(removed.evidence.single.label, contains('已删除待办'));
+    expect(removed.evidence.single.label, contains('待确认'));
+    final removeMsg = await confirmHarness.executePendingAction(
+        removed.pendingActions.single, ctx);
+    expect(removeMsg, contains('已删除待办'));
     expect(await todos.pending(), isEmpty);
 
     final found = await run('memory_search', {'query': '图书馆学习'});

@@ -233,7 +233,7 @@ void main() {
   testWidgets('首页插件区按用户顺序竖排显示全部可见插件，底栏固定三项', (tester) async {
     _phoneViewport(tester);
     const catalog = [
-      PluginDescriptor(id: 'schedule', name: '课表'),
+      PluginDescriptor(id: 'downloads', name: '网盘下载'),
       PluginDescriptor(id: 'notes', name: '笔记'),
       PluginDescriptor(id: 'timer', name: '计时'),
     ];
@@ -241,10 +241,10 @@ void main() {
     addTearDown(h.appState.dispose);
     final registry = h.appState.pluginRegistry;
     await registry.load();
-    for (final id in ['schedule', 'notes', 'timer']) {
+    for (final id in ['downloads', 'notes', 'timer']) {
       await registry.add(id);
     }
-    await registry.reorder(2, 0); // 计时, 课表, 笔记
+    await registry.reorder(2, 0); // 计时, 网盘下载, 笔记
     await registry.setShown('notes', false); // 笔记隐藏
 
     await tester
@@ -253,23 +253,23 @@ void main() {
 
     // 三个已添加插件都显示，不是写死两个；顺序按用户排定；隐藏的不显示。
     expect(find.text('计时'), findsOneWidget);
-    expect(find.text('课表'), findsOneWidget);
+    expect(find.text('网盘下载'), findsOneWidget);
     expect(find.text('笔记'), findsNothing);
     final timerY = tester.getTopLeft(find.text('计时')).dy;
-    final scheduleY = tester.getTopLeft(find.text('课表')).dy;
-    expect(scheduleY, greaterThan(timerY));
+    final downloadsY = tester.getTopLeft(find.text('网盘下载')).dy;
+    expect(downloadsY, greaterThan(timerY));
 
-    // 课表行只显示名字，不放副标题或说明。
-    final scheduleRow =
-        find.ancestor(of: find.text('课表'), matching: find.byType(InkWell));
-    expect(find.descendant(of: scheduleRow, matching: find.byType(Text)),
+    // 网盘下载这行只显示名字，不放副标题或说明。
+    final downloadsRow = find.ancestor(
+        of: find.text('网盘下载'), matching: find.byType(InkWell));
+    expect(find.descendant(of: downloadsRow, matching: find.byType(Text)),
         findsOneWidget);
 
     // 插件区在会话列表之后、底栏之上。
     final bar = find.byKey(const ValueKey('mobile-bottom-bar'));
     expect(find.descendant(of: bar, matching: find.byType(Icon)),
         findsNWidgets(3));
-    expect(tester.getBottomLeft(find.text('课表')).dy,
+    expect(tester.getBottomLeft(find.text('网盘下载')).dy,
         lessThan(tester.getTopLeft(bar).dy));
   });
 
@@ -320,27 +320,17 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('nav-home')));
     await tester.pumpAndSettle();
     expect(find.text('课表'), findsOneWidget);
-    expect(find.text('插件'), findsNWidgets(2)); // 分隔标题 + 底栏入口
+    expect(find.text('插件'), findsOneWidget); // T41 已去掉分隔标题文字，只剩底栏入口
 
-    // 单击一次课表 → 默认展开整周视图（方案要求），再点「今明」看今天与明天。
+    // 单击一次课表 → 直接是整周网格视图；T46 已把"今明"切换删掉，没有课时给空状态。
     await tester.tap(find.text('课表'));
     await tester.pumpAndSettle();
-    expect(find.text('本周'), findsOneWidget);
-    expect(find.text('今明'), findsOneWidget);
     expect(find.textContaining('还没有课表'), findsOneWidget);
-    expect(find.text('今天无课'), findsNothing);
-
-    await tester.tap(find.text('今明'));
-    await tester.pumpAndSettle();
-    expect(find.text('今天'), findsOneWidget);
-    expect(find.text('明天'), findsOneWidget);
-    expect(find.text('今天无课'), findsOneWidget);
-    expect(find.text('明天无课'), findsOneWidget);
-    expect(tester.getTopLeft(find.text('明天')).dy,
-        greaterThan(tester.getTopLeft(find.text('今天')).dy));
+    expect(find.text('今明'), findsNothing);
+    expect(find.text('今天'), findsNothing);
   });
 
-  testWidgets('课表页：今天和明天的全部课程按时间排好，离线对端显示待同步', (tester) async {
+  testWidgets('课表页：本周课程按真实上课时间在网格里排好，不再有同步状态提示', (tester) async {
     _phoneViewport(tester);
     final h = await _createHarness(devices: [pc]);
     addTearDown(h.appState.dispose);
@@ -348,7 +338,7 @@ void main() {
     final today = now.weekday;
     final tomorrow = today == 7 ? 1 : today + 1;
     await h.scheduleStore.seedCourses([
-      // 故意倒序放，验证按开始时间排。
+      // 故意倒序放，验证按开始时间纵向排布。
       ScheduleCourse(
           name: '今日下午课',
           weekday: today,
@@ -373,45 +363,28 @@ void main() {
         .pumpWidget(MaterialApp(home: SchedulePage(appState: h.appState)));
     await tester.pumpAndSettle();
 
-    // 默认是整周视图：切到「今明」看今天与明天的排序。
-    await tester.tap(find.text('今明'));
-    await tester.pumpAndSettle();
-    expect(find.text('今天'), findsOneWidget);
-    expect(find.text('明天'), findsOneWidget);
-    expect(find.text('今天无课'), findsNothing);
-    expect(find.text('明天无课'), findsNothing);
+    // T46 已把"今明"切换删掉，直接就是整周网格。
+    expect(find.text('今明'), findsNothing);
 
-    // 今天两门都在，且早课排在下午课前面。
+    // 三门课都直接以课程名显示在网格里；今天两门按开始时间纵向排好。
     expect(find.text('今日早课'), findsOneWidget);
     expect(find.text('今日下午课'), findsOneWidget);
+    expect(find.text('明日课程'), findsOneWidget);
     expect(tester.getTopLeft(find.text('今日早课')).dy,
         lessThan(tester.getTopLeft(find.text('今日下午课')).dy));
-    // 课程名、时间、教室都显示。
-    expect(find.text('08:00'), findsOneWidget);
-    expect(find.text('09:40'), findsOneWidget);
-    expect(find.text('早课教室'), findsOneWidget);
-    expect(find.text('14:00'), findsOneWidget);
-    expect(find.text('下午教室'), findsOneWidget);
 
-    // 明天接在今天下面。
-    expect(tester.getTopLeft(find.text('明天')).dy,
-        greaterThan(tester.getTopLeft(find.text('今日下午课')).dy));
-    expect(find.text('明日课程'), findsOneWidget);
-    expect(find.text('10:00'), findsOneWidget);
-    expect(find.text('11:30'), findsOneWidget);
-    expect(find.text('明日教室'), findsOneWidget);
-
-    // 对端离线：明确写待同步，不假装已同步。
-    expect(find.textContaining('书房电脑 离线，课表待同步'), findsOneWidget);
-    expect(find.textContaining('已同步到'), findsNothing);
-
-    // 「本周」入口：列出所有有课的星期。
-    await tester.tap(find.text('本周'));
+    // 课程块本身只放课程名；时间、教室要点开详情面板才看到。
+    expect(find.text('早课教室'), findsNothing);
+    expect(find.text('08:00'), findsNothing);
+    await tester.tap(find.text('今日早课'));
     await tester.pumpAndSettle();
-    expect(find.text('今日早课'), findsOneWidget);
-    expect(find.text('今日下午课'), findsOneWidget);
-    expect(find.text('明日课程'), findsOneWidget);
-    expect(find.text(weekdayNames[today - 1]), findsOneWidget);
-    expect(find.text(weekdayNames[tomorrow - 1]), findsOneWidget);
+    expect(find.textContaining('08:00'), findsOneWidget);
+    expect(find.textContaining('09:40'), findsOneWidget);
+    expect(find.text('早课教室'), findsOneWidget);
+
+    // T45 已把整条同步状态栏删掉：离线也不再有"待同步"/"已同步到"这类提示。
+    expect(find.textContaining('待同步'), findsNothing);
+    expect(find.textContaining('已同步到'), findsNothing);
+    expect(find.textContaining('离线'), findsNothing);
   });
 }
