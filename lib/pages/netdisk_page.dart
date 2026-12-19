@@ -11,6 +11,7 @@ import '../services/netdisk/common.dart';
 import '../services/netdisk/downloader.dart';
 import '../services/netdisk/web_login.dart';
 import '../theme/app_theme.dart';
+import 'open_util.dart';
 
 Future<void> _showWebsite(BuildContext context, NetdiskPlatform platform, {String? shareId}) async {
   String message;
@@ -210,10 +211,11 @@ class _NetdiskPageState extends State<NetdiskPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(28, 18, 20, 8),
+          padding: EdgeInsets.fromLTRB(Platform.isAndroid ? 4 : 28, 8, 4, 8),
           child: Row(
             children: [
-              Text('网盘下载',
+              if (Platform.isAndroid) const BackButton(),
+              if (!Platform.isAndroid) Text('网盘下载',
                   style: TextStyle(
                       fontFamily: context.titleFont,
                       fontSize: 22,
@@ -236,7 +238,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(28, 4, 28, 10),
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
           child: Row(
             children: [
               Expanded(
@@ -266,7 +268,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
               ),
               const SizedBox(width: 10),
               SizedBox(
-                width: 120,
+                width: Platform.isAndroid ? 76 : 120,
                 child: TextField(
                   controller: _pwd,
                   onSubmitted: (_) => _parse(),
@@ -306,7 +308,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
   }
 
   Widget _emptyHint() => Center(
-        child: Column(
+        child: SingleChildScrollView(child:Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.cloud_download_outlined, size: 44, color: context.subtle),
@@ -314,10 +316,10 @@ class _NetdiskPageState extends State<NetdiskPage> {
             Text('复制分享链接后打开这里，会自动填好',
                 style: TextStyle(color: context.subtle)),
             const SizedBox(height: 4),
-            Text('百度和迅雷需要先在右上角“账号”里登录',
+            Text(Platform.isAndroid ? '目前支持无需登录的分享链接' : '百度和迅雷需要先在右上角“账号”里登录',
                 style: TextStyle(color: context.subtle, fontSize: 12.5)),
           ],
-        ),
+        )),
       );
 
   Widget _fileList() {
@@ -479,14 +481,17 @@ class _NetdiskPageState extends State<NetdiskPage> {
                 child: TextButton.icon(
                   onPressed: _pickDir,
                   icon: const Icon(Icons.drive_folder_upload_outlined, size: 18),
-                  label: Text('保存到：${_shortDir(NetdiskDownloader.defaultDir)}'),
+                  label: Platform.isAndroid ? const Text('位置') : Text('保存到：${_shortDir(NetdiskDownloader.defaultDir)}'),
                 ),
               ),
-              TextButton(
+              if (!Platform.isAndroid) TextButton(
                 onPressed: () => _openFolder(NetdiskDownloader.defaultDir),
                 child: const Text('打开下载文件夹'),
               ),
-              TextButton(
+              if (Platform.isAndroid)
+                IconButton(tooltip:'清除已完成',icon:const Icon(Icons.playlist_remove_rounded),
+                    onPressed:tasks.any((t)=>t.state==NdTaskState.done)?_dl.clearFinished:null)
+              else TextButton(
                 onPressed: tasks.any((t) => t.state == NdTaskState.done)
                     ? _dl.clearFinished
                     : null,
@@ -592,9 +597,9 @@ class _NetdiskPageState extends State<NetdiskPage> {
             ),
           if (done)
             IconButton(
-              tooltip: '在文件夹中显示',
+              tooltip: Platform.isAndroid ? '打开文件' : '在文件夹中显示',
               icon: const Icon(Icons.folder_open_rounded, size: 20),
-              onPressed: () => _reveal(task.savePath),
+              onPressed: () => openLocalFile(context,task.savePath),
             ),
           IconButton(
             tooltip: done ? '从列表移除' : '取消并删除',
@@ -704,9 +709,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
     await Process.run('explorer.exe', [path]);
   }
 
-  Future<void> _reveal(String path) async {
-    await Process.run('explorer.exe', ['/select,', path]);
-  }
+
 }
 
 // ───────────── 账号 ─────────────
@@ -815,7 +818,7 @@ class _AccountsDialogState extends State<_AccountsDialog> {
                 ),
               ),
             const SizedBox(height: 8),
-            Text('点“登录”会打开网盘官网，扫码或输密码登录后自动保存并关闭窗口，'
+            Text(!NetdiskWebLogin.supported ? '此设备暂不支持网页登录。可使用无需登录的分享链接。' : '点“登录”会打开网盘官网，扫码或输密码登录后自动保存并关闭窗口，'
                 '登录失效时可在这里重新登录。登录信息只保存在这台电脑的加密存储里。'
                 '夸克不登录也能下 50MB 以内的文件。',
                 style: TextStyle(fontSize: 12, color: context.subtle)),

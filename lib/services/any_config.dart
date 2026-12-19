@@ -135,7 +135,7 @@ AnyProviderPreset presetById(String id) {
   for (final p in anyProviderPresets) {
     if (p.id == id) return p;
   }
-  return anyProviderPresets.last;
+  return anyProviderPresets.firstWhere((p) => p.id == 'custom');
 }
 
 /// 按接口地址给出人类看得懂的供应商名：已知预设用其名称，未知地址按域名关键字识别，
@@ -609,7 +609,9 @@ class AnyConfigStore extends ChangeNotifier {
           _reasoningEffort = effort;
         }
         _assistantDefaultModel =
-            AnyModelRef.fromJson(data['assistantDefaultModel']);
+            AnyModelRef.fromJson(data['assistantDefaultModel']) ??
+            AnyModelRef.fromJson(data['fastModel']) ??
+            AnyModelRef.fromJson(data['thinkingModel']);
         _workDefaultModel = AnyModelRef.fromJson(data['workDefaultModel']);
         final searchRaw = data['search'];
         if (searchRaw is Map) {

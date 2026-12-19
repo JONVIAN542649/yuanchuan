@@ -1520,14 +1520,12 @@ ${ctx.effectiveWorkspaceDir}
   Future<Reminder?> _findTodo(ReminderStore store, String query) async {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return null;
-    final items = await store.pending();
+    final items = (await store.pending()).where((it)=>(it.id??'').trim().isNotEmpty);
     for (final it in items) {
       if ((it.id ?? '').toLowerCase() == q) return it;
     }
-    for (final it in items) {
-      if (it.title.toLowerCase().contains(q)) return it;
-    }
-    return null;
+    final matches=items.where((it)=>it.title.toLowerCase().contains(q)).toList();
+    return matches.length==1 ? matches.single : null;
   }
 
   /// 用户点击确认卡片后真正执行高风险操作。

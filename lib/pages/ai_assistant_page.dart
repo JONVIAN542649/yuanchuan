@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 
-
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -74,7 +74,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         scheduleStore: widget.appState.maybeScheduleStore,
         chatStore: widget.appState.maybeChatStore,
         sendToPeer: widget.appState.sendTextByPeerQuery,
-        listPeers: () => [for (final d in widget.appState.devices) d.device.name],
+        listPeers: () =>
+            [for (final d in widget.appState.devices) d.device.name],
         workspaceDir: widget.appState.anyWorkspaceDir,
       );
 
@@ -117,9 +118,37 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   }
 
   static const _textExtensions = {
-    'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'yaml', 'yml', 'xml',
-    'html', 'htm', 'log', 'dart', 'py', 'js', 'ts', 'java', 'kt', 'c', 'cpp',
-    'h', 'go', 'rs', 'sh', 'bat', 'ps1', 'sql', 'ini', 'conf', 'toml', 'tex',
+    'txt',
+    'md',
+    'markdown',
+    'csv',
+    'tsv',
+    'json',
+    'yaml',
+    'yml',
+    'xml',
+    'html',
+    'htm',
+    'log',
+    'dart',
+    'py',
+    'js',
+    'ts',
+    'java',
+    'kt',
+    'c',
+    'cpp',
+    'h',
+    'go',
+    'rs',
+    'sh',
+    'bat',
+    'ps1',
+    'sql',
+    'ini',
+    'conf',
+    'toml',
+    'tex',
   };
   static const _imageExtensions = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'};
 
@@ -149,7 +178,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   Future<void> _pickAttachments({required bool images}) async {
     if (_busy) return;
     final gateway = widget.appState.gateway;
-    final items = images ? await gateway.pickImages() : await gateway.pickFiles();
+    final items =
+        images ? await gateway.pickImages() : await gateway.pickFiles();
     for (final item in items) {
       try {
         final ext = p.extension(item.name).replaceFirst('.', '').toLowerCase();
@@ -275,7 +305,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     final text = _input.text.trim();
     if (_busy || (text.isEmpty && _attachments.isEmpty)) return;
     final resolved = _currentModel();
-    final sessionId = _workMode ? _activeSessionId : AnySessionStore.assistantId;
+    final sessionId =
+        _workMode ? _activeSessionId : AnySessionStore.assistantId;
     final now = DateTime.now();
     final attachments = List<AnyAttachment>.of(_attachments);
 
@@ -318,7 +349,9 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     try {
       final session = _sessions.sessionById(sessionId);
       final history = session?.messages ?? const [];
-      final prior = history.isEmpty ? const <AnyChatMessage>[] : history.sublist(0, history.length - 1);
+      final prior = history.isEmpty
+          ? const <AnyChatMessage>[]
+          : history.sublist(0, history.length - 1);
       final result = await _harness.runTurn(
         provider: resolved.$1,
         modelId: resolved.$2,
@@ -408,7 +441,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         final name = _config.assistantName;
         final sessionId =
             _workMode ? _activeSessionId : AnySessionStore.assistantId;
-        final session = _sessions.sessionById(sessionId) ?? _sessions.assistantSession;
+        final session =
+            _sessions.sessionById(sessionId) ?? _sessions.assistantSession;
         final messages = session.messages;
         final modelOptions = _config.allModels;
         final resolved = _currentModel();
@@ -445,8 +479,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                       IconButton(
                         tooltip: '新建对话',
                         onPressed: _busy ? null : _newWorkSession,
-                        icon:
-                            Icon(Icons.add_comment_outlined, color: context.ink),
+                        icon: Icon(Icons.add_comment_outlined,
+                            color: context.ink),
                       ),
                     ],
                     const Spacer(),
@@ -455,7 +489,9 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                       message: _workMode ? '切到助理模式' : '切到工作模式',
                       child: InkWell(
                         borderRadius: BorderRadius.circular(999),
-                        onTap: _busy ? null : () => unawaited(_switchMode(!_workMode)),
+                        onTap: _busy
+                            ? null
+                            : () => unawaited(_switchMode(!_workMode)),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 12, vertical: 7),
@@ -569,7 +605,6 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                 _MessageBubble(
                                   mine: m.role == 'user',
                                   content: m.content,
-                                  evidence: m.evidence,
                                   pendingActions: m.pendingActions,
                                   onQuote: _quoteSelection,
                                   onConfirmAction: (action, execute) =>
@@ -580,204 +615,136 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                           ),
                   ),
                   if (_busy) const LinearProgressIndicator(minHeight: 2),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 12, 10),
+                  Container(
+                    margin: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+                    decoration: BoxDecoration(
+                        color: context.surface.withValues(alpha: 0.94),
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(color: context.line),
+                        boxShadow: [
+                          BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.06),
+                              blurRadius: 16,
+                              offset: const Offset(0, 4))
+                        ]),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (modelOptions.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Row(
-                              children: [
-                                Flexible(
-                                  child: PopupMenuButton<AnyModelRef>(
-                                    tooltip: '切换当前模型',
-                                    onSelected: (ref) =>
-                                        setState(() => _overrideModel = ref),
-                                    itemBuilder: (_) => [
-                                      for (final ref in modelOptions)
-                                        PopupMenuItem(
-                                          value: ref,
-                                          child: Text(
-                                              _config.fullLabelForRef(ref)),
-                                        ),
-                                    ],
-                                    // 修复：胶囊原来只有 10/4 内边距，点击区域约 24dp 高，
-                                    // 容易点不中；用 ConstrainedBox 兜底最小 40dp。
-                                    child: Container(
-                                      alignment: Alignment.center,
-                                      constraints: const BoxConstraints(minHeight: 40),
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 10, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: context.surface,
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        border:
-                                            Border.all(color: context.line),
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (_attachments.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  for (var i = 0; i < _attachments.length; i++)
+                                    InputChip(
+                                      avatar: Icon(
+                                        _attachments[i].isImage
+                                            ? Icons.image_outlined
+                                            : Icons.attach_file_rounded,
+                                        size: 15,
                                       ),
-                                      child: Text(
-                                        resolved == null
-                                            ? '选择模型'
-                                            : _config.displayLabelForRef(
-                                                AnyModelRef(
-                                                    providerId: resolved.$1.id,
-                                                    modelId: resolved.$2)),
-                                        maxLines: 1,
+                                      label: Text(
+                                        _attachments[i].name,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          color: context.subtle,
-                                        ),
                                       ),
+                                      onDeleted: _busy
+                                          ? null
+                                          : () => setState(
+                                              () => _attachments.removeAt(i)),
                                     ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                // 思考强度就放在模型旁边，跟常见 AI 客户端一致。
-                                PopupMenuButton<String>(
+                                ],
+                              ),
+                            ),
+                          TextField(
+                              controller: _input,
+                              focusNode: _inputFocus,
+                              minLines: 1,
+                              maxLines: 4,
+                              onChanged: (v) => widget.appState.draftStore
+                                  .write(_draftKey, v),
+                              onSubmitted: (_) => _send(),
+                              textInputAction: TextInputAction.send,
+                              decoration: InputDecoration(
+                                  hintText: '与 $name 对话',
+                                  filled: false,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 10),
+                                  border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none)),
+                          Row(children: [
+                            PopupMenuButton<bool>(
+                                tooltip: '添加附件',
+                                enabled: !_busy,
+                                icon: const Icon(Icons.add_rounded),
+                                onSelected: (images) =>
+                                    unawaited(_pickAttachments(images: images)),
+                                itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                          value: true, child: Text('发送图片')),
+                                      PopupMenuItem(
+                                          value: false, child: Text('发送文件'))
+                                    ]),
+                            if (modelOptions.isNotEmpty) ...[
+                              Expanded(
+                                  child: PopupMenuButton<AnyModelRef>(
+                                      tooltip: '切换当前模型',
+                                      onSelected: (ref) =>
+                                          setState(() => _overrideModel = ref),
+                                      itemBuilder: (_) => [
+                                            for (final ref in modelOptions)
+                                              PopupMenuItem(
+                                                value: ref,
+                                                child: Text(_config
+                                                    .fullLabelForRef(ref)),
+                                              ),
+                                          ],
+                                      child: Container(
+                                          alignment: Alignment.centerLeft,
+                                          height: 48,
+                                          child: Text(
+                                              resolved == null
+                                                  ? '选择模型'
+                                                  : _config.displayLabelForRef(
+                                                      AnyModelRef(
+                                                          providerId:
+                                                              resolved.$1.id,
+                                                          modelId:
+                                                              resolved.$2)),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: context.captionStyle)))),
+                              PopupMenuButton<String>(
                                   tooltip: '思考强度',
                                   onSelected: (value) => unawaited(
                                       _config.setReasoningEffort(value)),
                                   itemBuilder: (_) => [
-                                    for (final option in anyReasoningEffortOptions)
-                                      CheckedPopupMenuItem(
-                                        value: option.$1,
-                                        checked: _config.reasoningEffort ==
-                                            option.$1,
-                                        child: Text(option.$2),
-                                      ),
-                                  ],
-                                  child: Container(
-                                    alignment: Alignment.center,
-                                    constraints: const BoxConstraints(minHeight: 40),
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: context.surface,
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(color: context.line),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(Icons.tune_rounded,
-                                            size: 13, color: context.subtle),
-                                        const SizedBox(width: 4),
-                                        Text(
-                                          _config.reasoningLabel,
-                                          style: TextStyle(
-                                            fontSize: 11.5,
-                                            color: context.subtle,
+                                        for (final option
+                                            in anyReasoningEffortOptions)
+                                          CheckedPopupMenuItem(
+                                            value: option.$1,
+                                            checked: _config.reasoningEffort ==
+                                                option.$1,
+                                            child: Text(option.$2),
                                           ),
-                                        ),
                                       ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-
-                        if (_attachments.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              children: [
-                                for (var i = 0; i < _attachments.length; i++)
-                                  InputChip(
-                                    avatar: Icon(
-                                      _attachments[i].isImage
-                                          ? Icons.image_outlined
-                                          : Icons.attach_file_rounded,
-                                      size: 15,
-                                    ),
-                                    label: Text(
-                                      _attachments[i].name,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    onDeleted: _busy
-                                        ? null
-                                        : () => setState(
-                                            () => _attachments.removeAt(i)),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        Row(
-                          children: [
-                            IconButton(
-                              tooltip: '发送图片',
-                              onPressed:
-                                  _busy ? null : () => unawaited(_pickAttachments(images: true)),
-                              icon: Icon(Icons.image_outlined,
-                                  color: context.subtle),
-                            ),
-                            IconButton(
-                              tooltip: '发送文件',
-                              onPressed:
-                                  _busy ? null : () => unawaited(_pickAttachments(images: false)),
-                              icon: Icon(Icons.attach_file_rounded,
-                                  color: context.subtle),
-                            ),
-                            Expanded(
-                              child: TextField(
-                                controller: _input,
-                                focusNode: _inputFocus,
-                                minLines: 1,
-                                maxLines: 5,
-                                onChanged: (value) => widget.appState.draftStore
-                                    .write(_draftKey, value),
-                                onSubmitted: (_) => _send(),
-                                textInputAction: TextInputAction.send,
-                                decoration: InputDecoration(
-                                  hintText: '给 $name 发消息',
-                                  counterText: '',
-                                  filled: true,
-                                  fillColor: context.surface,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 11,
-                                  ),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                    borderSide: BorderSide(color: context.line),
-                                  ),
-                                  enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                    borderSide: BorderSide(color: context.line),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
+                                  icon: const Icon(Icons.tune_rounded)),
+                            ] else
+                              const Spacer(),
                             IconButton.filled(
-                              tooltip: '发送',
-                              onPressed: _busy ? null : _send,
-                              // T51 修复：输入/等待回复时完全没有过渡动画，切换得很生硬；
-                              // 发送按钮在 _busy 时换成一个会转的小圈，至少有个「正在处理」的反馈，
-                              // 并用 AnimatedSwitcher 让图标切换时带一个淡入淡出，不是一帧跳变。
-                              icon: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 180),
-                                child: _busy
-                                    ? const SizedBox(
-                                        key: ValueKey('busy'),
-                                        width: 18,
-                                        height: 18,
+                                tooltip: '发送',
+                                onPressed: _busy ? null : _send,
+                                icon: _busy
+                                    ? const SizedBox.square(
+                                        dimension: 18,
                                         child: CircularProgressIndicator(
-                                            strokeWidth: 2),
-                                      )
-                                    : const Icon(Icons.arrow_upward_rounded,
-                                        key: ValueKey('send')),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+                                            strokeWidth: 2))
+                                    : const Icon(Icons.arrow_upward_rounded)),
+                          ]),
+                        ]),
                   ),
                 ],
               ),
@@ -824,7 +791,6 @@ class _MessageBubble extends StatefulWidget {
   const _MessageBubble({
     required this.mine,
     required this.content,
-    this.evidence = const [],
     this.pendingActions = const [],
     this.onConfirmAction,
     this.onQuote,
@@ -832,7 +798,6 @@ class _MessageBubble extends StatefulWidget {
 
   final bool mine;
   final String content;
-  final List<AnyEvidence> evidence;
   final List<AnyPendingAction> pendingActions;
   final void Function(AnyPendingAction action, bool execute)? onConfirmAction;
   final void Function(String text)? onQuote;
@@ -842,8 +807,6 @@ class _MessageBubble extends StatefulWidget {
 }
 
 class _MessageBubbleState extends State<_MessageBubble> {
-  bool _expanded = false;
-
   @override
   Widget build(BuildContext context) {
     final mine = widget.mine;
@@ -871,9 +834,10 @@ class _MessageBubbleState extends State<_MessageBubble> {
                 // T50 修复：① 选中文字后，在系统自带的复制/全选菜单里再加一个"引用"按钮，
                 // 点了就把选中内容送回输入框（参照 opencode 的做法）。
                 contextMenuBuilder: (menuContext, editableTextState) {
-                  final selection = editableTextState.textEditingValue.selection;
-                  final selected =
-                      selection.textInside(editableTextState.textEditingValue.text);
+                  final selection =
+                      editableTextState.textEditingValue.selection;
+                  final selected = selection
+                      .textInside(editableTextState.textEditingValue.text);
                   final items = List<ContextMenuButtonItem>.of(
                     editableTextState.contextMenuButtonItems,
                   );
@@ -906,7 +870,8 @@ class _MessageBubbleState extends State<_MessageBubble> {
                       if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                            content: Text('已复制'), duration: Duration(seconds: 1)),
+                            content: Text('已复制'),
+                            duration: Duration(seconds: 1)),
                       );
                     },
                     child: Padding(
@@ -965,66 +930,6 @@ class _MessageBubbleState extends State<_MessageBubble> {
                             style: TextStyle(
                               fontSize: 12,
                               color: context.subtle,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-              ],
-              if (!mine && widget.evidence.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => setState(() => _expanded = !_expanded),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _expanded
-                              ? Icons.expand_less_rounded
-                              : Icons.expand_more_rounded,
-                          size: 16,
-                          color: context.subtle,
-                        ),
-                        const SizedBox(width: 3),
-                        Flexible(
-                          child: Text(
-                            widget.evidence.map((e) => e.label).join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: context.subtle,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                if (_expanded)
-                  Container(
-                    margin: const EdgeInsets.only(top: 6),
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: context.canvas,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: context.line),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (final ev in widget.evidence)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 4),
-                            child: SelectableText(
-                              '[${ev.label}] ${ev.detail}',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: context.subtle,
-                              ),
                             ),
                           ),
                       ],

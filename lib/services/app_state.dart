@@ -828,6 +828,14 @@ class AppState extends ChangeNotifier {
       // 插件：注册表与课表数据都在传输引擎之前就绪，
       // 这样握手回调一建立就能读到正确的课表。
       await pluginRegistry.load();
+      if (Platform.isAndroid) {
+        final prefs = await SharedPreferences.getInstance();
+        const key='local_file_drop.mobile.builtin_plugins.v1';
+        if (prefs.getBool(key)!=true) {
+          await pluginRegistry.ensureAdded(const ['remote','downloads']);
+          await prefs.setBool(key,true);
+        }
+      }
       if (Platform.isWindows) {
         // 网盘下载 / 远程桌面在电脑端是内置入口，升级后要保持可见。
         await pluginRegistry.ensureAdded(const ['downloads', 'remote']);

@@ -3,8 +3,6 @@ import 'dart:async';
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-// 修复 CI 报错：PointerDeviceKind 显式从手势库导入，不依赖 material.dart 是否间接导出它。
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 // 桌面端给无边框的小窗补上 8px 透明缩放手柄。
@@ -20,24 +18,6 @@ import 'reminders/store.dart';
 import 'services/update_service.dart';
 import 'services/window_presenter.dart';
 import 'theme/app_theme.dart';
-
-/// T49 修复：左侧栏等区域反馈"鼠标拖不动"——Flutter 默认的 dragDevices 不包含鼠标/触控板，
-///   只认触屏，桌面端用鼠标按住拖拽想滚动列表时完全没反应（滚轮仍然能用，但拖拽滚不动）。
-///   这里显式把鼠标、触控板、触屏、手写笔全部加进允许拖拽滚动的设备里。
-/// （T51 的"滚动间隔改成 0.05s"实际对应 theme/smooth_scroll.dart 里 SmoothScrollController
-/// 的滚轮动画时长，已经在那边直接改成 50ms，不在这里重复处理。）
-class _QuickScrollBehavior extends MaterialScrollBehavior {
-  const _QuickScrollBehavior();
-
-  @override
-  Set<PointerDeviceKind> get dragDevices => const {
-        PointerDeviceKind.touch,
-        PointerDeviceKind.mouse,
-        PointerDeviceKind.trackpad,
-        PointerDeviceKind.stylus,
-        PointerDeviceKind.unknown,
-      };
-}
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
@@ -96,7 +76,7 @@ class _YuanChuanAppState extends State<YuanChuanApp> {
       builder: (context, fontScale, _) => MaterialApp(
         title: '原传',
         debugShowCheckedModeBanner: false,
-        scrollBehavior: const _QuickScrollBehavior(),
+
         builder: (context, child) {
           // 截图遮罩放在导航器（含所有弹窗）上面：有弹窗时截图，遮罩也在最前，
           // 弹窗被暂时藏起，截完原样回来。截图遮罩始终保持 1:1 物理像素。
