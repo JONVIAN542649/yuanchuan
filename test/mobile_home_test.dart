@@ -306,7 +306,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('nav-plugins')));
     await tester.pumpAndSettle();
     checkBar(selected: 2);
-    expect(find.text('还没有添加插件。添加后会出现在首页「插件」下面。'), findsOneWidget);
+    // 审查反馈11已把这句文案改成不依赖已删除的"插件"标题，这里跟着改成现在真实的文案。
+    expect(find.textContaining('还没有添加插件'), findsOneWidget);
     expect(find.text('可添加'), findsOneWidget);
     expect(find.text('课表'), findsOneWidget);
 
