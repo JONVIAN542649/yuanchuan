@@ -15,12 +15,16 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('默认目录包含课表与待办，并自动迁移旧版 ai_reminders', () async {
-    expect(availablePlugins.map((p) => p.id).toList(), ['schedule', 'reminders']);
+    expect(availablePlugins.map((p) => p.id).toList(),
+        ['schedule', 'reminders', 'downloads', 'remote']);
     expect(pluginById('schedule')?.name, '课表');
     expect(pluginById('reminders')?.name, '待办');
+    expect(pluginById('downloads')?.name, '网盘下载');
+    expect(pluginById('remote')?.name, '远程桌面');
     expect(pluginById('unknown'), isNull);
     final registry = PluginRegistry();
-    expect(registry.catalog.map((p) => p.id).toList(), ['schedule', 'reminders']);
+    expect(registry.catalog.map((p) => p.id).toList(),
+        ['schedule', 'reminders', 'downloads', 'remote']);
     expect(registry.addedIds, isEmpty);
     expect(registry.visiblePlugins, isEmpty);
     expect(registry.hiddenPlugins, isEmpty);
@@ -37,6 +41,10 @@ void main() {
     expect(migrated.addedIds, ['reminders', 'schedule']);
     expect(migrated.isShown('reminders'), isTrue);
     expect(migrated.isShown('schedule'), isFalse);
+    // 电脑端内置入口由 AppState 在 Windows 上补，注册表本身不偷偷加。
+    await migrated.ensureAdded(const ['downloads', 'remote']);
+    expect(migrated.isShown('downloads'), isTrue);
+    expect(migrated.isShown('remote'), isTrue);
     migrated.dispose();
   });
 

@@ -422,53 +422,41 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                       ),
                     ],
                     const Spacer(),
-                    PopupMenuButton<String>(
-                      tooltip: '切换模式',
-                      onSelected: (value) {
-                        if (value == 'assistant') unawaited(_switchMode(false));
-                        if (value == 'work') unawaited(_switchMode(true));
-                      },
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          value: 'assistant',
-                          child: Text(_workMode ? '切换到助理模式' : '助理模式（当前）'),
-                        ),
-                        PopupMenuItem(
-                          value: 'work',
-                          child: Text(_workMode ? '切换到工作模式' : '切换到工作模式'),
-                        ),
-                      ],
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: context.surface,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: context.line),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              _workMode
-                                  ? Icons.work_outline_rounded
-                                  : Icons.auto_awesome_outlined,
-                              size: 14,
-                              color: context.ink,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              _workMode ? '工作' : '助理',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
+                    // 点一下直接切换模式：只有助理 / 工作两种，不再弹菜单。
+                    Tooltip(
+                      message: _workMode ? '切到助理模式' : '切到工作模式',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: _busy ? null : () => unawaited(_switchMode(!_workMode)),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: context.surface,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: context.line),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _workMode
+                                    ? Icons.work_outline_rounded
+                                    : Icons.auto_awesome_outlined,
+                                size: 14,
                                 color: context.ink,
                               ),
-                            ),
-                            const SizedBox(width: 2),
-                            Icon(Icons.arrow_drop_down_rounded,
-                                size: 16, color: context.subtle),
-                          ],
+                              const SizedBox(width: 5),
+                              Text(
+                                _workMode ? '工作' : '助理',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: context.ink,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -569,37 +557,92 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                         if (modelOptions.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 6),
-                            child: PopupMenuButton<AnyModelRef>(
-                              tooltip: '切换当前模型',
-                              onSelected: (ref) =>
-                                  setState(() => _overrideModel = ref),
-                              itemBuilder: (_) => [
-                                for (final ref in modelOptions)
-                                  PopupMenuItem(
-                                    value: ref,
-                                    child: Text(_config.fullLabelForRef(ref)),
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: PopupMenuButton<AnyModelRef>(
+                                    tooltip: '切换当前模型',
+                                    onSelected: (ref) =>
+                                        setState(() => _overrideModel = ref),
+                                    itemBuilder: (_) => [
+                                      for (final ref in modelOptions)
+                                        PopupMenuItem(
+                                          value: ref,
+                                          child: Text(
+                                              _config.fullLabelForRef(ref)),
+                                        ),
+                                    ],
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: context.surface,
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        border:
+                                            Border.all(color: context.line),
+                                      ),
+                                      child: Text(
+                                        resolved == null
+                                            ? '选择模型'
+                                            : _config.displayLabelForRef(
+                                                AnyModelRef(
+                                                    providerId: resolved.$1.id,
+                                                    modelId: resolved.$2)),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: context.subtle,
+                                        ),
+                                      ),
+                                    ),
                                   ),
+                                ),
+                                const SizedBox(width: 6),
+                                // 思考强度就放在模型旁边，跟常见 AI 客户端一致。
+                                PopupMenuButton<String>(
+                                  tooltip: '思考强度',
+                                  onSelected: (value) => unawaited(
+                                      _config.setReasoningEffort(value)),
+                                  itemBuilder: (_) => [
+                                    for (final option in anyReasoningEffortOptions)
+                                      CheckedPopupMenuItem(
+                                        value: option.$1,
+                                        checked: _config.reasoningEffort ==
+                                            option.$1,
+                                        child: Text(option.$2),
+                                      ),
+                                  ],
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: context.surface,
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(color: context.line),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.tune_rounded,
+                                            size: 13, color: context.subtle),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          _config.reasoningLabel,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: context.subtle,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               ],
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: context.surface,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: context.line),
-                                ),
-                                child: Text(
-                                  resolved == null
-                                      ? '选择模型'
-                                      : '${displayProviderName(resolved.$1)} · ${shortModelName(resolved.$2)}',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: context.subtle,
-                                  ),
-                                ),
-                              ),
                             ),
                           ),
+
                         if (_attachments.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 6),
@@ -629,35 +672,18 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                           ),
                         Row(
                           children: [
-                            PopupMenuButton<String>(
-                              tooltip: '添加图片或文件',
-                              enabled: !_busy,
-                              onSelected: (value) => unawaited(
-                                  _pickAttachments(images: value == 'image')),
-                              itemBuilder: (_) => const [
-                                PopupMenuItem(
-                                  value: 'image',
-                                  child: ListTile(
-                                    dense: true,
-                                    contentPadding: EdgeInsets.zero,
-                                    leading:
-                                        Icon(Icons.image_outlined, size: 20),
-                                    title: Text('图片'),
-                                  ),
-                                ),
-                                PopupMenuItem(
-                                  value: 'file',
-                                  child: ListTile(
-                                    dense: true,
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: Icon(
-                                        Icons.insert_drive_file_outlined,
-                                        size: 20),
-                                    title: Text('文件'),
-                                  ),
-                                ),
-                              ],
-                              icon: Icon(Icons.add_circle_outline_rounded,
+                            IconButton(
+                              tooltip: '发送图片',
+                              onPressed:
+                                  _busy ? null : () => unawaited(_pickAttachments(images: true)),
+                              icon: Icon(Icons.image_outlined,
+                                  color: context.subtle),
+                            ),
+                            IconButton(
+                              tooltip: '发送文件',
+                              onPressed:
+                                  _busy ? null : () => unawaited(_pickAttachments(images: false)),
+                              icon: Icon(Icons.attach_file_rounded,
                                   color: context.subtle),
                             ),
                             Expanded(

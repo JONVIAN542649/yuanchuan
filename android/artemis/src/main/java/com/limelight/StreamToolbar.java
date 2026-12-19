@@ -16,6 +16,8 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -314,6 +316,17 @@ final class StreamToolbar extends LinearLayout {
                     "关闭",
                     null,
                     null);
+        }
+        // 面板靠右放，不遮挡左侧悬浮条；点面板外（包括再点「更多」）即收回。
+        if (dialog != null) {
+            dialog.setCanceledOnTouchOutside(true);
+            Window window = dialog.getWindow();
+            if (window != null) {
+                WindowManager.LayoutParams lp = window.getAttributes();
+                lp.gravity = Gravity.LEFT | Gravity.CENTER_VERTICAL;
+                lp.x = dp(74);
+                window.setAttributes(lp);
+            }
         }
     }
 

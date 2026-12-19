@@ -1265,6 +1265,14 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
                   ),
                 ],
                 const SizedBox(height: 12),
+                Text(
+                  host.cursorAppearanceSupported == true
+                      ? '光标外观：当前组件支持（远控菜单「鼠标设置」里可调指针大小与颜色）'
+                      : '光标外观：${host.cursorAppearanceSupported == false ? '当前组件不支持' : '尚未启动'}'
+                          '${host.cursorAppearanceReason == null ? '' : '（${host.cursorAppearanceReason}）'}',
+                  style: TextStyle(fontSize: 12.5, color: context.subtle),
+                ),
+                const SizedBox(height: 6),
                 const Text(
                   '默认相对触控板，手指落下时保持光标位置。请保持电脑唤醒、显示器开启。',
                 ),

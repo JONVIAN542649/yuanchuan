@@ -265,20 +265,17 @@ public class GameMenu implements Game.GameMenuCallbacks {
         items.add(new StreamToolbar.Action("paste", "粘贴", "Ctrl + V，粘贴电脑剪贴板的内容。",
                 () -> sendKeys(new short[]{KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_V})));
         if (game.allowChangeMouseMode) {
-            items.add(new StreamToolbar.Action("mouse", "鼠标模式", "触控板按手指移动距离控制光标。绝对触控会把光标移到落指位置。", () -> game.selectMouseMode(dialogScreenContext)));
-            items.add(new StreamToolbar.Action("speed", "光标灵敏度", "手指移动同样距离，灵敏度越高光标走得越远。", () -> game.showTouchSensitivity(dialogScreenContext)));
+            items.add(new StreamToolbar.Action("mouse", "鼠标设置", "触控灵敏度、指针大小与颜色都在这里。", () -> game.showMouseSettings(dialogScreenContext)));
         }
         if (game.hasRemoteCursorAppearance()) {
             items.add(new StreamToolbar.Action("cursor", "光标外观",
                     "只改变手机串流画面里的指针，不会改变电脑本机光标。",
                     () -> game.showRemoteCursorAppearance(dialogScreenContext)));
         }
-        items.add(new StreamToolbar.Action("hud", "性能信息", game.performanceHelp(), game::toggleHUD));
         items.add(new StreamToolbar.Action("quality", "画质与帧率", "切换帧率上限（自动/120/90/60）和编码格式（H.264 极速 / HEVC 高画质），重新连接后生效。",
                 () -> game.selectStreamQuality(dialogScreenContext)));
         items.add(new StreamToolbar.Action("keys", "特殊按键", "在画面上显示或隐藏常用的电脑按键。", game::toggleKeyboardController));
         items.add(new StreamToolbar.Action("shortcuts", "组合键", "选择一组快捷键发送给电脑，例如 Alt + F4。", this::showSpecialKeysMenu));
-        items.add(new StreamToolbar.Action("commands", "主机命令", "只列出电脑预先配置的命令。", this::serverCommands));
         items.add(new StreamToolbar.Action("disconnect", "断开连接", "退出本次连接，电脑端会话可继续使用。", game::disconnect));
         items.add(new StreamToolbar.Action("quit", "终止会话", "请求电脑结束当前串流会话，再次连接时重新启动。", game::quit));
         return items;

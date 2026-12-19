@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 import '../models/transfer_models.dart';
+import 'pdf_timetable.dart';
 import 'platform_gateway.dart';
 import 'schedule_store.dart';
 
@@ -73,6 +74,24 @@ Future<String> decodeScheduleBytes(
       raw[7] == 0xE1) {
     throw const ScheduleImportIoException(
         '旧版 .xls 二进制格式暂不支持，请在 Excel/WPS 中另存为 .xlsx 或 .csv 后导入');
+  }
+
+  // PDF（文字型）：抽文字后按表格文本继续解析。
+  if (raw.length >= 5 &&
+      raw[0] == 0x25 &&
+      raw[1] == 0x50 &&
+      raw[2] == 0x44 &&
+      raw[3] == 0x46) {
+    final parsed = PdfTimetableParser.parse(raw);
+    if (parsed.courses.isEmpty) {
+      throw const ScheduleImportIoException(
+          'PDF 里没有识别到课表文字（可能是扫描图片或版式特殊），请导出为 Excel/CSV 后再导入');
+    }
+    return jsonEncode({
+      'source': 'pdf-timetable',
+      'courses': [for (final course in parsed.courses) course.toJson()],
+      if (parsed.semester != null) 'semester': parsed.semester!.toJson(),
+    });
   }
 
   // .xlsx (ZIP 容器)

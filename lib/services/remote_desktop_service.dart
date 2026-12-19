@@ -42,6 +42,10 @@ class RemoteDesktopService extends ChangeNotifier {
   /// 启动时只读检查到的旧版残留标记；有标记才在界面上提供「恢复系统光标」。
   bool legacyCursorMarker = false;
 
+  /// 内置远控组件（Apollo）是否带光标外观补丁；null 表示尚未启动检查。
+  bool? cursorAppearanceSupported;
+  String? cursorAppearanceReason;
+
   Future<void> loadPrefs({bool force = false}) async {
     legacyCursorMarker = RemoteCursor.hasLegacyMarker();
     if (_prefsLoaded && !force) return;
@@ -165,6 +169,12 @@ class RemoteDesktopService extends ChangeNotifier {
       final dllSource = File(p.join(source.path, 'zlib1.dll'));
       final exeStat = await exeSource.stat();
       final dllStat = await dllSource.stat();
+      // 强制核对内置组件是否带光标外观补丁：没有补丁就直说，不让菜单白藏。
+      final sourcePatched = await hasCursorPatchMarker(exeSource.path);
+      cursorAppearanceSupported = sourcePatched;
+      cursorAppearanceReason = sourcePatched
+          ? '内置组件已包含光标外观补丁'
+          : '内置组件缺少光标外观补丁，请用完整安装包覆盖安装';
       final stamp =
           '$appVersion:${exeStat.size}:${exeStat.modified.millisecondsSinceEpoch}:${dllStat.size}';
       final stampFile = File(p.join(dir, '.runtime_stamp'));
@@ -172,6 +182,7 @@ class RemoteDesktopService extends ChangeNotifier {
       final upToDate = await stampFile.exists() &&
           await stampFile.readAsString() == stamp &&
           await File(exe).exists() &&
+          await hasCursorPatchMarker(exe) &&
           await File(p.join(dir, 'zlib1.dll')).exists() &&
           await File(p.join(dir, 'assets', 'desktop.png')).exists();
       if (!upToDate) {
@@ -364,6 +375,39 @@ class RemoteDesktopService extends ChangeNotifier {
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// 在二进制里找补丁端点标记（ASCII），决定「光标外观」能力是否可用。
+  static Future<bool> hasCursorPatchMarker(String path) async {
+    final needle = utf8.encode('yuan-cursor-v1');
+    RandomAccessFile? raf;
+    try {
+      raf = await File(path).open();
+      var overlap = <int>[];
+      while (true) {
+        final chunk = await raf.read(1 << 20);
+        if (chunk.isEmpty) break;
+        final hay = <int>[...overlap, ...chunk];
+        for (var i = 0; i + needle.length <= hay.length; i++) {
+          var ok = true;
+          for (var j = 0; j < needle.length; j++) {
+            if (hay[i + j] != needle[j]) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) return true;
+        }
+        overlap = hay.length >= needle.length - 1
+            ? hay.sublist(hay.length - (needle.length - 1))
+            : hay;
+      }
+    } catch (_) {
+      return false;
+    } finally {
+      await raf?.close();
+    }
+    return false;
   }
 
   Future<HttpClientResponse> _post(

@@ -2,6 +2,11 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import '../services/edu_import.dart' show parseWeeks;
+
+/// 周次解析的薄封装：CSV 解析器用，避免模型层直接依赖导入模块的实现细节。
+List<int> parseWeekList(String raw) => parseWeeks(raw);
+
 /// 课表插件的数据模型与导入解析。
 ///
 /// 设计取舍：
@@ -383,6 +388,27 @@ class ScheduleParser {
     'location',
     'classroom',
   };
+  static const _weeksAliases = {
+    '周次',
+    '周数',
+    '起止周',
+    '上课周次',
+    '周',
+    'weeks',
+    'week',
+  };
+  static const _teacherAliases = {
+    '教师',
+    '老师',
+    '任课教师',
+    '授课教师',
+    'teacher',
+  };
+  static const _creditsAliases = {
+    '学分',
+    'credits',
+    'credit',
+  };
 
   static String _normalize(String value) => value
       .trim()
@@ -485,6 +511,9 @@ class ScheduleParser {
     int? end;
     int? time;
     int? room;
+    int? weeks;
+    int? teacher;
+    int? credits;
     for (var i = 0; i < header.length; i++) {
       final key = _normalize(header[i]);
       if (key.isEmpty) continue;
@@ -500,6 +529,12 @@ class ScheduleParser {
         time ??= i;
       } else if (_roomAliases.contains(key)) {
         room ??= i;
+      } else if (_weeksAliases.contains(key)) {
+        weeks ??= i;
+      } else if (_teacherAliases.contains(key)) {
+        teacher ??= i;
+      } else if (_creditsAliases.contains(key)) {
+        credits ??= i;
       }
     }
     if (name == null || weekday == null) return null;
@@ -511,6 +546,9 @@ class ScheduleParser {
       end: end,
       time: time,
       room: room,
+      weeks: weeks,
+      teacher: teacher,
+      credits: credits,
     );
   }
 
@@ -552,12 +590,19 @@ class ScheduleParser {
       throw ScheduleImportException(
           '第 $lineNumber 行：开始时间 ${formatMinutes(start)} 不早于结束时间 ${formatMinutes(end)}');
     }
+    final weeks = layout.weeks == null
+        ? const <int>[]
+        : parseWeekList(cell(layout.weeks));
+    final creditsText = cell(layout.credits);
     return ScheduleCourse(
       name: name,
       weekday: weekday,
       start: start,
       end: end,
       room: cell(layout.room),
+      weeks: weeks,
+      teacher: cell(layout.teacher),
+      credits: double.tryParse(creditsText) ?? 0,
     );
   }
 
@@ -656,6 +701,9 @@ class _Columns {
     this.end,
     this.time,
     this.room,
+    this.weeks,
+    this.teacher,
+    this.credits,
   });
 
   final int name;
@@ -664,6 +712,9 @@ class _Columns {
   final int? end;
   final int? time;
   final int? room;
+  final int? weeks;
+  final int? teacher;
+  final int? credits;
 }
 
 /// 课表导入模板：用户点「下载模板」/ 文档里贴的就是这份。

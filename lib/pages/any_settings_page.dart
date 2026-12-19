@@ -93,39 +93,13 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
     );
   }
 
-  /// 供应商列表页：分组展示全部预设，点一个直接进编辑。
+  /// 供应商选择页：搜索 + 按热度排序的完整清单，点一个直接进编辑。
   Future<AnyProviderPreset?> _pickPreset() {
     return showModalBottomSheet<AnyProviderPreset>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (ctx) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.75,
-        maxChildSize: 0.92,
-        builder: (ctx, controller) => ListView(
-          controller: controller,
-          padding: const EdgeInsets.fromLTRB(8, 0, 8, 24),
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-              child: Text('选择供应商',
-                  style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: context.ink)),
-            ),
-            for (final p in anyProviderPresets)
-              ListTile(
-                dense: true,
-                leading: _ProviderAvatar(label: p.label),
-                title: Text(p.label),
-                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
-                onTap: () => Navigator.pop(ctx, p),
-              ),
-          ],
-        ),
-      ),
+      builder: (ctx) => _PresetPickerSheet(presets: anyProviderPresets),
     );
   }
 
@@ -235,47 +209,10 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                                     updateWork: true,
                                   )),
                                 ),
-                                _ModelSlotRow(
-                                  label: '快模型',
-                                  value: cfg.fastModel,
-                                  options: models,
-                                  config: cfg,
-                                  onChanged: (ref) => unawaited(cfg.setModelSlots(
-                                    fast: ref,
-                                    updateFast: true,
-                                  )),
-                                ),
-                                _ModelSlotRow(
-                                  label: '思考模型',
-                                  value: cfg.thinkingModel,
-                                  options: models,
-                                  config: cfg,
-                                  onChanged: (ref) => unawaited(cfg.setModelSlots(
-                                    thinking: ref,
-                                    updateThinking: true,
-                                  )),
-                                ),
                               ],
                             ),
                     ),
                     const SizedBox(height: 12),
-                    _CardSection(
-                      title: '思考强度',
-                      help: '真实随请求发送 reasoning_effort。选「跟随模型」则不传该参数，由供应商自己决定。',
-                      child: SegmentedButton<String>(
-                        showSelectedIcon: false,
-                        segments: [
-                          for (final option in anyReasoningEffortOptions)
-                            ButtonSegment(
-                              value: option.$1,
-                              label: Text(option.$1 == 'auto' ? '跟随' : option.$2),
-                            ),
-                        ],
-                        selected: {cfg.reasoningEffort},
-                        onSelectionChanged: (values) => unawaited(
-                            cfg.setReasoningEffort(values.first)),
-                      ),
-                    ),
                     const SizedBox(height: 12),
                     _CardSection(
                       title: '供应商',
@@ -645,21 +582,67 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   bool _fetching = false;
   bool _showAdvanced = false;
   String? _error;
+  final Map<String, String> _modelLabels = {};
+
+  /// 给单个模型起别名：聊天界面显示别名，地址与模型 ID 不变。
+  Future<void> _renameModel(String modelId) async {
+    final controller = TextEditingController(
+        text: _modelLabels[modelId] ?? widget.configStore.modelDisplayName(modelId));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('模型别名'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 16,
+          decoration: InputDecoration(
+            hintText: modelId,
+            counterText: '',
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    final value = controller.text.trim();
+    controller.dispose();
+    if (ok != true) return;
+    await widget.configStore.setModelAlias(modelId, value);
+    if (!mounted) return;
+    setState(() {
+      if (value.isEmpty) {
+        _modelLabels.remove(modelId);
+      } else {
+        _modelLabels[modelId] = value;
+      }
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     final e = widget.existing;
-    _presetId = e?.presetId ?? widget.preset?.id ?? 'deepseek';
-    final preset = presetById(_presetId);
-    _nameController = TextEditingController(
-        text: e == null ? preset.label : displayProviderName(e));
-    _urlController = TextEditingController(
-        text: e?.baseUrl ?? widget.preset?.baseUrl ?? preset.baseUrl);
+    _presetId = e?.presetId ?? widget.preset?.id ?? 'custom';
+    // 新建时默认名留空（用户自己填），地址默认也留空，方便直接粘贴。
+    _nameController =
+        TextEditingController(text: e == null ? '' : displayProviderName(e));
+    // 新建时地址留空（提示里给出官方地址），方便直接粘贴自己复制的地址。
+    _urlController = TextEditingController(text: e?.baseUrl ?? '');
     _keyController = TextEditingController(text: e?.apiKey ?? '');
     _manualModelController = TextEditingController();
     _selectedModels = {...?e?.models};
-    _showAdvanced = e != null || _presetId == 'custom';
+    for (final m in _selectedModels) {
+      final alias = widget.configStore.aliasOfModel(m);
+      if (alias != null && alias.isNotEmpty) _modelLabels[m] = alias;
+    }
+    _showAdvanced = true;
   }
 
   @override
@@ -673,14 +656,11 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   }
 
   void _selectPreset(String presetId) {
-    final preset = presetById(presetId);
     setState(() {
       _presetId = presetId;
-      _nameController.text = preset.label;
-      _urlController.text = preset.baseUrl;
-      _showAdvanced = presetId == 'custom' ||
-          presetId == 'ollama' ||
-          presetId == 'lmstudio';
+      _nameController.text = '';
+      _urlController.text = '';
+      _showAdvanced = true;
       _error = null;
     });
   }
@@ -809,9 +789,9 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
               if (_showAdvanced)
                 TextField(
                   controller: _urlController,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Base URL（OpenAI 兼容）',
-                    hintText: 'https://api.openai.com/v1',
+                    hintText: presetById(_presetId).baseUrl,
                   ),
                 ),
               const SizedBox(height: 8),
@@ -846,7 +826,11 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                   children: [
                     for (final m in _selectedModels)
                       InputChip(
-                        label: Text(m, style: const TextStyle(fontSize: 12)),
+                        label: Text(
+                          _modelLabels[m] ?? m,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        onPressed: () => _renameModel(m),
                         onDeleted: () =>
                             setState(() => _selectedModels.remove(m)),
                       ),
@@ -916,6 +900,90 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
           child: const Text('保存'),
         ),
       ],
+    );
+  }
+}
+
+/// 供应商选择页：顶部搜索框，下面按热度排列的完整清单。
+class _PresetPickerSheet extends StatefulWidget {
+  const _PresetPickerSheet({required this.presets});
+
+  final List<AnyProviderPreset> presets;
+
+  @override
+  State<_PresetPickerSheet> createState() => _PresetPickerSheetState();
+}
+
+class _PresetPickerSheetState extends State<_PresetPickerSheet> {
+  final _query = TextEditingController();
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.text.trim().toLowerCase();
+    final list = widget.presets.where((p) {
+      if (q.isEmpty) return true;
+      return p.label.toLowerCase().contains(q) ||
+          p.id.toLowerCase().contains(q) ||
+          p.baseUrl.toLowerCase().contains(q);
+    }).toList();
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.8,
+      maxChildSize: 0.95,
+      builder: (ctx, controller) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: TextField(
+              controller: _query,
+              autofocus: false,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: '搜索供应商（名字或地址）',
+                prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                isDense: true,
+                suffixIcon: q.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () {
+                          _query.clear();
+                          setState(() {});
+                        },
+                      ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: list.isEmpty
+                ? Center(
+                    child: Text('没有匹配的供应商',
+                        style: TextStyle(color: context.subtle)))
+                : ListView.builder(
+                    controller: controller,
+                    itemCount: list.length,
+                    itemBuilder: (_, i) {
+                      final p = list[i];
+                      return ListTile(
+                        dense: true,
+                        leading: _ProviderAvatar(label: p.label),
+                        title: Text(p.label,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        trailing: const Icon(Icons.chevron_right_rounded,
+                            size: 20),
+                        onTap: () => Navigator.pop(ctx, p),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
     );
   }
 }

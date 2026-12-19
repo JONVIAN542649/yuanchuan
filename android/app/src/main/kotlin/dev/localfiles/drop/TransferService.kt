@@ -303,11 +303,29 @@ class TransferService : Service() {
         val root = android.os.Environment.getExternalStoragePublicDirectory(
             android.os.Environment.DIRECTORY_DOWNLOADS,
         )
-        if (!root.exists()) return
+        // 系统截屏（电源键+音量下 / 三指截屏）存在这些目录里，也要监听才能自动传电脑。
+        val shotDirs = listOf(
+            java.io.File(root, "Screenshots"),
+            java.io.File(
+                android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_PICTURES,
+                ),
+                "Screenshots",
+            ),
+            java.io.File(
+                android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DCIM,
+                ),
+                "Screenshots",
+            ),
+        )
         // 遍历子目录放到后台线程：在主线程扫大量文件夹会卡住界面（ANR）。
         kotlin.concurrent.thread(name = "YuanChuanDownloadScan") {
             try {
-                watchTree(root, 0)
+                if (root.exists()) watchTree(root, 0)
+                for (dir in shotDirs) {
+                    if (dir.exists() && dir.isDirectory) watchDir(dir, 0)
+                }
             } catch (_: Throwable) {
                 // 无权限或目录异常：放弃监听，不影响传输。
             }

@@ -20,6 +20,8 @@ class PluginDescriptor {
 const List<PluginDescriptor> availablePlugins = [
   PluginDescriptor(id: 'schedule', name: '课表'),
   PluginDescriptor(id: 'reminders', name: '待办'),
+  PluginDescriptor(id: 'downloads', name: '网盘下载'),
+  PluginDescriptor(id: 'remote', name: '远程桌面'),
 ];
 
 PluginDescriptor? pluginById(String id) {
@@ -133,6 +135,20 @@ class PluginRegistry extends ChangeNotifier {
     }
     _loaded = true;
     if (migrated) await _save();
+    notifyListeners();
+  }
+
+  /// 把内置入口补进列表（电脑端升级后网盘/远控不该突然消失）。
+  Future<void> ensureAdded(List<String> ids) async {
+    var changed = false;
+    for (final id in ids) {
+      if (_byId(id) == null || _added.contains(id)) continue;
+      _added.add(id);
+      _shown.add(id);
+      changed = true;
+    }
+    if (!changed) return;
+    await _save();
     notifyListeners();
   }
 

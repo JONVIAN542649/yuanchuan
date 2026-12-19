@@ -23,27 +23,114 @@ class AnyProviderPreset {
   final bool allowLocalHttp;
 }
 
+/// 内置供应商清单（按热度排序，中美混排）。地址只用于预填，列表里不展示。
 const List<AnyProviderPreset> anyProviderPresets = [
+  // —— 第一梯队：最常被用到的几家 ——
   AnyProviderPreset(id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1'),
   AnyProviderPreset(id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1'),
-  AnyProviderPreset(id: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1'),
-  AnyProviderPreset(id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1'),
+  AnyProviderPreset(id: 'anthropic', label: 'Claude (Anthropic 兼容层)', baseUrl: 'https://api.anthropic.com/v1'),
   AnyProviderPreset(id: 'gemini', label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai'),
+  AnyProviderPreset(id: 'volcengine', label: '火山方舟 豆包', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'),
+  AnyProviderPreset(id: 'dashscope', label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1'),
   AnyProviderPreset(id: 'moonshot', label: 'Kimi 月之暗面', baseUrl: 'https://api.moonshot.cn/v1'),
   AnyProviderPreset(id: 'zhipu', label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4'),
-  AnyProviderPreset(id: 'dashscope', label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1'),
-  AnyProviderPreset(id: 'volcengine', label: '火山方舟 豆包', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'),
-  AnyProviderPreset(id: 'hunyuan', label: '腾讯混元', baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1'),
-  AnyProviderPreset(id: 'baichuan', label: '百川智能', baseUrl: 'https://api.baichuan-ai.com/v1'),
-  AnyProviderPreset(id: 'minimax', label: 'MiniMax', baseUrl: 'https://api.minimax.chat/v1'),
-  AnyProviderPreset(id: 'stepfun', label: '阶跃星辰', baseUrl: 'https://api.stepfun.com/v1'),
+  AnyProviderPreset(id: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1'),
+  AnyProviderPreset(id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1'),
   AnyProviderPreset(id: 'xinghuo', label: '讯飞星火', baseUrl: 'https://spark-api-open.xf-yun.com/v1'),
+  AnyProviderPreset(id: 'hunyuan', label: '腾讯混元', baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1'),
+  AnyProviderPreset(id: 'qianfan', label: '百度千帆 文心', baseUrl: 'https://qianfan.baidubce.com/v2'),
   AnyProviderPreset(id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1'),
-  AnyProviderPreset(id: 'mistral', label: 'Mistral', baseUrl: 'https://api.mistral.ai/v1'),
   AnyProviderPreset(id: 'xai', label: 'xAI Grok', baseUrl: 'https://api.x.ai/v1'),
+  AnyProviderPreset(id: 'mistral', label: 'Mistral', baseUrl: 'https://api.mistral.ai/v1'),
   AnyProviderPreset(id: 'together', label: 'Together AI', baseUrl: 'https://api.together.xyz/v1'),
+  AnyProviderPreset(id: 'fireworks', label: 'Fireworks AI', baseUrl: 'https://api.fireworks.ai/inference/v1'),
+  AnyProviderPreset(id: 'deepinfra', label: 'DeepInfra', baseUrl: 'https://api.deepinfra.com/v1/openai'),
+  AnyProviderPreset(id: 'cerebras', label: 'Cerebras', baseUrl: 'https://api.cerebras.ai/v1'),
+  // —— 国内常用 ——
+  AnyProviderPreset(id: 'minimax', label: 'MiniMax', baseUrl: 'https://api.minimax.chat/v1'),
+  AnyProviderPreset(id: 'baichuan', label: '百川智能', baseUrl: 'https://api.baichuan-ai.com/v1'),
+  AnyProviderPreset(id: 'stepfun', label: '阶跃星辰', baseUrl: 'https://api.stepfun.com/v1'),
+  AnyProviderPreset(id: 'sensetime', label: '商汤日日新', baseUrl: 'https://api.sensenova.cn/compatible-mode/v1'),
+  AnyProviderPreset(id: 'modelscope', label: '魔搭 ModelScope', baseUrl: 'https://api-inference.modelscope.cn/v1'),
+  AnyProviderPreset(id: 'lingyi', label: '零一万物', baseUrl: 'https://api.lingyiwanwu.com/v1'),
+  AnyProviderPreset(id: 'tiangong', label: '昆仑万维天工', baseUrl: 'https://sky-api.singularity-ai.com/saas/api/v4'),
+  AnyProviderPreset(id: 'zhipuair', label: '智谱清言（开放平台）', baseUrl: 'https://open.bigmodel.cn/api/paas/v4'),
+  AnyProviderPreset(id: 'sophnet', label: 'SophNet 算力平台', baseUrl: 'https://api.sophnet.com/api/open-apis/v1'),
+  AnyProviderPreset(id: 'aihubmix', label: 'AiHubMix 中转', baseUrl: 'https://aihubmix.com/v1'),
+  AnyProviderPreset(id: 'closeai', label: 'CloseAI 中转', baseUrl: 'https://api.closeai-proxy.xyz/v1'),
+  AnyProviderPreset(id: 'api2d', label: 'API2D 中转', baseUrl: 'https://openai.api2d.net/v1'),
+  AnyProviderPreset(id: 'gptgod', label: 'GPTGOD 中转', baseUrl: 'https://api.gptgod.online/v1'),
+  AnyProviderPreset(id: 'ohmygpt', label: 'OhMyGPT 中转', baseUrl: 'https://api.ohmygpt.com/v1'),
+  AnyProviderPreset(id: 'v3api', label: 'V3 API 中转', baseUrl: 'https://api.v3.cm/v1'),
+  AnyProviderPreset(id: 'burncloud', label: 'BurnCloud 中转', baseUrl: 'https://api.burn.hair/v1'),
+  AnyProviderPreset(id: 'yunwu', label: '云雾 API 中转', baseUrl: 'https://yunwu.ai/v1'),
+  AnyProviderPreset(id: 'dmnode', label: 'DMNode 中转', baseUrl: 'https://api.dmnode.com/v1'),
+  AnyProviderPreset(id: 'chatanywhere', label: 'ChatAnywhere 公益', baseUrl: 'https://api.chatanywhere.tech/v1'),
+  // —— 美国主流云与推理平台 ——
+  AnyProviderPreset(id: 'azureopenai', label: 'Azure OpenAI', baseUrl: 'https://YOUR-RESOURCE.openai.azure.com/openai/v1'),
+  AnyProviderPreset(id: 'awsbedrock', label: 'AWS Bedrock (OpenAI 兼容)', baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1'),
+  AnyProviderPreset(id: 'vertexai', label: 'Google Vertex AI', baseUrl: 'https://us-central1-aiplatform.googleapis.com/v1beta1/projects/YOUR/openai'),
+  AnyProviderPreset(id: 'perplexity', label: 'Perplexity', baseUrl: 'https://api.perplexity.ai'),
+  AnyProviderPreset(id: 'cohere', label: 'Cohere', baseUrl: 'https://api.cohere.ai/compatibility/v1'),
+  AnyProviderPreset(id: 'ai21', label: 'AI21 Labs', baseUrl: 'https://api.ai21.com/studio/v1'),
+  AnyProviderPreset(id: 'replicate', label: 'Replicate', baseUrl: 'https://api.replicate.com/v1'),
+  AnyProviderPreset(id: 'hyperbolic', label: 'Hyperbolic', baseUrl: 'https://api.hyperbolic.xyz/v1'),
+  AnyProviderPreset(id: 'novita', label: 'Novita AI', baseUrl: 'https://api.novita.ai/v3/openai'),
+  AnyProviderPreset(id: 'lepton', label: 'Lepton AI', baseUrl: 'https://YOUR-APP.lepton.run/api/v1'),
+  AnyProviderPreset(id: 'anyscale', label: 'Anyscale Endpoints', baseUrl: 'https://api.endpoints.anyscale.com/v1'),
+  AnyProviderPreset(id: 'octoai', label: 'OctoAI', baseUrl: 'https://text.octoai.run/v1'),
+  AnyProviderPreset(id: 'openpipe', label: 'OpenPipe', baseUrl: 'https://api.openpipe.ai/api/v1'),
+  AnyProviderPreset(id: 'featherless', label: 'Featherless AI', baseUrl: 'https://api.featherless.ai/v1'),
+  AnyProviderPreset(id: 'nvidia', label: 'NVIDIA NIM', baseUrl: 'https://integrate.api.nvidia.com/v1'),
+  AnyProviderPreset(id: 'sambanova', label: 'SambaNova', baseUrl: 'https://api.sambanova.ai/v1'),
+  AnyProviderPreset(id: 'lambda', label: 'Lambda Labs', baseUrl: 'https://api.lambdalabs.com/v1'),
+  AnyProviderPreset(id: 'modal', label: 'Modal', baseUrl: 'https://YOUR-WORKSPACE--vllm.modal.run/v1'),
+  AnyProviderPreset(id: 'runpod', label: 'RunPod Serverless', baseUrl: 'https://api.runpod.ai/v2/YOUR/v1'),
+  AnyProviderPreset(id: 'ollamacloud', label: 'Ollama Cloud', baseUrl: 'https://api.ollama.com/v1'),
+  AnyProviderPreset(id: 'openaicompat', label: 'OpenAI 兼容（通用）', baseUrl: 'https://'),
+  // —— 本机 / 局域网 ——
   AnyProviderPreset(id: 'ollama', label: 'Ollama（本机）', baseUrl: 'http://localhost:11434/v1', requiresKey: false, allowLocalHttp: true),
   AnyProviderPreset(id: 'lmstudio', label: 'LM Studio（本机）', baseUrl: 'http://localhost:1234/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'vllm', label: 'vLLM（本机）', baseUrl: 'http://localhost:8000/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'llamacpp', label: 'llama.cpp（本机）', baseUrl: 'http://localhost:8080/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'textgenwebui', label: 'Text Generation WebUI', baseUrl: 'http://localhost:5000/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'koboldcpp', label: 'KoboldCpp（本机）', baseUrl: 'http://localhost:5001/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'localai', label: 'LocalAI（本机）', baseUrl: 'http://localhost:8080/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'jan', label: 'Jan（本机）', baseUrl: 'http://localhost:1337/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'gpt4all', label: 'GPT4All（本机）', baseUrl: 'http://localhost:4891/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'xinference', label: 'Xinference（本机）', baseUrl: 'http://localhost:9997/v1', requiresKey: false, allowLocalHttp: true),
+  AnyProviderPreset(id: 'openllm', label: 'OpenLLM（本机）', baseUrl: 'http://localhost:3000/v1', requiresKey: false, allowLocalHttp: true),
+  // —— 更多国内外平台与中转 ——
+  AnyProviderPreset(id: 'sparkdesk', label: '讯飞星火（SparkDesk）', baseUrl: 'https://spark-api-open.xf-yun.com/v1'),
+  AnyProviderPreset(id: 'xfyun', label: '讯飞开放平台', baseUrl: 'https://spark-api.xf-yun.com/v3.5/chat'),
+  AnyProviderPreset(id: 'doubao', label: '豆包（方舟 v3）', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'),
+  AnyProviderPreset(id: 'volcenginecn', label: '火山引擎（上海）', baseUrl: 'https://ark.cn-shanghai.volces.com/api/v3'),
+  AnyProviderPreset(id: 'aliyunbailian', label: '阿里云百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1'),
+  AnyProviderPreset(id: 'tencentcloud', label: '腾讯云 TI', baseUrl: 'https://api.lkeap.cloud.tencent.com/v1'),
+  AnyProviderPreset(id: 'jdcloud', label: '京东云言犀', baseUrl: 'https://modelservice.jdcloud.com/v1'),
+  AnyProviderPreset(id: 'iflytekmaas', label: '讯飞 MaaS', baseUrl: 'https://maas-api.cn-huabei-1.xf-yun.com/v1'),
+  AnyProviderPreset(id: 'shangtang', label: '商汤大装置', baseUrl: 'https://api.sensenova.cn/compatible-mode/v1'),
+  AnyProviderPreset(id: 'kunlun', label: '昆仑万维', baseUrl: 'https://sky-api.singularity-ai.com/saas/api/v4'),
+  AnyProviderPreset(id: 'midea', label: '美的美言', baseUrl: 'https://ai.midea.com/v1'),
+  AnyProviderPreset(id: 'cmbchina', label: '招行开源模型', baseUrl: 'https://api.cmbchina.com/v1'),
+  AnyProviderPreset(id: 'huaweicloud', label: '华为云盘古', baseUrl: 'https://pangu.huaweicloud.com/v1'),
+  AnyProviderPreset(id: 'unicom', label: '联通元景', baseUrl: 'https://api.yuanjing.ai/v1'),
+  AnyProviderPreset(id: 'cmcc', label: '移动九天', baseUrl: 'https://jiutian.10086.cn/v1'),
+  AnyProviderPreset(id: 'giteeai', label: 'Gitee AI', baseUrl: 'https://ai.gitee.com/v1'),
+  AnyProviderPreset(id: 'bailianintl', label: '阿里云百炼（国际）', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'),
+  AnyProviderPreset(id: 'modelscopeintl', label: 'ModelScope 国际', baseUrl: 'https://api-inference.modelscope.cn/v1'),
+  AnyProviderPreset(id: 'siliconflowintl', label: '硅基流动（国际）', baseUrl: 'https://api.siliconflow.com/v1'),
+  AnyProviderPreset(id: 'ppio', label: 'PPIO 派欧云', baseUrl: 'https://api.ppinfra.com/v3/openai'),
+  AnyProviderPreset(id: 'infini', label: '无问芯穹 Infini', baseUrl: 'https://cloud.infini-ai.com/maas/v1'),
+  AnyProviderPreset(id: 'nvidiachina', label: 'NVIDIA NIM（中国区）', baseUrl: 'https://ai.api.nvidia.com/v1'),
+  AnyProviderPreset(id: 'cloudflare', label: 'Cloudflare Workers AI', baseUrl: 'https://api.cloudflare.com/client/v4/accounts/YOUR/ai/v1'),
+  AnyProviderPreset(id: 'githubmodels', label: 'GitHub Models', baseUrl: 'https://models.inference.ai.azure.com'),
+  AnyProviderPreset(id: 'huggingface', label: 'Hugging Face Inference', baseUrl: 'https://api-inference.huggingface.co/v1'),
+  AnyProviderPreset(id: 'upstage', label: 'Upstage', baseUrl: 'https://api.upstage.ai/v1/solar'),
+  AnyProviderPreset(id: 'voyage', label: 'Voyage AI', baseUrl: 'https://api.voyageai.com/v1'),
+  AnyProviderPreset(id: 'jina', label: 'Jina AI', baseUrl: 'https://api.jina.ai/v1'),
+  AnyProviderPreset(id: 'writer', label: 'Writer Palmyra', baseUrl: 'https://api.writer.com/v1'),
+  AnyProviderPreset(id: 'contextual', label: 'Contextual AI', baseUrl: 'https://api.contextual.ai/v1'),
   AnyProviderPreset(id: 'custom', label: '自定义接口', baseUrl: 'https://', allowLocalHttp: true),
 ];
 
@@ -54,23 +141,88 @@ AnyProviderPreset presetById(String id) {
   return anyProviderPresets.last;
 }
 
-/// 按接口地址给出人类看得懂的供应商名：已知预设用其名称，未知地址取域名。
+/// 按接口地址给出人类看得懂的供应商名：已知预设用其名称，未知地址按域名关键字识别，
+/// 实在认不出来才退回域名本身。
 String friendlyProviderNameForUrl(String baseUrl) {
   final uri = Uri.tryParse(normalizeAnyBaseUrl(baseUrl));
   final host = (uri?.host ?? '').toLowerCase();
-  if (host.isEmpty) return '自定义接口';
+  if (host.isEmpty) return '';
   for (final preset in anyProviderPresets) {
     final pu = Uri.tryParse(preset.baseUrl);
     if (pu != null && pu.host.toLowerCase() == host) return preset.label;
   }
+  for (final entry in _hostKeywordLabels.entries) {
+    if (host.contains(entry.key)) return entry.value;
+  }
   return host.replaceFirst(RegExp(r'^www\.'), '');
 }
 
-/// 展示名：历史遗留的占位名「已迁移接口」不再展示，按实际地址推导。
+/// 域名关键字 → 供应商名。覆盖常见中转与云厂商的子域，避免界面上出现网址。
+const Map<String, String> _hostKeywordLabels = {
+  'xf-yun': '讯飞星火',
+  'xfyun': '讯飞星火',
+  'volces': '火山方舟',
+  'volcengine': '火山引擎',
+  'aliyuncs': '阿里云',
+  'myqcloud': '腾讯云',
+  'tencent': '腾讯',
+  'baidubce': '百度智能云',
+  'bigmodel': '智谱 GLM',
+  'moonshot': 'Kimi 月之暗面',
+  'siliconflow': '硅基流动',
+  'openrouter': 'OpenRouter',
+  'deepseek': 'DeepSeek',
+  'openai': 'OpenAI',
+  'anthropic': 'Claude',
+  'generativelanguage': 'Gemini',
+  'azure': 'Azure OpenAI',
+  'amazonaws': 'AWS',
+  'googleapis': 'Google Cloud',
+  'cloudflare': 'Cloudflare',
+  'huggingface': 'Hugging Face',
+  'groq': 'Groq',
+  'mistral': 'Mistral',
+  'together': 'Together AI',
+  'fireworks': 'Fireworks AI',
+  'deepinfra': 'DeepInfra',
+  'cerebras': 'Cerebras',
+  'nvidia': 'NVIDIA',
+  'sambanova': 'SambaNova',
+  'perplexity': 'Perplexity',
+  'minimax': 'MiniMax',
+  'baichuan': '百川智能',
+  'stepfun': '阶跃星辰',
+  'sensetime': '商汤',
+  'sensenova': '商汤',
+  'modelscope': '魔搭 ModelScope',
+  'lingyiwanwu': '零一万物',
+  'singularity-ai': '昆仑万维',
+  'aihubmix': 'AiHubMix',
+  'api2d': 'API2D',
+  'yunwu': '云雾 API',
+  'ohmygpt': 'OhMyGPT',
+  'chatanywhere': 'ChatAnywhere',
+  'gitee': 'Gitee AI',
+  'ppinfra': 'PPIO',
+  'infini-ai': '无问芯穹',
+  'local': '本机',
+  'localhost': '本机',
+  '127.0.0.1': '本机',
+};
+
+/// 名称是不是一个域名/IP（旧版本曾把域名存成供应商名）。
+bool _looksLikeHostName(String name) =>
+    RegExp(r'^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$').hasMatch(name) ||
+    name == 'localhost' ||
+    RegExp(r'^\d+\.\d+\.\d+\.\d+$').hasMatch(name);
+
+/// 展示名：历史遗留的占位名「已迁移接口」或旧版存下来的域名都不直接展示，
+/// 按实际地址推导可用的人类名称（如 讯飞星火）。
 String displayProviderName(AnyProvider provider) {
   final name = provider.name.trim();
-  if (name.isEmpty || name == '已迁移接口') {
-    return friendlyProviderNameForUrl(provider.baseUrl);
+  if (name.isEmpty || name == '已迁移接口' || _looksLikeHostName(name)) {
+    final friendly = friendlyProviderNameForUrl(provider.baseUrl);
+    if (friendly.isNotEmpty) return friendly;
   }
   return name;
 }
@@ -316,6 +468,7 @@ class AnyConfigStore extends ChangeNotifier {
   AnyModelRef? _workDefaultModel;
   AnySearchConfig _search = const AnySearchConfig();
   String _reasoningEffort = 'auto';
+  final Map<String, String> _modelAliases = {};
 
   String get assistantName =>
       _assistantName.trim().isEmpty ? defaultAssistantName : _assistantName;
@@ -374,16 +527,55 @@ class AnyConfigStore extends ChangeNotifier {
   /// 模型标签：默认只显示模型短名（不塞网址），下拉里可再用 [fullLabelForRef]。
   String labelForRef(AnyModelRef? ref) {
     if (ref == null) return '自动';
-    return shortModelName(ref.modelId);
+    return modelDisplayName(ref.modelId);
   }
 
   /// 完整标签：供应商昵称 + 模型短名。
   String fullLabelForRef(AnyModelRef? ref) {
     if (ref == null) return '自动';
     final p = providerById(ref.providerId);
-    final model = shortModelName(ref.modelId);
+    final model = modelDisplayName(ref.modelId);
     return p == null ? model : '${displayProviderName(p)} · $model';
   }
+
+  /// 聊天界面用的紧凑标签：模型别名优先，其次模型短名。
+  String displayLabelForRef(AnyModelRef? ref) {
+    if (ref == null) return '选择模型';
+    return modelDisplayName(ref.modelId);
+  }
+
+  /// 模型显示名：用户起的别名优先，否则去掉供应商前缀的短名。
+  String modelDisplayName(String modelId) {
+    final alias = _modelAliases[modelId]?.trim();
+    if (alias != null && alias.isNotEmpty) return alias;
+    return shortModelName(modelId);
+  }
+
+  /// 思考强度的短标签，显示在输入区。
+  String get reasoningLabel {
+    for (final option in anyReasoningEffortOptions) {
+      if (option.$1 == _reasoningEffort) {
+        return option.$1 == 'auto' ? '思考强度 跟随' : '思考强度 ${option.$2}';
+      }
+    }
+    return '思考强度 跟随';
+  }
+
+  /// 给单个模型起别名（空字符串表示恢复默认短名）。
+  Future<void> setModelAlias(String modelId, String alias) async {
+    final key = modelId.trim();
+    if (key.isEmpty) return;
+    final value = alias.trim();
+    if (value.isEmpty) {
+      _modelAliases.remove(key);
+    } else {
+      _modelAliases[key] = value.substring(0, value.length.clamp(0, 20));
+    }
+    await _save();
+    notifyListeners();
+  }
+
+  String? aliasOfModel(String modelId) => _modelAliases[modelId];
 
   Future<void> load() async {
     _prefs = await SharedPreferences.getInstance();
@@ -404,12 +596,22 @@ class AnyConfigStore extends ChangeNotifier {
               final parsed = AnyProvider.fromPublicJson(item, secrets[id] ?? '');
               if (parsed == null) continue;
               final name = parsed.name.trim();
-              _providers.add(name.isEmpty || name == '已迁移接口'
+              _providers.add(name.isEmpty ||
+                      name == '已迁移接口' ||
+                      _looksLikeHostName(name)
                   ? parsed.copyWith(
                       name: friendlyProviderNameForUrl(parsed.baseUrl))
                   : parsed);
             }
           }
+        }
+        final aliases = data['modelAliases'];
+        if (aliases is Map) {
+          aliases.forEach((k, v) {
+            if (k is String && v is String && v.trim().isNotEmpty) {
+              _modelAliases[k] = v.trim();
+            }
+          });
         }
         final effort = data['reasoningEffort'];
         if (effort is String && anyReasoningEffortOptions.any((e) => e.$1 == effort)) {
@@ -494,6 +696,7 @@ class AnyConfigStore extends ChangeNotifier {
         'workDefaultModel': _workDefaultModel?.toJson(),
         'search': _search.toPublicJson(),
         'reasoningEffort': _reasoningEffort,
+        if (_modelAliases.isNotEmpty) 'modelAliases': _modelAliases,
       }),
     );
     final secrets = <String, String>{

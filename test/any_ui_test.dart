@@ -20,15 +20,15 @@ void main() {
 
     expect(find.byTooltip('工作对话列表'), findsNothing);
     expect(find.byTooltip('新建对话'), findsNothing);
-    final pill = tester.getTopLeft(find.byTooltip('切换模式'));
+    final pill = tester.getTopLeft(find.byTooltip('切到工作模式'));
     final settings = tester.getTopLeft(find.byTooltip('Any 设置'));
     expect(pill.dx, greaterThan(400));
     expect(settings.dx, greaterThan(pill.dx));
 
-    await tester.tap(find.byTooltip('切换模式'));
+    // 点一下直接切到工作模式，不再弹菜单。
+    await tester.tap(find.byTooltip('切到工作模式'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('切换到工作模式'));
-    await tester.pumpAndSettle();
+    expect(find.byTooltip('切到助理模式'), findsOneWidget);
 
     expect(find.byTooltip('工作对话列表'), findsOneWidget);
     expect(find.byTooltip('新建对话'), findsOneWidget);

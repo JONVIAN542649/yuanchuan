@@ -135,7 +135,15 @@ List<int> parseWeeks(Object? raw) {
   }
   if (raw is! String) return const [];
   final out = <int>{};
-  for (final part in raw.split(RegExp(r'[,，、\s]+'))) {
+  // 去掉「第X周」「周」等修饰，只留下数字与分隔符，兼容 PDF/教务原文。
+  final cleaned = raw
+      .replaceAll(RegExp(r'[（(]\s*单\s*[）)]'), '单')
+      .replaceAll(RegExp(r'[（(]\s*双\s*[）)]'), '双')
+      .replaceAll(RegExp(r'第'), '')
+      .replaceAll(RegExp(r'[（(][^）)]*[）)]'), '')
+      .replaceAll(RegExp(r'周'), '')
+      .replaceAll(RegExp(r'[–—~至]'), '-');
+  for (final part in cleaned.split(RegExp(r'[,，、;；\s]+'))) {
     if (part.isEmpty) continue;
     final odd = part.endsWith('单');
     final even = part.endsWith('双');

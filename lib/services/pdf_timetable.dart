@@ -1,0 +1,250 @@
+import 'dart:typed_data';
+
+import '../models/schedule_models.dart';
+import 'edu_import.dart' show parseWeeks;
+import 'pdf_text_extractor.dart';
+
+/// 从学校导出的课表 PDF（教务系统打印的周课表）解析出课程。
+/// 依赖文字坐标：表头「星期一…星期日」给出每天的横坐标，每个格子里的
+/// 「(1-4节)1-16周/校区:...」给出节次与周次，上方最近一行是课程名。
+class PdfTimetableParser {
+  PdfTimetableParser._();
+
+  // 与学校作息一致：1-2节 08:00-09:50，3-4节 10:10-12:00 …
+  static const _starts = {
+    1: 480, 2: 480, 3: 610, 4: 610, 5: 810, 6: 810,
+    7: 940, 8: 940, 9: 1110, 10: 1110, 11: 1230, 12: 1230,
+  };
+  static const _ends = {
+    1: 590, 2: 590, 3: 720, 4: 720, 5: 920, 6: 920,
+    7: 1050, 8: 1050, 9: 1220, 10: 1220, 11: 1340, 12: 1340,
+  };
+
+  static int _weekdayNumber(String ch) {
+    const map = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 7, '天': 7};
+    return map[ch] ?? 1;
+  }
+
+  static ({List<ScheduleCourse> courses, SemesterMeta? semester}) parse(
+      Uint8List bytes) {
+    final pieces = PdfTextExtractor.extractPieces(bytes);
+    if (pieces.isEmpty) return (courses: const <ScheduleCourse>[], semester: null);
+    final byPage = <int, List<PdfTextPiece>>{};
+    for (final piece in pieces) {
+      byPage.putIfAbsent(piece.page, () => []).add(piece);
+    }
+    final pages = byPage.keys.toList()..sort();
+    List<({int weekday, double x})>? columns;
+    // 先找表头（可能在第一页，也可能有封面页）。
+    for (final page in pages) {
+      for (final line in PdfTextExtractor.groupLines(byPage[page]!)) {
+        final found = <({int weekday, double x})>[];
+        for (final piece in line) {
+          final m = RegExp(r'星期([一二三四五六日天])').firstMatch(piece.text);
+          if (m != null) {
+            found.add((weekday: _weekdayNumber(m.group(1)!), x: piece.x));
+          }
+        }
+        if (found.length >= 5) {
+          columns = found;
+          break;
+        }
+        final idx = line.indexWhere((p) => p.text.contains('节次'));
+        if (idx >= 0 && line.length - idx - 1 >= 7) {
+          columns = [
+            for (var i = 0; i < 7; i++)
+              (weekday: i + 1, x: line[idx + 1 + i].x),
+          ];
+          break;
+        }
+      }
+      if (columns != null) break;
+    }
+    if (columns == null) return (courses: const <ScheduleCourse>[], semester: null);
+
+    int weekdayOf(double x) {
+      var best = columns!.first;
+      var bestDiff = (x - best.x).abs();
+      for (final col in columns) {
+        final diff = (x - col.x).abs();
+        if (diff < bestDiff) {
+          best = col;
+          bestDiff = diff;
+        }
+      }
+      return best.weekday;
+    }
+
+    bool isDetail(String text) =>
+        RegExp(r'[（(][^）)]*\d+\s*[-–—~至]?\s*\d*\s*节[^）)]*[）)]').hasMatch(text) &&
+        text.contains('周');
+
+    ({int start, int end})? sectionRange(String text) {
+      // 直接在整段里匹配「(1-4节)」这种形式。
+      final direct = RegExp(r'[（(]\s*(\d{1,2})(?:\s*[-–—~至]\s*(\d{1,2}))?\s*节').firstMatch(text);
+      if (direct == null) return null;
+      final a = int.parse(direct.group(1)!);
+      final b = direct.group(2) == null ? a : int.parse(direct.group(2)!);
+      if (a < 1 || b < a || a > 12) return null;
+      return (start: a.clamp(1, 12), end: b.clamp(1, 12));
+    }
+
+    String? weeksText(String text) {
+      final close = RegExp(r'[）)]').firstMatch(text);
+      if (close == null) return null;
+      var rest = text.substring(close.end);
+      final slash = rest.indexOf('/');
+      if (slash >= 0) rest = rest.substring(0, slash);
+      return rest.contains('周') ? rest.trim() : null;
+    }
+
+    final cells = <({ScheduleCourse course, String teacher})>[];
+    for (final page in pages) {
+      final pagePieces = byPage[page]!;
+      final details = pagePieces.where((p) => isDetail(p.text)).toList();
+      for (final detail in details) {
+        final range = sectionRange(detail.text);
+        final weeks = weeksText(detail.text);
+        if (range == null || weeks == null) continue;
+        final weekday = weekdayOf(detail.x);
+
+        // 同一列、在详情上方的一段连续文字是课程名（可能折成 2 行，末尾带 ★）。
+        bool isMeta(String text) =>
+            text.contains('/') || text.contains(':') || text.contains('：');
+        final candidates = <({double y, String text})>[];
+        for (final p in pagePieces) {
+          if (p.y <= detail.y || p.y - detail.y > 70) continue;
+          if ((p.x - detail.x).abs() > 70) continue;
+          if (weekdayOf(p.x) != weekday) continue;
+          final raw = p.text.trim();
+          if (raw.isEmpty || isDetail(raw) || isMeta(raw)) continue;
+          if (RegExp(r'^[\d\s]+$').hasMatch(raw)) continue;
+          if (raw.contains('星期') ||
+              raw.contains('节次') ||
+              raw.contains('时间段') ||
+              raw.contains('上午') ||
+              raw.contains('下午') ||
+              raw.contains('晚上')) {
+            continue;
+          }
+          final stripped = raw.replaceAll(RegExp(r'[★☆○●◇◆]+$'), '').trim();
+          if (stripped.isEmpty) continue;
+          candidates.add((y: p.y, text: stripped));
+        }
+        if (candidates.isEmpty) continue;
+        candidates.sort((a, b) => b.y.compareTo(a.y));
+        final nameParts = <String>[candidates.first.text];
+        var lastY = candidates.first.y;
+        for (var i = 1; i < candidates.length; i++) {
+          if (lastY - candidates[i].y > 17) break;
+          nameParts.add(candidates[i].text);
+          lastY = candidates[i].y;
+        }
+        // 候选按 y 从大到小（页面上到下），直接顺接即正确阅读顺序。
+        var name = nameParts.join();
+        var teacher = '';
+        // 形如「大学英语｜张三」：竖线后是老师；只取第一段作课程名。
+        final parts = name.split(RegExp(r'[｜|]'));
+        if (parts.length > 1) {
+          name = parts.first.trim();
+          teacher = parts.last.trim();
+        }
+        if (name.isEmpty) continue;
+
+        // 详情下方同一列、直到下一门课之前的续行：拼起来包含校区、场地、教师。
+        final below = pagePieces
+            .where((p) =>
+                p.y < detail.y && weekdayOf(p.x) == weekday && (p.x - detail.x).abs() <= 70)
+            .toList()
+          ..sort((a, b) => b.y.compareTo(a.y));
+        final meta = StringBuffer(detail.text);
+        for (final p in below) {
+          if (isDetail(p.text)) break;
+          final text = p.text.trim();
+          if (text.contains('/') || text.contains(':') || text.contains('：')) {
+            meta.write(text);
+          } else {
+            break;
+          }
+        }
+        final metaText = meta.toString();
+        final campus = RegExp(r'校区[:：]\s*([^/]+)').firstMatch(metaText)?.group(1)?.trim() ?? '';
+        final venue = RegExp(r'场地[:：]\s*([^/]+)').firstMatch(metaText)?.group(1)?.trim() ?? '';
+        final room = [campus, venue].where((s) => s.isNotEmpty).join(' ');
+        if (teacher.isEmpty) {
+          teacher = RegExp(r'教师[:：]\s*([^/]+)').firstMatch(metaText)?.group(1)?.trim() ?? '';
+        }
+        final weekList = parseWeeks(weeks);
+        cells.add((
+          course: ScheduleCourse(
+            name: name,
+            weekday: weekday,
+            start: _starts[range.start] ?? 480,
+            end: _ends[range.end] ?? 720,
+            room: room,
+            weeks: weekList,
+            teacher: teacher,
+            note: 'PDF 导入',
+          ),
+          teacher: teacher,
+        ));
+      }
+    }
+
+    // 同一门课分多段周次（如 1-2周、3-7周、8-14周）合并周次，只留一门课。
+    final merged = <String, ScheduleCourse>{};
+    for (final cell in cells) {
+      final c = cell.course;
+      final key = '${c.name}|${c.weekday}|${c.start}|${c.end}';
+      final existing = merged[key];
+      if (existing == null) {
+        merged[key] = c;
+        continue;
+      }
+      final union = {...existing.weeks, ...c.weeks}.toList()..sort();
+      merged[key] = ScheduleCourse(
+        name: existing.name,
+        weekday: existing.weekday,
+        start: existing.start,
+        end: existing.end,
+        room: c.room.length > existing.room.length ? c.room : existing.room,
+        weeks: union,
+        teacher: existing.teacher.isNotEmpty ? existing.teacher : c.teacher,
+        credits: existing.credits,
+        note: existing.note,
+      );
+    }
+    final courses = merged.values.toList()
+      ..sort(ScheduleParser.compareCourses);
+    return (courses: courses, semester: _detectSemester(pieces, courses));
+  }
+
+  /// 从表头「2026-2027学年第1学期」推断学期与起始周一（第一周周一）：
+  /// 秋季学期取 9 月第一个周一，春季学期取次年 3 月第一个周一。
+  static SemesterMeta? _detectSemester(
+      List<PdfTextPiece> pieces, List<ScheduleCourse> courses) {
+    for (final p in pieces) {
+      final m = RegExp(r'(20\d{2})-(20\d{2})学年度?第?([12一二])学期')
+          .firstMatch(p.text.replaceAll(' ', ''));
+      if (m == null) continue;
+      final y = int.parse(m.group(1)!);
+      final term = (m.group(3) == '1' || m.group(3) == '一') ? 1 : 2;
+      final year = term == 1 ? y : y + 1;
+      final month = term == 1 ? 9 : 3;
+      final first = DateTime(year, month, 1);
+      final start = first.add(Duration(days: (DateTime.monday - first.weekday) % 7));
+      var maxWeek = 20;
+      for (final c in courses) {
+        for (final w in c.weeks) {
+          if (w > maxWeek) maxWeek = w;
+        }
+      }
+      return SemesterMeta(
+        name: '$y-${y + 1}-$term',
+        startMonday: start,
+        totalWeeks: maxWeek,
+      );
+    }
+    return null;
+  }
+}

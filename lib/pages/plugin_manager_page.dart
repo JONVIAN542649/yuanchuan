@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
@@ -97,21 +98,31 @@ class PluginManagerList extends StatelessWidget {
       listenable: registry,
       builder: (context, _) {
         final added = registry.addedIds;
-        final available = registry.addablePlugins;
+        // 网盘下载 / 远程桌面只在电脑端成立，手机插件页不展示这两个入口。
+        final available = registry.addablePlugins
+            .where((p) =>
+                Platform.isWindows ||
+                (p.id != 'downloads' && p.id != 'remote'))
+            .toList();
         return ListView(
           padding: EdgeInsets.fromLTRB(16, embeddedHeader ? 8 : 12, 16, 32),
           children: [
             if (embeddedHeader)
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 14, 4, 12),
-                child: Text('插件',
-                    style: TextStyle(
-                      fontFamily: context.titleFont,
-                      fontSize: 24,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.3,
-                      color: context.ink,
-                    )),
+                child: Row(
+                  children: [
+                    Text('插件',
+                        style: TextStyle(
+                          fontFamily: context.titleFont,
+                          fontSize: 24,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.3,
+                          color: context.ink,
+                        )),
+                    const HelpTip('隐藏只会把插件从列表拿掉，插件数据保留，已设待办仍有效。'),
+                  ],
+                ),
               ),
             if (added.isEmpty)
               Padding(
@@ -195,28 +206,6 @@ class PluginManagerList extends StatelessWidget {
                                   ],
                                 ),
                               ),
-                              if (desktop) ...[
-                                IconButton(
-                                  tooltip: '上移',
-                                  onPressed: index == 0
-                                      ? null
-                                      : () => unawaited(
-                                          registry.reorder(index, index - 1)),
-                                  icon: const Icon(
-                                      Icons.keyboard_arrow_up_rounded,
-                                      size: 20),
-                                ),
-                                IconButton(
-                                  tooltip: '下移',
-                                  onPressed: index == added.length - 1
-                                      ? null
-                                      : () => unawaited(
-                                          registry.reorder(index, index + 1)),
-                                  icon: const Icon(
-                                      Icons.keyboard_arrow_down_rounded,
-                                      size: 20),
-                                ),
-                              ],
                               IconButton(
                                 key: ValueKey('plugin-eye-$id'),
                                 tooltip: shown
@@ -230,19 +219,6 @@ class PluginManagerList extends StatelessWidget {
                                       : Icons.visibility_off_outlined,
                                   size: 20,
                                   color: shown ? context.ink : context.subtle,
-                                ),
-                              ),
-                              IconButton(
-                                tooltip: desktop ? '移除插件' : '移除',
-                                onPressed: () async {
-                                  await registry.remove(id);
-                                },
-                                icon: Icon(
-                                  desktop
-                                      ? Icons.delete_outline_rounded
-                                      : Icons.remove_circle_outline,
-                                  size: 20,
-                                  color: context.subtle,
                                 ),
                               ),
                             ],

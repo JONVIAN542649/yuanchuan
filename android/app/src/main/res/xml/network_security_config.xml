@@ -4,4 +4,13 @@
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">pair.yuanchuan.invalid</domain>
     </domain-config>
+    <!-- 部分高校教务系统仍用 http，只对学校域名放开明文，其他站点继续强制 https。 -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">haut.edu.cn</domain>
+        <domain includeSubdomains="true">jwglxt.haut.edu.cn</domain>
+        <domain includeSubdomains="true">jwxt.haut.edu.cn</domain>
+        <domain includeSubdomains="true">cas.haut.edu.cn</domain>
+        <domain includeSubdomains="true">ehall.haut.edu.cn</domain>
+        <domain includeSubdomains="true">vpn.haut.edu.cn</domain>
+    </domain-config>
 </network-security-config>

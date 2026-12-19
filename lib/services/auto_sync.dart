@@ -316,12 +316,19 @@ class AutoSyncService with WidgetsBindingObserver {
     if (!file.existsSync()) return;
     var target = _targetDevice();
     if (target == null) {
-      final all = devices();
+      // 截图必须发出去：先找在线设备（指定目标优先），都没有才退回已配对的第一台。
+      final online = onlineDevices();
       final preferred = preferredTargetId;
-      for (final device in all) {
+      for (final device in online) {
         if (device.device.id == preferred) target = device;
       }
-      target ??= all.isEmpty ? null : all.first;
+      target ??= online.isEmpty ? null : online.first;
+      if (target == null) {
+        for (final device in devices()) {
+          if (device.device.id == preferred) target = device;
+        }
+        target ??= devices().isEmpty ? null : devices().first;
+      }
     }
     if (target == null) return;
     // 截图/录屏都按“已同步”记一下，避免下载目录监听再发一遍。

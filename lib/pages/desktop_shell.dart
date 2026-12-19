@@ -794,20 +794,7 @@ class _RailState extends State<_Rail> {
           selected: widget.pane == _Pane.ai,
           onTap: () => widget.onSelect(_Pane.ai),
         ),
-      'downloads' => _RailButton(
-          icon: Icons.cloud_download_outlined,
-          activeIcon: Icons.cloud_download_rounded,
-          tooltip: '网盘下载',
-          selected: widget.pane == _Pane.downloads,
-          onTap: () => widget.onSelect(_Pane.downloads),
-        ),
-      'remote' => _RailButton(
-          icon: Icons.desktop_windows_outlined,
-          activeIcon: Icons.desktop_windows_rounded,
-          tooltip: '远程桌面',
-          selected: widget.pane == _Pane.remote,
-          onTap: () => widget.onSelect(_Pane.remote),
-        ),
+      // 网盘下载 / 远程桌面已改造成插件，由插件列表渲染，这里不再固定出现。
       'plugins' => _RailButton(
           icon: Icons.extension_outlined,
           activeIcon: Icons.extension_rounded,
@@ -836,7 +823,9 @@ class _RailState extends State<_Rail> {
     final hiddenPlugins = registry.hiddenPlugins;
     final navIds = _order
         .where((id) =>
-            isWin || (id == 'chats' || id == 'favorites' || id == 'ai'))
+            id != 'downloads' &&
+            id != 'remote' &&
+            (isWin || (id == 'chats' || id == 'favorites' || id == 'ai')))
         .toList();
     return Container(
       width: 64,
@@ -845,82 +834,55 @@ class _RailState extends State<_Rail> {
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
         children: [
-          for (final id in navIds) ...[
-            const SizedBox(height: 4),
-            _wrapDraggable(id, _buildNavButton(context, id)),
-          ],
-          if (isWin) ...[
-            // 已添加且显示在左栏的插件，每个一行图标，可长按拖拽排序。
-            for (final plugin in visiblePlugins) ...[
-              const SizedBox(height: 4),
-              _wrapDraggable(
-                'plugin:${plugin.id}',
-                _RailButton(
-                  icon: _pluginRailIcon(plugin.id),
-                  activeIcon: _pluginRailIcon(plugin.id, active: true),
-                  tooltip: plugin.name,
-                  selected: widget.pane == _Pane.plugins &&
-                      widget.activePluginId == plugin.id,
-                  onTap: () => widget.onOpenPlugin(plugin.id),
-                ),
-              ),
-            ],
-            // 被隐藏（移进「更多」）的插件仍能从「更多」里直接打开。
-            if (hiddenPlugins.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              _RailMoreButton(
-                plugins: hiddenPlugins,
-                onOpen: widget.onOpenPlugin,
-              ),
-            ],
-          ],
+          // 导航、插件、收起的会话列表统一放进可滚动区：条目再多也能滑。
           Expanded(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 340),
-              switchInCurve: _ease,
-              switchOutCurve: Curves.easeInCubic,
-              // 从右边滑进来：看起来是列表里的头像“收”到了左栏。
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: SlideTransition(
-                  position: Tween(
-                          begin: const Offset(0.9, 0), end: Offset.zero)
-                      .animate(animation),
-                  child: ScaleTransition(
-                    scale: Tween(begin: 0.85, end: 1.0).animate(animation),
-                    child: child,
-                  ),
-                ),
-              ),
-              layoutBuilder: (current, previous) => Stack(
-                alignment: Alignment.topCenter,
-                children: [...previous, if (current != null) current],
-              ),
-              child: widget.collapsedChats == null
-                  ? const SizedBox(key: ValueKey('rail-empty'), width: 64)
-                  : KeyedSubtree(
-                      key: const ValueKey('rail-chats'),
-                      child: SingleChildScrollView(
-                        child: Column(
-                          children: [
-                            Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(vertical: 8),
-                              child: SizedBox(
-                                width: 28,
-                                child: Divider(
-                                    height: 1,
-                                    thickness: 1,
-                                    color: context.line),
-                              ),
-                            ),
-                            widget.collapsedChats!,
-                          ],
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  for (final id in navIds) ...[
+                    const SizedBox(height: 4),
+                    _wrapDraggable(id, _buildNavButton(context, id)),
+                  ],
+                  if (isWin) ...[
+                    for (final plugin in visiblePlugins) ...[
+                      const SizedBox(height: 4),
+                      _wrapDraggable(
+                        'plugin:${plugin.id}',
+                        _RailButton(
+                          icon: _pluginRailIcon(plugin.id),
+                          activeIcon: _pluginRailIcon(plugin.id, active: true),
+                          tooltip: plugin.name,
+                          selected: widget.pane == _Pane.plugins &&
+                              widget.activePluginId == plugin.id,
+                          onTap: () => widget.onOpenPlugin(plugin.id),
                         ),
                       ),
+                    ],
+                  ],
+                  if (widget.collapsedChats != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: SizedBox(
+                        width: 28,
+                        child: Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: context.line),
+                      ),
                     ),
+                    widget.collapsedChats!,
+                  ],
+                ],
+              ),
             ),
           ),
+          if (isWin && hiddenPlugins.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            _RailMoreButton(
+              plugins: hiddenPlugins,
+              onOpen: widget.onOpenPlugin,
+            ),
+          ],
           const SizedBox(height: 4),
           _RailButton(
             icon: Icons.tune_outlined,
@@ -1085,9 +1047,12 @@ class _RailMoreButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 用弹层而不是 PopupMenuButton：弹层不遮挡按钮，再点一次就能收起。
     return PopupMenuButton<String>(
       tooltip: '更多',
       onSelected: onOpen,
+      position: PopupMenuPosition.over,
+      offset: const Offset(56, 0),
       itemBuilder: (context) => [
         for (final plugin in plugins)
           PopupMenuItem<String>(
@@ -1158,6 +1123,46 @@ class _PluginHost extends StatelessWidget {
       return ReminderPage(
         onBack: onBack,
         store: appState.aiReminderStore,
+      );
+    }
+    if (pluginId == 'downloads') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _PaneHeader(title: '网盘下载', trailing: [
+            IconButton(
+              tooltip: '返回插件管理',
+              onPressed: onBack,
+              icon: const Icon(Icons.arrow_back_rounded, size: 19),
+            ),
+          ]),
+          const Expanded(child: NetdiskPage()),
+        ],
+      );
+    }
+    if (pluginId == 'remote') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _PaneHeader(title: '远程桌面', trailing: [
+            IconButton(
+              tooltip: '返回插件管理',
+              onPressed: onBack,
+              icon: const Icon(Icons.arrow_back_rounded, size: 19),
+            ),
+          ]),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 780),
+                  child: RemoteDesktopPanel(appState: appState),
+                ),
+              ),
+            ),
+          ),
+        ],
       );
     }
     if (pluginId == 'schedule') {
@@ -4220,5 +4225,3 @@ Future<void> _deviceMenu(
   );
   if (confirmed == true) await app.removeDevice(id);
 }
-
-

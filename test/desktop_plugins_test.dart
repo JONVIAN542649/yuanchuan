@@ -68,18 +68,21 @@ void main() {
     _desktopViewport(tester);
     final appState = await _createAppState();
     addTearDown(appState.dispose);
+    // 网盘下载 / 远程桌面已插件化：真实启动时由 AppState.init 补进左栏，这里模拟同一效果。
+    await appState.pluginRegistry.ensureAdded(const ['downloads', 'remote']);
 
     await tester.pumpWidget(MaterialApp(
         theme: ThemeData(platform: TargetPlatform.windows),
         home: DesktopShell(appState: appState)));
     await tester.pumpAndSettle();
 
-    // 左栏入口位置：远程桌面 → 插件。
+    // 左栏入口：网盘下载与远程桌面作为插件出现在「插件」入口下面。
+    expect(find.byTooltip('网盘下载'), findsOneWidget);
     expect(find.byTooltip('远程桌面'), findsOneWidget);
     expect(find.byTooltip('插件'), findsOneWidget);
-    expect(tester.getTopLeft(find.byTooltip('插件')).dy,
-        greaterThan(tester.getTopLeft(find.byTooltip('远程桌面')).dy));
-    // 还没添加插件：左栏没有课表图标、没有「更多」。
+    expect(tester.getTopLeft(find.byTooltip('远程桌面')).dy,
+        greaterThan(tester.getTopLeft(find.byTooltip('插件')).dy));
+    // 还没添加课表：左栏没有课表图标、没有「更多」。
     expect(find.byTooltip('课表'), findsNothing);
     expect(find.byTooltip('更多'), findsNothing);
 
@@ -87,14 +90,17 @@ void main() {
     await tester.tap(find.byTooltip('插件'));
     await tester.pumpAndSettle();
     expect(find.text('可添加'), findsOneWidget);
-    expect(find.text('还没有添加插件。添加后会出现在左栏「插件」下面。'), findsOneWidget);
+    // 网盘下载 / 远程桌面默认已在列表里，不再显示「还没有添加插件」。
+    expect(find.textContaining('还没有添加插件'), findsNothing);
+    expect(appState.pluginRegistry.isAdded('downloads'), isTrue);
+    expect(appState.pluginRegistry.isAdded('remote'), isTrue);
     await tester.tap(find.text('课表'));
     await tester.pumpAndSettle();
     expect(appState.pluginRegistry.isAdded('schedule'), isTrue);
     expect(appState.pluginRegistry.isShown('schedule'), isTrue);
-    // 新添加的插件默认显示在左栏。
+    // 新添加的插件默认显示在左栏（另有网盘下载 / 远程桌面两个默认插件）。
     expect(find.byTooltip('课表'), findsOneWidget);
-    expect(find.text('显示在左栏'), findsOneWidget);
+    expect(find.text('显示在左栏'), findsNWidgets(3));
 
     // 在插件管理页直接点击卡片即可打开课表插件。
     await tester.tap(find.byKey(const ValueKey('plugin-schedule')));

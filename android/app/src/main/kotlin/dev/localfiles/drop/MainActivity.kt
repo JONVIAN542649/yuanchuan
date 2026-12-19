@@ -98,7 +98,7 @@ class MainActivity : FlutterActivity() {
                     pendingEduResult = result
                     try {
                         val intent = Intent(this, EduWebViewActivity::class.java)
-                            .putExtra("url", call.argument<String>("url") ?: "https://jwglxt.haut.edu.cn")
+                            .putExtra("url", call.argument<String>("url") ?: "http://jwglxt.haut.edu.cn")
                             .putExtra("script", call.argument<String>("script") ?: "")
                         startActivityForResult(intent, eduWebViewRequest)
                     } catch (error: Throwable) {

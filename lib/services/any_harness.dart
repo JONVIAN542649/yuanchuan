@@ -466,6 +466,43 @@ String _resolveSearchUrl(String raw) {
   return value;
 }
 
+/// 用户这句话是不是在要求建/改/删待办（用于兜底：没调工具就不许说成功）。
+bool looksLikeTodoRequest(String text) {
+  final t = text.replaceAll(RegExp(r'\s+'), '');
+  if (t.isEmpty) return false;
+  final mentionsTodo = t.contains('待办') || t.contains('提醒');
+  if (!mentionsTodo) return false;
+  const verbs = ['建', '加', '添', '创建', '新建', '记', '安排', '删', '改', '完成', '勾'];
+  return verbs.any(t.contains);
+}
+
+/// 明确要求对待办做动作时，第一轮直接强制指定工具，避免模型只回文字不调用。
+String? forcedTodoToolFor(String text) {
+  final t = text.replaceAll(RegExp(r'\s+'), '');
+  if (t.isEmpty) return null;
+  if (!t.contains('待办') && !t.contains('提醒')) return null;
+  if (t.contains('删') || t.contains('清空') || t.contains('清除')) {
+    return 'todo_delete';
+  }
+  if (t.contains('完成') || t.contains('勾')) return 'todo_complete';
+  if (t.contains('修改') || t.contains('调整') || t.contains('更新') || t.contains('改')) {
+    return t.contains('时间') || t.contains('标题') || t.contains('内容')
+        ? 'todo_update'
+        : 'todo_update';
+  }
+  if (t.contains('建') ||
+      t.contains('加') ||
+      t.contains('添') ||
+      t.contains('创建') ||
+      t.contains('新建') ||
+      t.contains('记') ||
+      t.contains('安排') ||
+      t.contains('提醒')) {
+    return 'todo_create';
+  }
+  return null;
+}
+
 List<Map<String, dynamic>> anyToolSchemas() => [
       _fnTool('current_time', '获取本机当前准确日期、时间和星期。', {}),
       _fnTool('todo_list', '查看当前全部待办事项（含完成状态）。', {}),
@@ -773,10 +810,19 @@ ${ctx.effectiveWorkspaceDir}
     var finalContent = '';
 
     for (var step = 0; step < maxSteps; step++) {
+      final forced = step == 0 &&
+              !evidence.any((e) => e.source == 'todo')
+          ? forcedTodoToolFor(userText)
+          : null;
       final request = <String, dynamic>{
         'messages': messages,
         'tools': tools,
-        'tool_choice': 'auto',
+        'tool_choice': forced == null
+            ? 'auto'
+            : {
+                'type': 'function',
+                'function': {'name': forced},
+              },
         if (reasoningEffort != 'auto') 'reasoning_effort': reasoningEffort,
       };
       final reply = await completion(
@@ -830,6 +876,16 @@ ${ctx.effectiveWorkspaceDir}
       finalContent = pendingActions.isNotEmpty
           ? '已为你准备好待确认操作，请核对后点击执行。'
           : '已执行完成。';
+    }
+    // 用户明确要求建待办、但本轮一次工具都没调：不许嘴上说成功。
+    if (looksLikeTodoRequest(userText) &&
+        !evidence.any((e) => e.source == 'todo')) {
+      finalContent = '未创建待办：模型这次没有调用创建工具，请再说一次或检查模型是否支持工具调用。';
+      evidence.add(const AnyEvidence(
+        label: '未创建待办 · 模型未调用工具',
+        source: 'todo',
+        detail: '模型本轮没有返回 todo_create 工具调用，界面按未创建处理。',
+      ));
     }
     if (evidence.isEmpty) {
       evidence.add(const AnyEvidence(

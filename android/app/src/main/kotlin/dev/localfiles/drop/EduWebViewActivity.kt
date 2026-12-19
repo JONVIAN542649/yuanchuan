@@ -61,7 +61,7 @@ class EduWebViewActivity : Activity() {
         root.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
-        val url = intent.getStringExtra("url") ?: "https://jwglxt.haut.edu.cn"
+        val url = intent.getStringExtra("url") ?: "http://jwglxt.haut.edu.cn"
         webView.loadUrl(url)
     }
 

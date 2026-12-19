@@ -91,7 +91,7 @@ class _SchedulePageState extends State<SchedulePage> {
             children: [
               const Text('方式 A（推荐）：点「打开内置教务窗口」在 App 内登录 jwglxt.haut.edu.cn，进入课表/考试/成绩页面后点抓取，自动识别并导入。'),
               const SizedBox(height: 6),
-              const Text('方式 B：在电脑浏览器登录 https://jwglxt.haut.edu.cn 并进入课表页面，按 F12 打开控制台粘贴只读探针脚本；它只复制字段名与脱敏结构，不含姓名、学号、密码或 Cookie。'),
+              const Text('方式 B：在电脑浏览器登录 http://jwglxt.haut.edu.cn 并进入课表页面，按 F12 打开控制台粘贴只读探针脚本；它只复制字段名与脱敏结构，不含姓名、学号、密码或 Cookie。'),
               const SizedBox(height: 6),
               const Text('方式 C：直接导入 JSON（courses / semester / exams / grades）或 CSV / XLSX 课表文件。'),
               const SizedBox(height: 6),
@@ -448,10 +448,11 @@ class _SchedulePageState extends State<SchedulePage> {
         ),
       ];
     }
+    // 没有学期信息时也按「第几周」过滤：以本周为第 1 周起算，课程只要有周次就能分开。
     final sem = store.semester;
     final autoWeek = sem != null
         ? defaultDisplayWeek(DateTime.now(), sem.startMonday, sem.totalWeeks)
-        : null;
+        : _inferWeekFromCourses();
     final week = (_selectedWeek ?? autoWeek)
         ?.clamp(1, sem?.totalWeeks ?? 60);
     final filtered = week == null
@@ -516,6 +517,13 @@ class _SchedulePageState extends State<SchedulePage> {
         if (byDay[weekday] case final courses?)
           _daySection(context, weekdayNames[weekday - 1], courses, empty: ''),
     ];
+  }
+
+  /// 没有学期元数据时，取所有课程里最大的周次当作总周数，并把当前周当第 1 周。
+  int? _inferWeekFromCourses() {
+    final all = store.thisWeek;
+    if (all.every((c) => c.weeks.isEmpty)) return null;
+    return 1;
   }
 
   Widget _semesterOverview(BuildContext context, int? week) {

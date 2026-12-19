@@ -3903,30 +3903,30 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         }
     }
 
-    // 触控灵敏度：直接改串流期间的 prefConfig，RelativeTouchContext 每次移动都读它，即时生效。
-    void showTouchSensitivity(Context context) {
+    /// 鼠标设置：灵敏度 + 指针大小/颜色（后者依赖电脑端补丁版远控组件）。
+    void showMouseSettings(Context context) {
         if (prefConfig == null) return;
         final StreamDialogs.Palette palette = StreamDialogs.Palette.of(context);
         LinearLayout content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
         final ColorStateList monoTint = ColorStateList.valueOf(palette.ink);
 
-        final TextView value = new TextView(context);
-        value.setTextColor(palette.ink);
-        value.setText("灵敏度  " + prefConfig.touchPadSensitivity + "%");
-        content.addView(value);
+        final TextView speedCaption = new TextView(context);
+        speedCaption.setTextColor(palette.ink);
+        speedCaption.setText("触控灵敏度  " + prefConfig.touchPadSensitivity + "%");
+        content.addView(speedCaption);
 
-        SeekBar bar = new SeekBar(context);
-        bar.setMax(250);
-        bar.setProgress(Math.max(0, Math.min(250, prefConfig.touchPadSensitivity - 25)));
-        bar.setProgressTintList(monoTint);
-        bar.setThumbTintList(monoTint);
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        SeekBar speed = new SeekBar(context);
+        speed.setMax(250);
+        speed.setProgress(Math.max(0, Math.min(250, prefConfig.touchPadSensitivity - 25)));
+        speed.setProgressTintList(monoTint);
+        speed.setThumbTintList(monoTint);
+        speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (!fromUser) return;
                 prefConfig.touchPadSensitivity = 25 + progress;
                 prefConfig.touchPadYSensitity = prefConfig.touchPadSensitivity;
-                value.setText("灵敏度  " + prefConfig.touchPadSensitivity + "%");
+                speedCaption.setText("触控灵敏度  " + prefConfig.touchPadSensitivity + "%");
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {
@@ -3937,9 +3937,26 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                         .apply();
             }
         });
-        content.addView(bar);
+        content.addView(speed);
 
-        StreamDialogs.showCustom(context, "光标灵敏度", "手指移动同样距离，灵敏度越高光标走得越远。",
+        if (hasRemoteCursorAppearance()) {
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, (int) (8 * getResources().getDisplayMetrics().density), 0, 0);
+            android.widget.Button appearance = new android.widget.Button(context);
+            appearance.setText("指针大小与颜色");
+            appearance.setOnClickListener(v -> showRemoteCursorAppearance(context));
+            row.addView(appearance);
+            content.addView(row);
+        } else {
+            TextView note = new TextView(context);
+            note.setTextColor(palette.subtle);
+            note.setTextSize(12f);
+            note.setText("指针大小与颜色需要电脑端远控组件支持，当前组件不支持。");
+            content.addView(note);
+        }
+
+        StreamDialogs.showCustom(context, "鼠标设置", "灵敏度即时生效；指针外观只影响手机画面。",
                 content, null, null, "完成", null, null);
     }
 
@@ -3961,23 +3978,20 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     public void selectMouseMode(Context context){
         String[] allModes = getResources().getStringArray(R.array.mouse_mode_names);
 
+        // 只保留触控板（自然 / 双击拖动），其他鼠标模式全部移走。
         Set<String> allowedLabels = new HashSet<>(Arrays.asList(
-                getString(R.string.mouse_mode_track_pad_natural),
-                getString(R.string.mouse_mode_track_pad_gaming),
-                getString(R.string.mouse_mode_disabled)
+                getString(R.string.mouse_mode_track_pad_natural)
         ));
 
         List<MouseModeOption> options = new ArrayList<>();
 
+        // 无论手机屏还是外接屏，都只给「触控板（自然/双击拖动）」。
         for (int i = 0; i < allModes.length; i++) {
             String label = allModes[i];
-            boolean isAllowed = !isOnExternalDisplay() || allowedLabels.contains(label);
-            if (isAllowed) {
+            if (allowedLabels.contains(label)) {
                 options.add(new MouseModeOption(i, label));
             }
         }
-
-        options.add(new MouseModeOption(-1, getString(R.string.toggle_local_mouse_cursor)));
 
         String[] labels = new String[options.size()];
         for (int i = 0; i < options.size(); i++) {
