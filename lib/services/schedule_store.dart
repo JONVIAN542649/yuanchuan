@@ -206,6 +206,23 @@ class ScheduleStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// P1-2 修复：学期第一周周一不能永远靠「9 月/3 月第一个周一」去猜——不同学校的开学日
+  /// 不一定落在当月第一个周一。这里给一个手动确认/修正入口：保留已识别的学期名称与总周数，
+  /// 只覆盖起始周一，用户在课表页点一次就能让周视图对齐真实校历。
+  Future<void> setSemesterStartMonday(DateTime monday) async {
+    final normalized = DateTime(monday.year, monday.month, monday.day);
+    final current = _semester;
+    _semester = SemesterMeta(
+      name: current?.name ?? '手动设置的学期',
+      startMonday: normalized,
+      totalWeeks: current?.totalWeeks ?? 20,
+    );
+    _revision = _stamp();
+    _synced.clear();
+    await _persist();
+    notifyListeners();
+  }
+
   String _stamp() {
     final now = DateTime.now().microsecondsSinceEpoch;
     _clock = now > _clock ? now : _clock + 1;

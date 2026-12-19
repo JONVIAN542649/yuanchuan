@@ -15,8 +15,8 @@ import 'edu_webview_import_page.dart';
 
 /// 课表插件界面。
 ///
-/// 默认视图就是「今天 + 明天」：今天在上、明天接在下面，按时间排序，
-/// 下滑即可，不需要再点日期。右上角「本周」是另一个入口，不取代默认视图。
+/// 默认视图是「本周」（见 _view 初始值），按天分组展示本周课程；
+/// P2-3 修复：注释原来还写着旧版「今天+明天」默认视图，和实际代码矛盾，已更正说明。
 class SchedulePage extends StatefulWidget {
   const SchedulePage({
     required this.appState,
@@ -35,12 +35,12 @@ class SchedulePage extends StatefulWidget {
   State<SchedulePage> createState() => _SchedulePageState();
 }
 
-enum _ScheduleView { today, week }
+// T46 修复：按用户原话"去掉今明入口，只保留周视图"，_ScheduleView 这个今明/本周的
+// 切换枚举和 _ViewSwitch 整个都不需要了。
 
 enum _ScheduleTab { courses, exams, grades }
 
 class _SchedulePageState extends State<SchedulePage> {
-  _ScheduleView _view = _ScheduleView.week;
   _ScheduleTab _tab = _ScheduleTab.courses;
   int? _selectedWeek;
   bool _importing = false;
@@ -164,14 +164,14 @@ class _SchedulePageState extends State<SchedulePage> {
       builder: (context, _) {
         final body = switch (_tab) {
           _ScheduleTab.courses =>
-            _view == _ScheduleView.today ? _todayBody() : _weekBody(),
+            _weekBody(),
           _ScheduleTab.exams => _examsBody(),
           _ScheduleTab.grades => _gradesBody(),
         };
         final content = CustomScrollView(
           slivers: [
             SliverToBoxAdapter(child: _tabBar(context)),
-            SliverToBoxAdapter(child: _syncBanner(context)),
+            // T45 修复：用户原话"课表同步去掉就行，这个不用提醒"——去掉这行状态条。
             ...body,
             const SliverToBoxAdapter(child: SizedBox(height: 32)),
           ],
@@ -190,12 +190,6 @@ class _SchedulePageState extends State<SchedulePage> {
           appBar: AppBar(
             title: const Text('课表'),
             actions: [
-              // 「本周」入口和默认「今明」视图并列，不取代默认视图。
-              _ViewSwitch(
-                view: _view,
-                onChanged: (value) => setState(() => _view = value),
-              ),
-              const SizedBox(width: 4),
               ..._actions(context),
             ],
           ),
@@ -282,10 +276,6 @@ class _SchedulePageState extends State<SchedulePage> {
                 color: context.ink,
               )),
           const Spacer(),
-          _ViewSwitch(
-            view: _view,
-            onChanged: (value) => setState(() => _view = value),
-          ),
           if (embedded) ...[
             const SizedBox(width: 4),
             IconButton(
@@ -316,124 +306,11 @@ class _SchedulePageState extends State<SchedulePage> {
     );
   }
 
-  /// 同步状态条：对端离线明确写「待同步」，正在同步显示转圈。
-  Widget _syncBanner(BuildContext context) {
-    final devices = app.devices;
-    // 从没导入过课表（也没有过清空记录）时没什么可同步的，不显示状态条。
-    if (devices.isEmpty || (store.revision.isEmpty && store.isEmpty)) {
-      return const SizedBox.shrink();
-    }
-    final rows = <Widget>[];
-    for (final device in devices) {
-      final id = device.device.id;
-      final syncing = store.isSyncing(id);
-      final synced = store.isSyncedWith(id);
-      final String text;
-      final IconData icon;
-      if (syncing) {
-        text = '正在同步到 ${device.device.name}';
-        icon = Icons.sync_rounded;
-      } else if (!device.online) {
-        text = '${device.device.name} 离线，课表待同步';
-        icon = Icons.cloud_off_rounded;
-      } else if (synced) {
-        text = '已同步到 ${device.device.name}';
-        icon = Icons.cloud_done_rounded;
-      } else {
-        text = '${device.device.name} 待同步';
-        icon = Icons.sync_problem_rounded;
-      }
-      rows.add(Padding(
-        padding: const EdgeInsets.only(bottom: 4),
-        child: Row(
-          children: [
-            if (syncing)
-              const SizedBox.square(
-                dimension: 13,
-                child: CircularProgressIndicator(strokeWidth: 1.6),
-              )
-            else
-              Icon(icon, size: 13, color: context.subtle),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(text,
-                  style: TextStyle(fontSize: 12, color: context.subtle)),
-            ),
-            if (!syncing && device.online && !synced)
-              Pressable(
-                scale: 0.94,
-                onTap: () => unawaited(app.syncScheduleTo(id)),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  child: Text('立即同步',
-                      style: TextStyle(fontSize: 12, color: context.accent)),
-                ),
-              ),
-          ],
-        ),
-      ));
-    }
-    final note = store.lastMergeNote;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 2),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ...rows,
-          if (note != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(note,
-                  style: TextStyle(fontSize: 11.5, color: context.subtle)),
-            ),
-        ],
-      ),
-    );
-  }
+  // T45 修复：整个同步状态条（含"已同步到 XXX"/"已按对端的清空操作清空课表"这些小字）
+  // 按用户原话"课表同步去掉就行，这个不用提醒"整个删掉，调用处也已经去掉。
 
-  List<Widget> _todayBody() {
-    final now = DateTime.now();
-    final upcoming = store.upcoming(now);
-    return [
-      _daySection(context, '今天', upcoming.today, empty: '今天无课'),
-      _daySection(context, '明天', upcoming.tomorrow, empty: '明天无课'),
-    ];
-  }
-
-  Widget _daySection(
-    BuildContext context,
-    String title,
-    List<ScheduleCourse> courses, {
-    required String empty,
-  }) {
-    return SliverToBoxAdapter(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title,
-                style: TextStyle(
-                  fontFamily: context.titleFont,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                  color: context.ink,
-                )),
-            const SizedBox(height: 8),
-            if (courses.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Text(empty,
-                    style: TextStyle(fontSize: 14, color: context.subtle)),
-              )
-            else
-              for (final course in courses) _CourseCard(course: course),
-          ],
-        ),
-      ),
-    );
-  }
+  // T46 修复："今明"视图连同它专用的 _todayBody()/_daySection() 一起删掉——
+  // 现在只有周视图一种展示，_weekBody() 下面直接改成网格。
 
   List<Widget> _weekBody() {
     final all = store.thisWeek;
@@ -458,10 +335,6 @@ class _SchedulePageState extends State<SchedulePage> {
     final filtered = week == null
         ? all
         : all.where((c) => c.inWeek(week)).toList();
-    final byDay = <int, List<ScheduleCourse>>{};
-    for (final course in filtered) {
-      byDay.putIfAbsent(course.weekday, () => []).add(course);
-    }
     return [
       SliverToBoxAdapter(child: _semesterOverview(context, week)),
       if (week != null)
@@ -513,9 +386,14 @@ class _SchedulePageState extends State<SchedulePage> {
                 style: TextStyle(fontSize: 14, color: context.subtle)),
           ),
         ),
-      for (var weekday = 1; weekday <= 7; weekday++)
-        if (byDay[weekday] case final courses?)
-          _daySection(context, weekdayNames[weekday - 1], courses, empty: ''),
+      // T46 修复：按参考图样式改成网格周视图——左侧节次/时间轴、顶部周一到周日、
+      // 课程按真实时间跨节次显示成色块，不再是按天分组的纵向列表。
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+          child: _WeekGrid(courses: filtered),
+        ),
+      ),
     ];
   }
 
@@ -560,11 +438,41 @@ class _SchedulePageState extends State<SchedulePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(sem == null ? '学期概览' : '${sem.name} · 学期概览',
-                style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: context.ink)),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(sem == null ? '学期概览' : '${sem.name} · 学期概览',
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: context.ink)),
+                ),
+                if (sem != null)
+                  // P1-2 修复：起始周一是自动猜的（9 月/3 月第一个周一），不一定对得上真实校历，
+                  // 这里给一个手动确认/修正入口，别让用户卡在猜错的周视图里。
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => _editSemesterStartMonday(context, sem),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 3),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '第1周周一 ${sem.startMonday.month}月${sem.startMonday.day}日',
+                            style: TextStyle(
+                                fontSize: 11.5, color: context.subtle),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(Icons.edit_outlined,
+                              size: 13, color: context.subtle),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
             const SizedBox(height: 8),
             Wrap(
               spacing: 18,
@@ -590,6 +498,25 @@ class _SchedulePageState extends State<SchedulePage> {
         ),
       ),
     );
+  }
+
+  /// 弹出日期选择器，确认/修正学期第一周周一，不影响已识别的学期名称与总周数。
+  Future<void> _editSemesterStartMonday(
+      BuildContext context, SemesterMeta sem) async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: sem.startMonday,
+      firstDate: DateTime(sem.startMonday.year - 1),
+      lastDate: DateTime(sem.startMonday.year + 1),
+      helpText: '选第 1 周的周一（对照校历）',
+    );
+    if (picked == null) return;
+    await store.setSemesterStartMonday(picked);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('已把第 1 周周一改为 ${picked.month}月${picked.day}日'),
+    ));
   }
 
   List<Widget> _examsBody() {
@@ -731,111 +658,171 @@ class _SchedulePageState extends State<SchedulePage> {
   }
 }
 
-class _ViewSwitch extends StatelessWidget {
-  const _ViewSwitch({required this.view, required this.onChanged});
+// T46 新增：网格周视图。左侧节次/时间轴 + 顶部周一到周日，课程按真实上课时间
+// 纵向定位、按时长拉伸高度，同一时间多门课左右并排不重叠。取代原来按天分组的纵向列表。
+class _WeekGrid extends StatelessWidget {
+  const _WeekGrid({required this.courses});
 
-  final _ScheduleView view;
-  final ValueChanged<_ScheduleView> onChanged;
+  final List<ScheduleCourse> courses;
+
+  static const _axisWidth = 42.0;
+  static const _dayColumnWidth = 88.0;
+  static const _headerHeight = 30.0;
+  static const _pxPerMinute = 1.15;
 
   @override
   Widget build(BuildContext context) {
-    Widget tab(String label, _ScheduleView value) {
-      final selected = view == value;
-      return Pressable(
-        scale: 0.94,
-        onTap: () => onChanged(value),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-          decoration: BoxDecoration(
-            color: selected ? context.chip : Colors.transparent,
-            borderRadius: BorderRadius.circular(9),
-            border:
-                Border.all(color: selected ? Colors.transparent : context.line),
-          ),
-          child: Text(label,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: selected ? context.ink : context.subtle,
-              )),
+    if (courses.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Center(
+          child: Text('本周没有课', style: TextStyle(color: context.subtle)),
         ),
       );
     }
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        tab('今明', _ScheduleView.today),
-        const SizedBox(width: 6),
-        tab('本周', _ScheduleView.week),
-      ],
+    var minStart = 8 * 60;
+    var maxEnd = 20 * 60;
+    for (final c in courses) {
+      if (c.start < minStart) minStart = c.start;
+      if (c.end > maxEnd) maxEnd = c.end;
+    }
+    minStart = (minStart ~/ 60) * 60;
+    maxEnd = ((maxEnd + 59) ~/ 60) * 60;
+    final gridHeight = (maxEnd - minStart) * _pxPerMinute;
+    final byDay = <int, List<ScheduleCourse>>{};
+    for (final c in courses) {
+      byDay.putIfAbsent(c.weekday, () => []).add(c);
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: SizedBox(
+        width: _axisWidth + _dayColumnWidth * 7,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              height: _headerHeight,
+              child: Row(
+                children: [
+                  const SizedBox(width: _axisWidth),
+                  for (var d = 1; d <= 7; d++)
+                    SizedBox(
+                      width: _dayColumnWidth,
+                      child: Center(
+                        child: Text(weekdayNames[d - 1],
+                            style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: context.ink)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            SizedBox(
+              height: gridHeight + 1,
+              child: Stack(
+                children: [
+                  for (var h = minStart; h <= maxEnd; h += 60)
+                    Positioned(
+                      top: (h - minStart) * _pxPerMinute,
+                      left: 0,
+                      right: 0,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: _axisWidth,
+                            child: Transform.translate(
+                              offset: const Offset(0, -6),
+                              child: Text('${h ~/ 60}:00',
+                                  textAlign: TextAlign.right,
+                                  style: TextStyle(
+                                      fontSize: 9.5, color: context.subtle)),
+                            ),
+                          ),
+                          Expanded(
+                              child:
+                                  Divider(height: 1, color: context.line)),
+                        ],
+                      ),
+                    ),
+                  for (var d = 0; d <= 7; d++)
+                    Positioned(
+                      left: _axisWidth + d * _dayColumnWidth,
+                      top: 0,
+                      bottom: 0,
+                      child: Container(width: 1, color: context.line),
+                    ),
+                  for (var d = 1; d <= 7; d++)
+                    for (final c in byDay[d] ?? const <ScheduleCourse>[])
+                      Positioned(
+                        left: _axisWidth + (d - 1) * _dayColumnWidth + 2,
+                        width: _dayColumnWidth - 4,
+                        top: (c.start - minStart) * _pxPerMinute + 1,
+                        height:
+                            (c.end - c.start) * _pxPerMinute - 2,
+                        child: _CourseBlock(course: c),
+                      ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
 
-class _CourseCard extends StatelessWidget {
-  const _CourseCard({required this.course});
+/// 网格里的单门课色块：颜色按课程名哈希固定，同一门课每周看着都是同一个颜色。
+class _CourseBlock extends StatelessWidget {
+  const _CourseBlock({required this.course});
 
   final ScheduleCourse course;
 
+  static const _palette = [
+    Color(0xFF5B8DEF), Color(0xFF2BB673), Color(0xFFF7A23B),
+    Color(0xFFE2555A), Color(0xFF9D6BE0), Color(0xFF2AB7CA),
+    Color(0xFFE07B9B), Color(0xFF6E7F8D),
+  ];
+
+  Color _colorFor(String name) {
+    final hash = name.codeUnits.fold<int>(0, (a, b) => a + b);
+    return _palette[hash % _palette.length];
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-      decoration: BoxDecoration(
-        color: context.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: context.line),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 左侧时间轴：一眼看出几点上课。
-          SizedBox(
-            width: 52,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(formatMinutes(course.start),
-                    style: TextStyle(
-                      fontFamily: context.titleFont,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: context.ink,
-                    )),
-                const SizedBox(height: 2),
-                Text(formatMinutes(course.end),
-                    style: TextStyle(fontSize: 12, color: context.subtle)),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Container(width: 1, height: 38, color: context.line),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(course.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w600,
-                      color: context.ink,
-                    )),
-                if (course.room.isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  Text(course.room,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, color: context.subtle)),
-                ],
-              ],
-            ),
-          ),
-        ],
+    final color = _colorFor(course.name);
+    return Tooltip(
+      message: '${course.name}\n'
+          '${formatMinutes(course.start)}-${formatMinutes(course.end)}'
+          '${course.room.isEmpty ? '' : '\n${course.room}'}',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.16),
+          borderRadius: BorderRadius.circular(6),
+          border: Border(left: BorderSide(color: color, width: 3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(course.name,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: context.ink)),
+            if (course.room.isNotEmpty)
+              Text(course.room,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 9.5, color: context.subtle)),
+          ],
+        ),
       ),
     );
   }

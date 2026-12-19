@@ -1035,6 +1035,13 @@ IconData _pluginRailIcon(String id, {bool active = false}) => switch (id) {
       'schedule' => active
           ? Icons.calendar_today_rounded
           : Icons.calendar_today_outlined,
+      // T48 修复：downloads/remote 这两个插件加进目录时漏补了图标映射，落进了默认分支，
+      // 全都显示成同一个「四格方块」。改回这两个概念在别的地方（网盘下载页、远程控制按钮）
+      // 本来就在用的图标，跟全局保持一致，而不是另外发明新图标。
+      'downloads' => Icons.cloud_download_outlined,
+      'remote' => active
+          ? Icons.desktop_windows_rounded
+          : Icons.desktop_windows_outlined,
       _ => active ? Icons.widgets_rounded : Icons.widgets_outlined,
     };
 

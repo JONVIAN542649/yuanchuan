@@ -31,9 +31,13 @@ const String eduPageExtractorScript = r'''
     }
     if (!vol) return [540, 660];
     var a = +vol[1], b = +vol[2];
-    var starts = { 1: 480, 2: 480, 3: 600, 4: 600, 5: 840, 6: 840, 7: 960, 8: 960, 9: 1140, 10: 1140, 11: 1260, 12: 1260, 13: 1260, 14: 1260 };
-    var ends = { 1: 580, 2: 580, 3: 700, 4: 700, 5: 940, 6: 940, 7: 1060, 8: 1060, 9: 1240, 10: 1240, 11: 1360, 12: 1360, 13: 1360, 14: 1360 };
-    var s = starts[a] || 480, e = ends[b] || (starts[a] ? starts[a] + 100 : 660);
+    // B7 修复：和 pdf_timetable.dart 的 _starts/_ends 用同一套作息时间（学校真实作息，
+    // PDF 导入那条路径已经用真实课表核对过），避免同一门课从 PDF 导入和从教务网页
+    // 导入显示的节次时间对不上。13/14 节（晚自习/第七大节）PDF 课表没有覆盖，按同样的
+    // 「110 分钟一节 + 10 分钟课间」规律顺延，不是另外瞎猜的数字。
+    var starts = { 1: 480, 2: 480, 3: 610, 4: 610, 5: 810, 6: 810, 7: 940, 8: 940, 9: 1110, 10: 1110, 11: 1230, 12: 1230, 13: 1350, 14: 1350 };
+    var ends = { 1: 590, 2: 590, 3: 720, 4: 720, 5: 920, 6: 920, 7: 1050, 8: 1050, 9: 1220, 10: 1220, 11: 1340, 12: 1340, 13: 1460, 14: 1460 };
+    var s = starts[a] || 480, e = ends[b] || (starts[a] ? starts[a] + 110 : 660);
     return [s, e];
   }
   function parseWeeks(line) {
@@ -102,6 +106,47 @@ const String eduPageExtractorScript = r'''
     }
     return null;
   }
+  // B7 修复：正方教务系统 V-9.0 的课表表格大量使用 rowspan（同一门课跨多节合并成一个
+  // 单元格），这意味着某一行的 row.cells 并不包含被上方 rowspan 占用的列——直接按列号
+  // cells[col] 去取会错位，取到的全是隔壁列的内容，parseCourseCell 解析失败、
+  // courses.length 变成 0，最终报 no-data。这里用标准的「网格归一化」算法重建一个
+  // grid[行][列] = 实际单元格 的映射（同时处理 rowspan 与 colspan），下面的日期列识别、
+  // 课程单元格读取都改成查 grid，不再直接查 row.cells。
+  function buildGrid(table) {
+    var rows = table.rows;
+    var grid = [];
+    var occupancy = {}; // occupancy[col] = {remaining, cell, anchorRow, rowSpan}
+    for (var r = 0; r < rows.length; r++) {
+      var row = rows[r];
+      var gridRow = [];
+      var col = 0, cellIdx = 0;
+      var guard = 0;
+      while (cellIdx < row.cells.length || (occupancy[col] && occupancy[col].remaining > 0)) {
+        if (++guard > 200) break; // 防御：异常表格不要死循环
+        var occ = occupancy[col];
+        if (occ && occ.remaining > 0) {
+          gridRow[col] = { el: occ.cell, anchorRow: occ.anchorRow, rowSpan: occ.rowSpan };
+          occ.remaining--;
+          col++;
+          continue;
+        }
+        if (cellIdx >= row.cells.length) break;
+        var cell = row.cells[cellIdx];
+        var colSpan = cell.colSpan || 1;
+        var rowSpan = cell.rowSpan || 1;
+        for (var k = 0; k < colSpan; k++) {
+          gridRow[col] = { el: cell, anchorRow: r, rowSpan: rowSpan };
+          if (rowSpan > 1) {
+            occupancy[col] = { remaining: rowSpan - 1, cell: cell, anchorRow: r, rowSpan: rowSpan };
+          }
+          col++;
+        }
+        cellIdx++;
+      }
+      grid.push(gridRow);
+    }
+    return grid;
+  }
   var courses = [], exams = [], grades = [];
   var tables = document.querySelectorAll('table');
   var dayNames = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 7, '天': 7 };
@@ -109,43 +154,58 @@ const String eduPageExtractorScript = r'''
     var table = tables[ti];
     var rows = table.rows;
     if (!rows || rows.length < 2) continue;
-    // —— 课表 ——
+    var grid = buildGrid(table);
+    // —— 课表（grid 归一化后按列识别星期几）——
     var dayCols = null, headerRow = -1;
-    for (var ri = 0; ri < Math.min(rows.length, 4) && !dayCols; ri++) {
-      var cells = rows[ri].cells;
+    for (var ri = 0; ri < Math.min(grid.length, 4) && !dayCols; ri++) {
+      var hRow = grid[ri] || [];
       var map = {};
-      for (var ci = 0; ci < cells.length; ci++) {
-        var t = clean(cells[ci].textContent).replace(/\s+/g, '');
+      for (var ci = 0; ci < hRow.length; ci++) {
+        var hDesc = hRow[ci];
+        if (!hDesc) continue;
+        var t = clean(hDesc.el.textContent).replace(/\s+/g, '');
         var dm = /(?:星期|周)([一二三四五六日天])/.exec(t);
         if (dm) map[ci] = dayNames[dm[1]];
       }
       if (Object.keys(map).length >= 5) { dayCols = map; headerRow = ri; }
     }
     if (dayCols) {
-      for (var r = headerRow + 1; r < rows.length; r++) {
-        var row = rows[r];
-        var rc = row.cells;
-        if (!rc || !rc.length) continue;
+      // 先算每一行的节次/时间范围（取该行里不属于星期列的文字，例如最左边的「节次」列）。
+      var rowRanges = {};
+      for (var rr2 = headerRow + 1; rr2 < grid.length; rr2++) {
+        var gRow = grid[rr2] || [];
+        if (!gRow.length) continue;
         var headerText = '';
-        for (var c0 = 0; c0 < rc.length; c0++) {
-          if (dayCols[c0] == null) { headerText += ' ' + clean(rc[c0].textContent); }
+        for (var c0 = 0; c0 < gRow.length; c0++) {
+          if (dayCols[c0] == null && gRow[c0]) { headerText += ' ' + clean(gRow[c0].el.textContent); }
         }
-        var range = sectionRange(headerText);
-        var cols = Object.keys(dayCols);
+        rowRanges[rr2] = sectionRange(headerText);
+      }
+      var cols = Object.keys(dayCols);
+      for (var r = headerRow + 1; r < grid.length; r++) {
+        var gridRow = grid[r] || [];
         for (var k = 0; k < cols.length; k++) {
           var col = +cols[k];
-          if (col >= rc.length) continue;
-          var cell = rc[col];
+          var desc = gridRow[col];
+          if (!desc) continue;
+          // 这个单元格如果是靠 rowspan 从上面一行「借」过来的（anchorRow !== 当前行），
+          // 说明在它真正所在的那一行已经处理过一次，这里跳过，避免同一门课重复三四次。
+          if (desc.anchorRow !== r) continue;
+          var cell = desc.el;
           if (!clean(cell.textContent)) continue;
-          var parsed = parseCourseCell(cell, dayCols[col], range[0], range[1]);
+          var startRange = rowRanges[r] || [540, 660];
+          var endRowIdx = r + (desc.rowSpan || 1) - 1;
+          var endRange = rowRanges[endRowIdx] || startRange;
+          var start = startRange[0];
+          var end = endRange[1] > start ? endRange[1] : start + 100;
+          var parsed = parseCourseCell(cell, dayCols[col], start, end);
           if (!parsed) continue;
-          if (parsed.start >= parsed.end) parsed.end = parsed.start + 100;
           courses.push(parsed);
         }
       }
       continue;
     }
-    // —— 考试 / 成绩 ——
+    // —— 考试 / 成绩（结构一般不带 rowspan，维持原逻辑按 rows[].cells 读取）——
     var headerFound = null;
     for (var rr = 0; rr < Math.min(rows.length, 3) && !headerFound; rr++) {
       var texts = [];

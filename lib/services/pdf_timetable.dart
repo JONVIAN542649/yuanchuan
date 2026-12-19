@@ -192,10 +192,12 @@ class PdfTimetableParser {
     }
 
     // 同一门课分多段周次（如 1-2周、3-7周、8-14周）合并周次，只留一门课。
+    // P1-1 修复：合并键必须带教师维度，否则同一时段不同教师授课的几段会被合并成一条，
+    // 只留第一个教师，其余教师的信息就丢了。
     final merged = <String, ScheduleCourse>{};
     for (final cell in cells) {
       final c = cell.course;
-      final key = '${c.name}|${c.weekday}|${c.start}|${c.end}';
+      final key = '${c.name}|${c.weekday}|${c.start}|${c.end}|${c.teacher}';
       final existing = merged[key];
       if (existing == null) {
         merged[key] = c;

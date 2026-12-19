@@ -3,8 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 
-// ignore: deprecated_member_use
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/transfer_models.dart';
@@ -14,6 +15,7 @@ import '../services/any_harness.dart';
 import '../services/any_session_store.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
+import '../theme/smooth_scroll.dart';
 import 'any_settings_page.dart';
 
 /// 独立「Any」页面（双端统一）：
@@ -39,7 +41,11 @@ class AiAssistantPage extends StatefulWidget {
 
 class _AiAssistantPageState extends State<AiAssistantPage> {
   final _input = TextEditingController();
-  bool _workMode = false;
+  // T51 修复：发完一条消息后输入框原来没有任何回焦逻辑，必须用户自己再点一下才能继续打字。
+  final _inputFocus = FocusNode();
+  // T51 修复：聊天消息列表原来没用 SmoothScrollController，鼠标滚轮会一格一格硬跳。
+  final _chatScroll = SmoothScrollController();
+
   String _activeSessionId = AnySessionStore.assistantId;
   AnyModelRef? _overrideModel;
   bool _busy = false;
@@ -79,6 +85,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   void dispose() {
     unawaited(widget.appState.draftStore.flush());
     _input.dispose();
+    _inputFocus.dispose();
+    _chatScroll.dispose();
     super.dispose();
   }
 
@@ -245,6 +253,21 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     return _config.resolveModel(workMode: _workMode);
   }
 
+  /// T50 修复：选中一段回复文字后点"引用"，把它放进输入框（参照 opencode 的做法），
+  /// 光标停在最前面方便接着写自己的话，然后回车发送。
+  void _quoteSelection(String quoted) {
+    final trimmed = quoted.trim();
+    if (trimmed.isEmpty) return;
+    final quoteBlock =
+        '${trimmed.split('\n').map((l) => '> $l').join('\n')}\n\n';
+    final next = quoteBlock + _input.text;
+    _input.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: quoteBlock.length),
+    );
+    _inputFocus.requestFocus();
+  }
+
   Future<void> _send() async {
     final text = _input.text.trim();
     if (_busy || (text.isEmpty && _attachments.isEmpty)) return;
@@ -254,6 +277,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     final attachments = List<AnyAttachment>.of(_attachments);
 
     _input.clear();
+    // T51 修复：清空输入框后立刻把焦点带回去，不用再手动点一下才能继续打字。
+    _inputFocus.requestFocus();
     setState(_attachments.clear);
     widget.appState.draftStore.clear(_draftKey);
     final displayText = attachments.isEmpty
@@ -528,12 +553,14 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                           )
                         : ListView(
                             reverse: true,
+                            controller: _chatScroll,
                             padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                             children: [
                               if (_streamingText.isNotEmpty)
                                 _MessageBubble(
                                   mine: false,
                                   content: _streamingText,
+                                  onQuote: _quoteSelection,
                                 ),
                               for (final m in messages.reversed)
                                 _MessageBubble(
@@ -541,6 +568,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                   content: m.content,
                                   evidence: m.evidence,
                                   pendingActions: m.pendingActions,
+                                  onQuote: _quoteSelection,
                                   onConfirmAction: (action, execute) =>
                                       unawaited(_confirmAction(
                                           sessionId, m.id, action, execute)),
@@ -689,6 +717,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                             Expanded(
                               child: TextField(
                                 controller: _input,
+                                focusNode: _inputFocus,
                                 minLines: 1,
                                 maxLines: 5,
                                 onChanged: (value) => widget.appState.draftStore
@@ -719,7 +748,22 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                             IconButton.filled(
                               tooltip: '发送',
                               onPressed: _busy ? null : _send,
-                              icon: const Icon(Icons.arrow_upward_rounded),
+                              // T51 修复：输入/等待回复时完全没有过渡动画，切换得很生硬；
+                              // 发送按钮在 _busy 时换成一个会转的小圈，至少有个「正在处理」的反馈，
+                              // 并用 AnimatedSwitcher 让图标切换时带一个淡入淡出，不是一帧跳变。
+                              icon: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 180),
+                                child: _busy
+                                    ? const SizedBox(
+                                        key: ValueKey('busy'),
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2),
+                                      )
+                                    : const Icon(Icons.arrow_upward_rounded,
+                                        key: ValueKey('send')),
+                              ),
                             ),
                           ],
                         ),
@@ -774,6 +818,7 @@ class _MessageBubble extends StatefulWidget {
     this.evidence = const [],
     this.pendingActions = const [],
     this.onConfirmAction,
+    this.onQuote,
   });
 
   final bool mine;
@@ -781,6 +826,7 @@ class _MessageBubble extends StatefulWidget {
   final List<AnyEvidence> evidence;
   final List<AnyPendingAction> pendingActions;
   final void Function(AnyPendingAction action, bool execute)? onConfirmAction;
+  final void Function(String text)? onQuote;
 
   @override
   State<_MessageBubble> createState() => _MessageBubbleState();
@@ -812,6 +858,57 @@ class _MessageBubbleState extends State<_MessageBubble> {
                 style: TextStyle(
                   color: mine ? context.canvas : context.ink,
                   height: 1.45,
+                ),
+                // T50 修复：① 选中文字后，在系统自带的复制/全选菜单里再加一个"引用"按钮，
+                // 点了就把选中内容送回输入框（参照 opencode 的做法）。
+                contextMenuBuilder: (menuContext, editableTextState) {
+                  final selection = editableTextState.textEditingValue.selection;
+                  final selected =
+                      selection.textInside(editableTextState.textEditingValue.text);
+                  final items = List<ContextMenuButtonItem>.of(
+                    editableTextState.contextMenuButtonItems,
+                  );
+                  if (widget.onQuote != null && selected.trim().isNotEmpty) {
+                    items.add(ContextMenuButtonItem(
+                      label: '引用',
+                      onPressed: () {
+                        ContextMenuController.removeAny();
+                        widget.onQuote!(selected);
+                      },
+                    ));
+                  }
+                  return AdaptiveTextSelectionToolbar.buttonItems(
+                    anchors: editableTextState.contextMenuAnchors,
+                    buttonItems: items,
+                  );
+                },
+              ),
+              // T50 修复：② 原来整个聊天界面没有任何复制按钮，只能靠系统选中菜单；
+              // 这里加一个一直可见的小复制按钮，点一下整条消息文字直接进剪贴板。
+              Align(
+                alignment: Alignment.centerRight,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () async {
+                      await Clipboard.setData(
+                          ClipboardData(text: widget.content));
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                            content: Text('已复制'), duration: Duration(seconds: 1)),
+                      );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(Icons.copy_rounded,
+                          size: 14,
+                          color: mine
+                              ? context.canvas.withValues(alpha: 0.7)
+                              : context.subtle),
+                    ),
+                  ),
                 ),
               ),
               if (!mine && widget.pendingActions.isNotEmpty) ...[

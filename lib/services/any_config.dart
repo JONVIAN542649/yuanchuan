@@ -30,13 +30,16 @@ const List<AnyProviderPreset> anyProviderPresets = [
   AnyProviderPreset(id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1'),
   AnyProviderPreset(id: 'anthropic', label: 'Claude (Anthropic 兼容层)', baseUrl: 'https://api.anthropic.com/v1'),
   AnyProviderPreset(id: 'gemini', label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai'),
-  AnyProviderPreset(id: 'volcengine', label: '火山方舟 豆包', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'),
-  AnyProviderPreset(id: 'dashscope', label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1'),
+  // T16 修复：以前 volcengine/doubao、dashscope/aliyunbailian 等 9 组其实是同一个接口地址，
+  // 被当成两个不同供应商重复列了两遍。这里把常用别名合并进同一条预设的名字里，而不是
+  // 留着两条内容一模一样、点进去却像是两个不同选项的条目。
+  AnyProviderPreset(id: 'volcengine', label: '火山引擎 · 豆包（方舟）', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'),
+  AnyProviderPreset(id: 'dashscope', label: '通义千问 · 阿里云百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1'),
   AnyProviderPreset(id: 'moonshot', label: 'Kimi 月之暗面', baseUrl: 'https://api.moonshot.cn/v1'),
-  AnyProviderPreset(id: 'zhipu', label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4'),
+  AnyProviderPreset(id: 'zhipu', label: '智谱 GLM · 智谱清言', baseUrl: 'https://open.bigmodel.cn/api/paas/v4'),
   AnyProviderPreset(id: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1'),
   AnyProviderPreset(id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1'),
-  AnyProviderPreset(id: 'xinghuo', label: '讯飞星火', baseUrl: 'https://spark-api-open.xf-yun.com/v1'),
+  AnyProviderPreset(id: 'xinghuo', label: '讯飞星火（SparkDesk）', baseUrl: 'https://spark-api-open.xf-yun.com/v1'),
   AnyProviderPreset(id: 'hunyuan', label: '腾讯混元', baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1'),
   AnyProviderPreset(id: 'qianfan', label: '百度千帆 文心', baseUrl: 'https://qianfan.baidubce.com/v2'),
   AnyProviderPreset(id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1'),
@@ -50,11 +53,10 @@ const List<AnyProviderPreset> anyProviderPresets = [
   AnyProviderPreset(id: 'minimax', label: 'MiniMax', baseUrl: 'https://api.minimax.chat/v1'),
   AnyProviderPreset(id: 'baichuan', label: '百川智能', baseUrl: 'https://api.baichuan-ai.com/v1'),
   AnyProviderPreset(id: 'stepfun', label: '阶跃星辰', baseUrl: 'https://api.stepfun.com/v1'),
-  AnyProviderPreset(id: 'sensetime', label: '商汤日日新', baseUrl: 'https://api.sensenova.cn/compatible-mode/v1'),
+  AnyProviderPreset(id: 'sensetime', label: '商汤日日新 · 大装置', baseUrl: 'https://api.sensenova.cn/compatible-mode/v1'),
   AnyProviderPreset(id: 'modelscope', label: '魔搭 ModelScope', baseUrl: 'https://api-inference.modelscope.cn/v1'),
   AnyProviderPreset(id: 'lingyi', label: '零一万物', baseUrl: 'https://api.lingyiwanwu.com/v1'),
-  AnyProviderPreset(id: 'tiangong', label: '昆仑万维天工', baseUrl: 'https://sky-api.singularity-ai.com/saas/api/v4'),
-  AnyProviderPreset(id: 'zhipuair', label: '智谱清言（开放平台）', baseUrl: 'https://open.bigmodel.cn/api/paas/v4'),
+  AnyProviderPreset(id: 'kunlun', label: '昆仑万维（天工）', baseUrl: 'https://sky-api.singularity-ai.com/saas/api/v4'),
   AnyProviderPreset(id: 'sophnet', label: 'SophNet 算力平台', baseUrl: 'https://api.sophnet.com/api/open-apis/v1'),
   AnyProviderPreset(id: 'aihubmix', label: 'AiHubMix 中转', baseUrl: 'https://aihubmix.com/v1'),
   AnyProviderPreset(id: 'closeai', label: 'CloseAI 中转', baseUrl: 'https://api.closeai-proxy.xyz/v1'),
@@ -87,7 +89,6 @@ const List<AnyProviderPreset> anyProviderPresets = [
   AnyProviderPreset(id: 'modal', label: 'Modal', baseUrl: 'https://YOUR-WORKSPACE--vllm.modal.run/v1'),
   AnyProviderPreset(id: 'runpod', label: 'RunPod Serverless', baseUrl: 'https://api.runpod.ai/v2/YOUR/v1'),
   AnyProviderPreset(id: 'ollamacloud', label: 'Ollama Cloud', baseUrl: 'https://api.ollama.com/v1'),
-  AnyProviderPreset(id: 'openaicompat', label: 'OpenAI 兼容（通用）', baseUrl: 'https://'),
   // —— 本机 / 局域网 ——
   AnyProviderPreset(id: 'ollama', label: 'Ollama（本机）', baseUrl: 'http://localhost:11434/v1', requiresKey: false, allowLocalHttp: true),
   AnyProviderPreset(id: 'lmstudio', label: 'LM Studio（本机）', baseUrl: 'http://localhost:1234/v1', requiresKey: false, allowLocalHttp: true),
@@ -101,16 +102,11 @@ const List<AnyProviderPreset> anyProviderPresets = [
   AnyProviderPreset(id: 'xinference', label: 'Xinference（本机）', baseUrl: 'http://localhost:9997/v1', requiresKey: false, allowLocalHttp: true),
   AnyProviderPreset(id: 'openllm', label: 'OpenLLM（本机）', baseUrl: 'http://localhost:3000/v1', requiresKey: false, allowLocalHttp: true),
   // —— 更多国内外平台与中转 ——
-  AnyProviderPreset(id: 'sparkdesk', label: '讯飞星火（SparkDesk）', baseUrl: 'https://spark-api-open.xf-yun.com/v1'),
   AnyProviderPreset(id: 'xfyun', label: '讯飞开放平台', baseUrl: 'https://spark-api.xf-yun.com/v3.5/chat'),
-  AnyProviderPreset(id: 'doubao', label: '豆包（方舟 v3）', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'),
   AnyProviderPreset(id: 'volcenginecn', label: '火山引擎（上海）', baseUrl: 'https://ark.cn-shanghai.volces.com/api/v3'),
-  AnyProviderPreset(id: 'aliyunbailian', label: '阿里云百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1'),
   AnyProviderPreset(id: 'tencentcloud', label: '腾讯云 TI', baseUrl: 'https://api.lkeap.cloud.tencent.com/v1'),
   AnyProviderPreset(id: 'jdcloud', label: '京东云言犀', baseUrl: 'https://modelservice.jdcloud.com/v1'),
   AnyProviderPreset(id: 'iflytekmaas', label: '讯飞 MaaS', baseUrl: 'https://maas-api.cn-huabei-1.xf-yun.com/v1'),
-  AnyProviderPreset(id: 'shangtang', label: '商汤大装置', baseUrl: 'https://api.sensenova.cn/compatible-mode/v1'),
-  AnyProviderPreset(id: 'kunlun', label: '昆仑万维', baseUrl: 'https://sky-api.singularity-ai.com/saas/api/v4'),
   AnyProviderPreset(id: 'midea', label: '美的美言', baseUrl: 'https://ai.midea.com/v1'),
   AnyProviderPreset(id: 'cmbchina', label: '招行开源模型', baseUrl: 'https://api.cmbchina.com/v1'),
   AnyProviderPreset(id: 'huaweicloud', label: '华为云盘古', baseUrl: 'https://pangu.huaweicloud.com/v1'),
@@ -118,7 +114,6 @@ const List<AnyProviderPreset> anyProviderPresets = [
   AnyProviderPreset(id: 'cmcc', label: '移动九天', baseUrl: 'https://jiutian.10086.cn/v1'),
   AnyProviderPreset(id: 'giteeai', label: 'Gitee AI', baseUrl: 'https://ai.gitee.com/v1'),
   AnyProviderPreset(id: 'bailianintl', label: '阿里云百炼（国际）', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'),
-  AnyProviderPreset(id: 'modelscopeintl', label: 'ModelScope 国际', baseUrl: 'https://api-inference.modelscope.cn/v1'),
   AnyProviderPreset(id: 'siliconflowintl', label: '硅基流动（国际）', baseUrl: 'https://api.siliconflow.com/v1'),
   AnyProviderPreset(id: 'ppio', label: 'PPIO 派欧云', baseUrl: 'https://api.ppinfra.com/v3/openai'),
   AnyProviderPreset(id: 'infini', label: '无问芯穹 Infini', baseUrl: 'https://cloud.infini-ai.com/maas/v1'),
@@ -130,8 +125,10 @@ const List<AnyProviderPreset> anyProviderPresets = [
   AnyProviderPreset(id: 'voyage', label: 'Voyage AI', baseUrl: 'https://api.voyageai.com/v1'),
   AnyProviderPreset(id: 'jina', label: 'Jina AI', baseUrl: 'https://api.jina.ai/v1'),
   AnyProviderPreset(id: 'writer', label: 'Writer Palmyra', baseUrl: 'https://api.writer.com/v1'),
-  AnyProviderPreset(id: 'contextual', label: 'Contextual AI', baseUrl: 'https://api.contextual.ai/v1'),
+  // T17 修复：自定义接口按要求放倒数第二位，不是列表最后一位；真正的最后一位留给
+  // Contextual AI 这类普通预设，custom 排在它前面，方便用户往下滑到底就能看到。
   AnyProviderPreset(id: 'custom', label: '自定义接口', baseUrl: 'https://', allowLocalHttp: true),
+  AnyProviderPreset(id: 'contextual', label: 'Contextual AI', baseUrl: 'https://api.contextual.ai/v1'),
 ];
 
 AnyProviderPreset presetById(String id) {
@@ -462,8 +459,9 @@ class AnyConfigStore extends ChangeNotifier {
 
   String _assistantName = defaultAssistantName;
   final List<AnyProvider> _providers = [];
-  AnyModelRef? _fastModel;
-  AnyModelRef? _thinkingModel;
+  // T15 修复：快模型/思考模型这两个槽位早就从设置页删掉了，用户已经没有任何界面能看到
+  // 或修改它们——但字段以前还留着并继续参与 resolveModel 回落，相当于有一个用户看不见、
+  // 改不了的模型在偷偷生效。按「删掉也不要补」的要求彻底去掉，不留后门字段。
   AnyModelRef? _assistantDefaultModel;
   AnyModelRef? _workDefaultModel;
   AnySearchConfig _search = const AnySearchConfig();
@@ -473,8 +471,6 @@ class AnyConfigStore extends ChangeNotifier {
   String get assistantName =>
       _assistantName.trim().isEmpty ? defaultAssistantName : _assistantName;
   List<AnyProvider> get providers => List.unmodifiable(_providers);
-  AnyModelRef? get fastModel => _fastModel;
-  AnyModelRef? get thinkingModel => _thinkingModel;
   AnyModelRef? get assistantDefaultModel => _assistantDefaultModel;
   AnyModelRef? get workDefaultModel => _workDefaultModel;
   AnySearchConfig get search => _search;
@@ -500,14 +496,9 @@ class AnyConfigStore extends ChangeNotifier {
 
   (AnyProvider, String)? resolveModel({
     required bool workMode,
-    bool preferThinking = false,
   }) {
     final candidates = <AnyModelRef?>[
-      if (preferThinking) _thinkingModel,
       if (workMode) _workDefaultModel else _assistantDefaultModel,
-      if (!workMode) _fastModel else _thinkingModel,
-      _fastModel,
-      _thinkingModel,
       if (allModels.isNotEmpty) allModels.first,
     ];
     for (final ref in candidates) {
@@ -617,8 +608,6 @@ class AnyConfigStore extends ChangeNotifier {
         if (effort is String && anyReasoningEffortOptions.any((e) => e.$1 == effort)) {
           _reasoningEffort = effort;
         }
-        _fastModel = AnyModelRef.fromJson(data['fastModel']);
-        _thinkingModel = AnyModelRef.fromJson(data['thinkingModel']);
         _assistantDefaultModel =
             AnyModelRef.fromJson(data['assistantDefaultModel']);
         _workDefaultModel = AnyModelRef.fromJson(data['workDefaultModel']);
@@ -677,7 +666,6 @@ class AnyConfigStore extends ChangeNotifier {
         models: [model],
       ));
       final ref = AnyModelRef(providerId: id, modelId: model);
-      _fastModel = ref;
       _assistantDefaultModel = ref;
       await _save();
     } catch (_) {}
@@ -690,8 +678,6 @@ class AnyConfigStore extends ChangeNotifier {
       jsonEncode({
         'assistantName': assistantName,
         'providers': [for (final p in _providers) p.toPublicJson()],
-        'fastModel': _fastModel?.toJson(),
-        'thinkingModel': _thinkingModel?.toJson(),
         'assistantDefaultModel': _assistantDefaultModel?.toJson(),
         'workDefaultModel': _workDefaultModel?.toJson(),
         'search': _search.toPublicJson(),
@@ -738,8 +724,10 @@ class AnyConfigStore extends ChangeNotifier {
     } else {
       _providers.add(normalized);
     }
-    if (_fastModel == null && normalized.models.isNotEmpty && normalized.ready) {
-      _fastModel = AnyModelRef(
+    // T15 修复：原来首次加供应商会自动填一个用户看不到的 fastModel；现在改成直接填
+    // 「助理默认」这个用户真正能在设置页看到、能改的槽位，体验一致但不留隐藏状态。
+    if (_assistantDefaultModel == null && normalized.models.isNotEmpty && normalized.ready) {
+      _assistantDefaultModel = AnyModelRef(
           providerId: normalized.id, modelId: normalized.models.first);
     }
     await _save();
@@ -763,8 +751,6 @@ class AnyConfigStore extends ChangeNotifier {
 
   Future<void> removeProvider(String id) async {
     _providers.removeWhere((p) => p.id == id);
-    if (_fastModel?.providerId == id) _fastModel = null;
-    if (_thinkingModel?.providerId == id) _thinkingModel = null;
     if (_assistantDefaultModel?.providerId == id) _assistantDefaultModel = null;
     if (_workDefaultModel?.providerId == id) _workDefaultModel = null;
     await _save();
@@ -772,17 +758,11 @@ class AnyConfigStore extends ChangeNotifier {
   }
 
   Future<void> setModelSlots({
-    AnyModelRef? fast,
-    AnyModelRef? thinking,
     AnyModelRef? assistantDefault,
     AnyModelRef? workDefault,
-    bool updateFast = false,
-    bool updateThinking = false,
     bool updateAssistant = false,
     bool updateWork = false,
   }) async {
-    if (updateFast) _fastModel = fast;
-    if (updateThinking) _thinkingModel = thinking;
     if (updateAssistant) _assistantDefaultModel = assistantDefault;
     if (updateWork) _workDefaultModel = workDefault;
     await _save();
@@ -808,7 +788,12 @@ class AnyConfigStore extends ChangeNotifier {
   static Future<List<String>> fetchModels(AnyProvider provider) async {
     final base = normalizeAnyBaseUrl(provider.baseUrl);
     if (!isAllowedAiEndpoint(base)) {
-      throw const FormatException('接口地址必须为 HTTPS（本机或局域网私有 IP 允许 HTTP）');
+      // P2-2 修复：跟设置页保持一致——host 为空（比如 custom 预设裸的 "https://"）时，
+      // 报「必须为 HTTPS」会让用户误以为协议不对，实际只是地址没填完整。
+      final host = Uri.tryParse(base)?.host ?? '';
+      throw FormatException(host.isEmpty
+          ? '接口地址不完整，请填写完整地址（例如 https://api.example.com/v1）'
+          : '接口地址必须为 HTTPS（本机或局域网私有 IP 允许 HTTP）');
     }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {

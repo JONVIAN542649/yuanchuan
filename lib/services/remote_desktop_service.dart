@@ -206,6 +206,12 @@ class RemoteDesktopService extends ChangeNotifier {
         'origin_web_ui_allowed = pc',
         'address_family = ipv4',
         'upnp = disabled',
+        // 用户原始设计是把 Apollo 完全内置、不暴露成一个独立软件：它自己的托盘图标会让人
+        // 以为电脑上多装了一个叫 Apollo/Sunshine 的东西。Apollo 自己的配置文档里就有这个
+        // 开关（system_tray，默认 enabled），官方支持关掉，不是绕过限制硬藏窗口。
+        'system_tray = disabled',
+        // 同理，不要弹"有新预发布版本"这种带着 Sunshine/Apollo 字样的提示。
+        'notify_pre_releases = disabled',
         // Apollo selects the hardware encoder compatible with the display adapter.
         // Force DXGI Desktop Duplication so the patched stream cursor compositor attaches.
         'capture = ddx',

@@ -332,20 +332,34 @@ class AutoSyncService with WidgetsBindingObserver {
     }
     if (target == null) return;
     // 截图/录屏都按“已同步”记一下，避免下载目录监听再发一遍。
-    await _seenMarked(syncKeyFor(path, file.lengthSync()));
-    await chatStore.sendFiles(
-      target,
-      [
-        TransferItem(
-          id: randomId(),
-          name: p.basename(path),
-          relativePath: p.basename(path),
-          size: file.lengthSync(),
-          path: path,
-        ),
-      ],
-      source: path.endsWith('.mp4') ? '悬浮球录屏' : '悬浮球截屏',
-    );
+    final size = file.lengthSync();
+    await _seenMarked(syncKeyFor(path, size));
+    // P1-4 修复：目标设备离线，或发送过程中连接恰好断开时，不能直接丢——
+    // 统一走 _syncOrQueue 积压重试，等设备重新上线后由 flushBacklog 自动补传，
+    // 而不是像以前那样直接调 sendFiles，失败就永久丢失这张截图。
+    final targetIsOnline =
+        onlineDevices().any((d) => d.device.id == target.device.id);
+    if (!targetIsOnline) {
+      await _syncOrQueue(path: path, size: size, isImage: chatKindIsImage(path));
+      return;
+    }
+    try {
+      await chatStore.sendFiles(
+        target,
+        [
+          TransferItem(
+            id: randomId(),
+            name: p.basename(path),
+            relativePath: p.basename(path),
+            size: size,
+            path: path,
+          ),
+        ],
+        source: path.endsWith('.mp4') ? '悬浮球录屏' : '悬浮球截屏',
+      );
+    } catch (_) {
+      await _syncOrQueue(path: path, size: size, isImage: chatKindIsImage(path));
+    }
   }
 
   /// 测试/诊断用：当前积压长度。

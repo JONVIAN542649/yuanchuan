@@ -324,7 +324,11 @@ final class StreamToolbar extends LinearLayout {
             if (window != null) {
                 WindowManager.LayoutParams lp = window.getAttributes();
                 lp.gravity = Gravity.LEFT | Gravity.CENTER_VERTICAL;
-                lp.x = dp(74);
+                // T33 修复：原来硬编码 dp(74) 假设悬浮条宽度永远是这个值，一旦安全区内边距、
+                // 字体缩放或未来改宽度，这个数字就会跟实际悬浮条宽度对不上，继续遮挡「更多」。
+                // 改成直接读悬浮条自己当前的真实 x 坐标 + 真实宽度，面板永远从条的右边缘开始，
+                // 不管条本身现在实际多宽、在屏幕上被拖到哪个高度都对得上。
+                lp.x = Math.round(getX() + getWidth());
                 window.setAttributes(lp);
             }
         }

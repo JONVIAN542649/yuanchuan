@@ -477,18 +477,20 @@ bool looksLikeTodoRequest(String text) {
 }
 
 /// 明确要求对待办做动作时，第一轮直接强制指定工具，避免模型只回文字不调用。
+/// P0-2 修复：否定句/疑问句不能被当成指令（别/不要/不用/不想/没有/吗/？ 一律放弃强制）；
+/// 删除/完成/修改这类破坏性操作也不再在这里强制指定工具——交给模型自己用 tool_choice:
+/// auto 判断，并且这些操作的真正执行已经改为走确认卡片（见 _executeTool 与
+/// executePendingAction），不会因为一句话被误判就直接执行且无法撤销。
 String? forcedTodoToolFor(String text) {
   final t = text.replaceAll(RegExp(r'\s+'), '');
   if (t.isEmpty) return null;
+  const negationMarkers = ['别', '不要', '不用', '不想', '没有', '吗', '？', '?'];
+  if (negationMarkers.any(t.contains)) return null;
   if (!t.contains('待办') && !t.contains('提醒')) return null;
-  if (t.contains('删') || t.contains('清空') || t.contains('清除')) {
-    return 'todo_delete';
-  }
-  if (t.contains('完成') || t.contains('勾')) return 'todo_complete';
+  if (t.contains('删') || t.contains('清空') || t.contains('清除')) return null;
+  if (t.contains('完成') || t.contains('勾')) return null;
   if (t.contains('修改') || t.contains('调整') || t.contains('更新') || t.contains('改')) {
-    return t.contains('时间') || t.contains('标题') || t.contains('内容')
-        ? 'todo_update'
-        : 'todo_update';
+    return null;
   }
   if (t.contains('建') ||
       t.contains('加') ||
@@ -894,9 +896,15 @@ ${ctx.effectiveWorkspaceDir}
         detail: '本轮未调用本地工具或联网搜索，请勿将时效性信息视为已核验事实。',
       ));
     }
+    // P1-3 修复：同一个证据标签（例如多步调用里重复命中「已联网 · 内置免费」）之前会
+    // 原样重复展示，这里按 label 去重，只保留第一次出现的那条，不丢详情。
+    final dedupedEvidence = <String, AnyEvidence>{};
+    for (final e in evidence) {
+      dedupedEvidence.putIfAbsent(e.label, () => e);
+    }
     return AnyTurnResult(
       content: finalContent,
-      evidence: evidence,
+      evidence: dedupedEvidence.values.toList(),
       pendingActions: pendingActions,
     );
   }
@@ -971,6 +979,7 @@ ${ctx.effectiveWorkspaceDir}
             ),
           );
         case 'todo_update':
+          // P0-2 修复：不再直接改写，先生成待确认卡片，等用户点击确认后才真正执行。
           final target = await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
           if (target == null) {
             return (
@@ -991,14 +1000,30 @@ ${ctx.effectiveWorkspaceDir}
               evidence: AnyEvidence(label: '时间无效', source: 'todo', detail: rawTime),
             );
           }
-          final updated = target.copyWith(title: nextTitle, at: nextAt);
-          await ctx.reminderStore.update(target, updated);
-          final info = '已更新待办：${updated.time} ${updated.title}';
+          final updateActionId =
+              'act-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}';
+          final updateSummary = '更新待办：${target.title} → $nextTitle'
+              '（${nextAt.toString().substring(0, 16)}）';
+          pendingActions.add(AnyPendingAction(
+            id: updateActionId,
+            toolName: 'todo_update',
+            summary: updateSummary,
+            args: {
+              'id': target.id,
+              'title': nextTitle,
+              'atIso': nextAt.toIso8601String(),
+            },
+          ));
           return (
-            resultText: info,
-            evidence: AnyEvidence(label: '已更新待办', source: 'todo', detail: info),
+            resultText: '已生成待确认卡片（等待用户点击确认）：$updateSummary',
+            evidence: AnyEvidence(
+              label: '待确认 · $updateSummary',
+              source: 'confirm',
+              detail: jsonEncode(args),
+            ),
           );
         case 'todo_complete':
+          // P0-2 修复：完成/恢复待办也是会改变数据状态的操作，同样先确认再执行。
           final target = await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
           if (target == null) {
             return (
@@ -1007,17 +1032,25 @@ ${ctx.effectiveWorkspaceDir}
             );
           }
           final done = args['done'] != false;
-          await ctx.reminderStore.setDone(target, done);
-          final info = '${done ? '已完成' : '已恢复'}待办：${target.title}';
+          final completeActionId =
+              'act-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}';
+          final completeSummary = '${done ? '标记为已完成' : '恢复为未完成'}：${target.title}';
+          pendingActions.add(AnyPendingAction(
+            id: completeActionId,
+            toolName: 'todo_complete',
+            summary: completeSummary,
+            args: {'id': target.id, 'done': done},
+          ));
           return (
-            resultText: info,
+            resultText: '已生成待确认卡片（等待用户点击确认）：$completeSummary',
             evidence: AnyEvidence(
-              label: done ? '已完成待办' : '已恢复待办',
-              source: 'todo',
-              detail: info,
+              label: '待确认 · $completeSummary',
+              source: 'confirm',
+              detail: jsonEncode(args),
             ),
           );
         case 'todo_delete':
+          // P0-2 修复：这是最危险的破坏性操作，改成必须走确认卡片，不许直接删除。
           final target = await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
           if (target == null) {
             return (
@@ -1025,11 +1058,22 @@ ${ctx.effectiveWorkspaceDir}
               evidence: const AnyEvidence(label: '未找到待办', source: 'todo'),
             );
           }
-          await ctx.reminderStore.delete(target);
-          final info = '已删除待办：${target.title}';
+          final deleteActionId =
+              'act-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}';
+          final deleteSummary = '删除待办：${target.title}';
+          pendingActions.add(AnyPendingAction(
+            id: deleteActionId,
+            toolName: 'todo_delete',
+            summary: deleteSummary,
+            args: {'id': target.id},
+          ));
           return (
-            resultText: info,
-            evidence: AnyEvidence(label: '已删除待办', source: 'todo', detail: info),
+            resultText: '已生成待确认卡片（等待用户点击确认）：$deleteSummary',
+            evidence: AnyEvidence(
+              label: '待确认 · $deleteSummary',
+              source: 'confirm',
+              detail: jsonEncode(args),
+            ),
           );
         case 'schedule_query':
           final store = ctx.scheduleStore;
@@ -1384,13 +1428,15 @@ ${ctx.effectiveWorkspaceDir}
         evidence: AnyEvidence(label: '未找到文件', source: 'file', detail: rel),
       );
     }
-    final bytes = file.readAsBytesSync();
-    if (bytes.length > 512 * 1024) {
+    // P2-1 修复：先用 lengthSync() 判断大小，超限直接拒绝，不要把整份大文件读进内存再判断——
+    // 工作区里放个几百 MB/几 GB 的文件，调一次 file_read 就会把它整个读进内存再丢弃。
+    if (file.lengthSync() > 512 * 1024) {
       return (
         resultText: '文件超过 512KB，暂不直接读取：$rel',
         evidence: AnyEvidence(label: '文件过大 · 未读取', source: 'file', detail: rel),
       );
     }
+    final bytes = file.readAsBytesSync();
     final maxChars = maxCharsArg is int
         ? maxCharsArg.clamp(500, 20000)
         : 8000;
@@ -1501,6 +1547,39 @@ ${ctx.effectiveWorkspaceDir}
         final result = await Process.run('powershell', ['-NoProfile', '-Command', cmd]);
         final out = '${result.stdout}${result.stderr}'.trim();
         return out.isEmpty ? '已执行（退出码 ${result.exitCode}）' : out;
+      case 'todo_delete':
+        {
+          final id = '${action.args['id'] ?? ''}';
+          final items = await ctx.reminderStore.pending();
+          final matches = items.where((it) => it.id == id).toList();
+          if (matches.isEmpty) throw StateError('待办已不存在，可能已被删除');
+          await ctx.reminderStore.delete(matches.first);
+          return '已删除待办：${matches.first.title}';
+        }
+      case 'todo_complete':
+        {
+          final id = '${action.args['id'] ?? ''}';
+          final done = action.args['done'] != false;
+          final items = await ctx.reminderStore.pending();
+          final matches = items.where((it) => it.id == id).toList();
+          if (matches.isEmpty) throw StateError('待办已不存在，可能已被删除');
+          await ctx.reminderStore.setDone(matches.first, done);
+          return '${done ? '已完成' : '已恢复'}待办：${matches.first.title}';
+        }
+      case 'todo_update':
+        {
+          final id = '${action.args['id'] ?? ''}';
+          final items = await ctx.reminderStore.pending();
+          final matches = items.where((it) => it.id == id).toList();
+          if (matches.isEmpty) throw StateError('待办已不存在，可能已被删除');
+          final current = matches.first;
+          final nextTitle = '${action.args['title'] ?? current.title}';
+          final atIso = '${action.args['atIso'] ?? ''}';
+          final nextAt = DateTime.tryParse(atIso) ?? current.at;
+          final updated = current.copyWith(title: nextTitle, at: nextAt);
+          await ctx.reminderStore.update(current, updated);
+          return '已更新待办：${updated.time} ${updated.title}';
+        }
       case 'todo_clear_batch':
         final items = await ctx.reminderStore.pending();
         final onlyDone = action.args['scope'] != 'all';

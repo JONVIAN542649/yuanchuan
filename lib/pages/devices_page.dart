@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
@@ -6,10 +7,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
-import '../services/remote_launcher.dart';
+import '../theme/smooth_scroll.dart';
+import 'cache_content_page.dart';
 import 'chat_page.dart';
 import 'scanner_page.dart';
 
@@ -669,9 +672,11 @@ class _DeviceCard extends StatelessWidget {
                           style: TextStyle(
                               fontSize: 13,
                               height: 1.4,
+                              // 一致性修复：在线/离线颜色别的地方用的是 AppColors.success/subtle，
+                              // 这里之前写的是 Colors.green.shade700 和手敲的同款色值，统一掉。
                               color: online
-                                  ? Colors.green.shade700
-                                  : const Color(0xFF71767B)),
+                                  ? AppColors.success
+                                  : AppColors.subtle),
                         ),
                       ],
                     ),
@@ -764,7 +769,9 @@ class _DeviceCard extends StatelessWidget {
                     height: 10,
                     decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: online ? Colors.green : Colors.grey),
+                        // 一致性修复：同一文件里在线点一会用 AppColors.success 一会用
+                        // Colors.green，统一成 AppColors。
+                        color: online ? AppColors.success : AppColors.subtle),
                   ),
                 ],
               ),
@@ -974,27 +981,235 @@ class _ChatScreen extends StatelessWidget {
               ],
             ),
             actions: [
-              if (Theme.of(context).platform == TargetPlatform.android)
-                GestureDetector(
-                  onLongPress: () async {
-                    await RemoteLauncher.forgetPairing(deviceId);
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                          content: Text('已重置远程桌面配对，下次点击会重新配对')));
-                    }
-                  },
-                  child: IconButton(
-                    tooltip: '远程控制电脑（长按重新配对）',
-                    icon: const Icon(Icons.desktop_windows_outlined, size: 21),
-                    onPressed: () =>
-                        RemoteLauncher.open(context, appState, deviceId),
-                  ),
-                ),
+              // T42/T44 修复：右上角原来固定放一个"远程操控"图标，现在改成"…"菜单
+              // （查找聊天记录 / 缓存内容 / 设置当前聊天背景 / 清空聊天记录）；远程操控本身
+              // 已经作为插件收进插件目录（plugin_registry.dart 的 remote 描述符），
+              // 不再占用聊天页顶栏这个固定位置。
+              _ChatMoreButton(appState: appState, deviceId: deviceId),
             ],
           ),
-          body: ChatPage(appState: appState, deviceId: deviceId),
+          body: AnimatedBuilder(
+            animation: appState.chatStore,
+            builder: (context, _) {
+              final bg = appState.chatStore.backgroundOf(deviceId);
+              final child = ChatPage(appState: appState, deviceId: deviceId);
+              if (bg == null || !File(bg).existsSync()) return child;
+              return Container(
+                decoration: BoxDecoration(
+                  image: DecorationImage(
+                    image: FileImage(File(bg)),
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                child: child,
+              );
+            },
+          ),
         );
       },
+    );
+  }
+}
+
+/// T42 新功能：聊天页右上角"…"菜单——查找聊天记录 / 缓存内容 / 设置当前聊天背景 / 清空聊天记录。
+class _ChatMoreButton extends StatelessWidget {
+  const _ChatMoreButton({required this.appState, required this.deviceId});
+
+  final AppState appState;
+  final String deviceId;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: '更多',
+      icon: const Icon(Icons.more_vert_rounded),
+      onSelected: (value) => unawaited(_onSelected(context, value)),
+      itemBuilder: (context) => const [
+        PopupMenuItem(value: 'search', child: Text('查找聊天记录')),
+        PopupMenuItem(value: 'cache', child: Text('缓存内容')),
+        PopupMenuItem(value: 'background', child: Text('设置当前聊天背景')),
+        PopupMenuItem(value: 'clear', child: Text('清空聊天记录')),
+      ],
+    );
+  }
+
+  Future<void> _onSelected(BuildContext context, String value) async {
+    switch (value) {
+      case 'search':
+        await _showSearch(context);
+      case 'cache':
+        if (!context.mounted) return;
+        await Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) =>
+              CacheContentPage(appState: appState, deviceId: deviceId),
+        ));
+      case 'background':
+        await _pickBackground(context);
+      case 'clear':
+        await _confirmClear(context);
+    }
+  }
+
+  Future<void> _showSearch(BuildContext context) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => _ChatSearchDialog(
+        messages: appState.chatStore.messagesOf(deviceId),
+      ),
+    );
+  }
+
+  Future<void> _pickBackground(BuildContext context) async {
+    final current = appState.chatStore.backgroundOf(deviceId);
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('设置当前聊天背景'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, 'pick'),
+            child: const Text('从本机选择一张图片'),
+          ),
+          if (current != null)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialogContext, 'reset'),
+              child: const Text('恢复默认背景'),
+            ),
+        ],
+      ),
+    );
+    if (choice == 'reset') {
+      await appState.chatStore.setBackground(deviceId, null);
+      return;
+    }
+    if (choice == 'pick') {
+      final items = await appState.gateway.pickFiles();
+      if (items.isEmpty) return;
+      final path = items.first.path;
+      if (path == null) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('这张图片没法直接取到本机路径，换一张试试')));
+        }
+        return;
+      }
+      await appState.chatStore.setBackground(deviceId, path);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已设置聊天背景')));
+      }
+    }
+  }
+
+  Future<void> _confirmClear(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('清空这个聊天记录？'),
+        content: const Text('只删除本机上的聊天记录，已收到的文件不会被删除。清空后无法恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(dialogContext).colorScheme.error),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      appState.chatStore.clearConversation(deviceId);
+    }
+  }
+}
+
+/// T42 新功能：聊天记录内查找——按文字/文件名过滤，点结果直接复制内容。
+class _ChatSearchDialog extends StatefulWidget {
+  const _ChatSearchDialog({required this.messages});
+
+  final List<ChatMessage> messages;
+
+  @override
+  State<_ChatSearchDialog> createState() => _ChatSearchDialogState();
+}
+
+class _ChatSearchDialogState extends State<_ChatSearchDialog> {
+  final _query = TextEditingController();
+  final _scroll = SmoothScrollController();
+
+  @override
+  void dispose() {
+    _query.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.text.trim().toLowerCase();
+    final results = q.isEmpty
+        ? const <ChatMessage>[]
+        : widget.messages.where((m) {
+            final text = (m.textContent ?? m.fileName ?? '').toLowerCase();
+            return text.contains(q);
+          }).toList();
+    return AlertDialog(
+      title: const Text('查找聊天记录'),
+      content: SizedBox(
+        width: 360,
+        height: 420,
+        child: Column(
+          children: [
+            TextField(
+              controller: _query,
+              autofocus: true,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                hintText: '输入关键词',
+                prefixIcon: Icon(Icons.search_rounded, size: 18),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: q.isEmpty
+                  ? Center(
+                      child: Text('输入关键词开始查找',
+                          style: TextStyle(color: context.subtle)))
+                  : results.isEmpty
+                      ? Center(
+                          child: Text('没有匹配的记录',
+                              style: TextStyle(color: context.subtle)))
+                      : ListView.builder(
+                          controller: _scroll,
+                          itemCount: results.length,
+                          itemBuilder: (context, index) {
+                            final m = results[index];
+                            return ListTile(
+                              dense: true,
+                              title: Text(m.textContent ?? m.fileName ?? '',
+                                  maxLines: 2, overflow: TextOverflow.ellipsis),
+                              subtitle: Text(
+                                  '${m.timestamp.month}月${m.timestamp.day}日 '
+                                  '${m.timestamp.hour.toString().padLeft(2, '0')}:'
+                                  '${m.timestamp.minute.toString().padLeft(2, '0')}'),
+                            );
+                          },
+                        ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
+        ),
+      ],
     );
   }
 }

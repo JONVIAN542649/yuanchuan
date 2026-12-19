@@ -49,8 +49,10 @@ class _SmoothScrollPosition extends ScrollPositionWithSingleContext {
     final next = (base + delta).clamp(minScrollExtent, maxScrollExtent);
     if ((next - pixels).abs() < 0.5) return;
     _target = next;
+    // T51 修复：用户原话要求"所有涉及滑动滚轮的页面，滚动间隔统一改为 0.05s"，
+    // 这里就是那个滚动间隔——从 150ms 改成 50ms，滚轮响应更跟手，动画也更短促。
     animateTo(next,
-        duration: const Duration(milliseconds: 150),
+        duration: const Duration(milliseconds: 50),
         curve: Curves.easeOutCubic);
   }
 }

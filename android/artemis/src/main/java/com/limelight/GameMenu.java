@@ -216,19 +216,8 @@ public class GameMenu implements Game.GameMenuCallbacks {
         showMenuDialog(getString(R.string.game_menu_send_keys), options.toArray(new MenuOption[options.size()]));
     }
 
-    private void showServerCmd(ArrayList<String> serverCmds) {
-        List<MenuOption> options = new ArrayList<>();
-
-        AtomicInteger index = new AtomicInteger(0);
-        for (String str : serverCmds) {
-            final int finalI = index.getAndIncrement();
-            options.add(new MenuOption("> " + str, true, () -> game.sendExecServerCmd(finalI)));
-        };
-
-        options.add(new MenuOption(getString(R.string.game_menu_cancel), null));
-
-        showMenuDialog(getString(R.string.game_menu_server_cmd), options.toArray(new MenuOption[options.size()]));
-    }
+    // P2-3 修复：showServerCmd 原来只被刚删掉的 serverCommands() 调用，现在也没人用了，
+    // 一并清掉（主机命令功能本身就是要移除的，见 T04/T29）。
 
     private StreamToolbar toolbar;
 
@@ -237,19 +226,9 @@ public class GameMenu implements Game.GameMenuCallbacks {
         toolbar = new StreamToolbar(game, parent, this::actions);
     }
 
-    private void serverCommands() {
-        ArrayList<String> commands = game.getServerCmds();
-        if (commands == null || commands.isEmpty()) {
-            StreamDialogs.showMessage(
-                    dialogScreenContext,
-                    getString(R.string.game_dialog_title_server_cmd_empty),
-                    getString(R.string.game_dialog_message_server_cmd_empty),
-                    "知道了",
-                    null);
-        } else {
-            showServerCmd(commands);
-        }
-    }
+    // P2-3 修复：主机命令入口已经按需求从菜单里整体移除（T04/T29），这个方法原来是它唯一的
+    // 调用方，菜单项删掉后它就再也没人调用了；既然功能本身是要删掉的，这个方法一并清掉，
+    // 不留一段永远不会执行的死代码。
 
     private List<StreamToolbar.Action> actions() {
         List<StreamToolbar.Action> items = new ArrayList<>();
@@ -274,6 +253,11 @@ public class GameMenu implements Game.GameMenuCallbacks {
         }
         items.add(new StreamToolbar.Action("quality", "画质与帧率", "切换帧率上限（自动/120/90/60）和编码格式（H.264 极速 / HEVC 高画质），重新连接后生效。",
                 () -> game.selectStreamQuality(dialogScreenContext)));
+        // P2-3 修复：恢复性能信息开关。之前只是把它从这个菜单删了，但 StreamToolbar 里
+        // 图标状态、动态文案、长按说明（game.performanceHelp()）全都还在、也都没坏，
+        // 真正缺的只是这一个入口——重新接上，而不是把那些代码也当死代码删掉。
+        items.add(new StreamToolbar.Action("hud", game.isHudVisible() ? "隐藏性能信息" : "显示性能信息",
+                null, game::toggleHUD));
         items.add(new StreamToolbar.Action("keys", "特殊按键", "在画面上显示或隐藏常用的电脑按键。", game::toggleKeyboardController));
         items.add(new StreamToolbar.Action("shortcuts", "组合键", "选择一组快捷键发送给电脑，例如 Alt + F4。", this::showSpecialKeysMenu));
         items.add(new StreamToolbar.Action("disconnect", "断开连接", "退出本次连接，电脑端会话可继续使用。", game::disconnect));

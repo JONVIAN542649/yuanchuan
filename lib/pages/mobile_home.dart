@@ -142,7 +142,14 @@ class _HomeTab extends StatelessWidget {
     final devices = appState.devices;
     final online = devices.where((d) => d.online).toList();
     final name = appState.identityService.identity.name;
-    final plugins = appState.pluginRegistry.visiblePlugins;
+    final allPlugins = appState.pluginRegistry.visiblePlugins;
+    // T41 修复：课表/待办从下面纵向插件列表里挪出来，放进聊天列表头像上方那一条
+    // 可横向滑动的栏里；其余插件（网盘下载/远程桌面等）还留在下面的纵向列表。
+    // 显隐状态还是同一套 pluginRegistry（插件管理页的眼睛按钮管的那套），只是渲染位置变了。
+    bool isQuick(PluginDescriptor p) =>
+        p.id == 'schedule' || p.id == 'reminders' || p.id == 'ai_reminders';
+    final quickPlugins = allPlugins.where(isQuick).toList();
+    final listPlugins = allPlugins.where((p) => !isQuick(p)).toList();
     return CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
@@ -225,6 +232,11 @@ class _HomeTab extends StatelessWidget {
             ),
           ),
         ),
+        if (quickPlugins.isNotEmpty)
+          SliverToBoxAdapter(
+            child:
+                _QuickPluginRow(appState: appState, plugins: quickPlugins),
+          ),
         // 会话列表直接紧接在线状态：不再有快捷按钮和「会话」小标题。
         if (devices.isEmpty)
           SliverToBoxAdapter(
@@ -254,13 +266,13 @@ class _HomeTab extends StatelessWidget {
                   _ConversationRow(appState: appState, device: devices[index]),
             ),
           ),
-        // 插件区：没选任何插件时整块不出现，不留空白卡片或假占位。
-        if (plugins.isNotEmpty) ...[
+        // 其余插件区：没选任何插件时整块不出现，不留空白卡片或假占位。
+        if (listPlugins.isNotEmpty) ...[
           const SliverToBoxAdapter(child: _PluginDivider()),
           SliverList.builder(
-            itemCount: plugins.length,
+            itemCount: listPlugins.length,
             itemBuilder: (context, index) {
-              final plugin = plugins[index];
+              final plugin = listPlugins[index];
               return _PluginRow(
                 plugin: plugin,
                 onTap: () => openPlugin(context, appState, plugin.id),
@@ -280,39 +292,11 @@ class _PluginDivider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // T41 修复：按用户原话"删掉中间那个插件分组标题二字"，只留一条细线分隔，
+    // 不再写"插件"这两个字。
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 26, 24, 6),
-      child: Row(
-        children: [
-          const Expanded(child: _HairLine()),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Text('插件',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.8,
-                  color: context.subtle,
-                )),
-          ),
-          const Expanded(child: _HairLine()),
-        ],
-      ),
-    );
-  }
-}
-
-class _HairLine extends StatelessWidget {
-  const _HairLine();
-
-  @override
-  Widget build(BuildContext context) {
-    // 短细线：只占分隔行两侧的一部分，不要横贯整屏。
-    return Center(
-      child: FractionallySizedBox(
-        widthFactor: 0.34,
-        child: Container(height: 1, color: context.line),
-      ),
+      child: Container(height: 1, color: context.line),
     );
   }
 }
@@ -349,6 +333,86 @@ class _PluginRow extends StatelessWidget {
                   )),
             ),
             Icon(Icons.chevron_right_rounded, size: 20, color: context.subtle),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// T41 新增：聊天列表头像上方、可横向滑动的快捷栏，目前放课表和待办。
+/// 内容跟插件管理页的显隐状态走同一套数据，眼睛按钮关掉哪个，这里就少一张卡片。
+class _QuickPluginRow extends StatelessWidget {
+  const _QuickPluginRow({required this.appState, required this.plugins});
+
+  final AppState appState;
+  final List<PluginDescriptor> plugins;
+
+  IconData _iconOf(String id) => switch (id) {
+        'reminders' || 'ai_reminders' => Icons.notifications_active_outlined,
+        'schedule' => Icons.calendar_today_outlined,
+        _ => Icons.widgets_outlined,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 86,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
+        children: [
+          for (final plugin in plugins)
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: _QuickPluginCard(
+                icon: _iconOf(plugin.id),
+                label: plugin.name,
+                onTap: () => openPlugin(context, appState, plugin.id),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickPluginCard extends StatelessWidget {
+  const _QuickPluginCard({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Pressable(
+      scale: 0.94,
+      onTap: onTap,
+      child: Container(
+        width: 84,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+        decoration: BoxDecoration(
+          color: context.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: context.line),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 22, color: context.ink),
+            const SizedBox(height: 8),
+            Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: context.ink)),
           ],
         ),
       ),

@@ -379,7 +379,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         prefConfig.enablePip = false;
         prefConfig.enableCommitText = true;
         prefConfig.videoScaleMode = PreferenceConfiguration.ScaleMode.FIT;
-        hudVisible = getSharedPreferences("yuan_stream_toolbar", MODE_PRIVATE).getBoolean("hud", true);
+        // P0-1 修复：开关入口已从菜单移除，默认必须是关闭，否则老用户升级后浮层永远挂在画面上且无处可关
+        hudVisible = getSharedPreferences("yuan_stream_toolbar", MODE_PRIVATE).getBoolean("hud", false);
         prefConfig.enableBackMenu = true;
         prefConfig.showOverlayZoomToggleButton = false;
         prefConfig.renderMode = 0;
@@ -659,7 +660,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             }
         }
 
-        performanceOverlayLite.setVisibility(View.VISIBLE);
+        // P0-1 修复：performanceOverlayLite 之前无条件 VISIBLE，完全绕过 hudVisible 开关
+        performanceOverlayLite.setVisibility(hudVisible ? View.VISIBLE : View.GONE);
         performanceOverlayView.setVisibility(hudVisible ? View.VISIBLE : View.GONE);
 
         decoderRenderer = new MediaCodecDecoderRenderer(
@@ -3899,7 +3901,18 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 applyMouseMode(naturalIndex);
             }
         } else {
-            applyMouseMode(savedMouseModeIndex);
+            // T30 修复：现在只保留「触控板（自然）」一种模式，但老用户的 savedMouseModeIndex
+            // 可能还停留在已经下线的模式上，而 showMouseSettings 里又没有切换入口——不矫正的话
+            // 这些人会永远卡在一个选不到、也改不掉的模式里。这里统一纠正成触控板（自然）并存回去。
+            if (savedMouseModeString != null && savedMouseModeString.equals(natural)) {
+                applyMouseMode(savedMouseModeIndex);
+            } else {
+                applyMouseMode(naturalIndex);
+                ProfilesManager.getInstance().getOverlayingSharedPreferences(this)
+                        .edit()
+                        .putString("mouse_mode_list", String.valueOf(naturalIndex))
+                        .apply();
+            }
         }
     }
 
@@ -3949,12 +3962,29 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             row.addView(appearance);
             content.addView(row);
         } else {
+            // T32 修复：hasRemoteCursorAppearance() 为 false 时其实会顺带触发一次 probeNow()
+            // 异步探测，结果要晚一点才回来——这次打开对话框时拿到的「不支持」未必是最终结论，
+            // 也可能只是还没测完。原来的文案说得太死，用户看到就不会再试了；改成提示可以
+            // 重新打开这个设置页看看，而不是一句话判了死刑。
             TextView note = new TextView(context);
             note.setTextColor(palette.subtle);
             note.setTextSize(12f);
-            note.setText("指针大小与颜色需要电脑端远控组件支持，当前组件不支持。");
+            note.setText("指针大小与颜色需要电脑端远控组件支持，当前暂未检测到——可能是电脑端" +
+                    "确实不支持，也可能刚连上还没检测完，过几秒重新打开这个设置看看。");
             content.addView(note);
         }
+
+        // T30 修复：之前这个对话框只有灵敏度和指针外观，没有任何地方能看到/切换鼠标模式，
+        // 用户只能卡在上次保存的模式里出不来。现在补一行，显式复用已有的 selectMouseMode()
+        // （目前只保留「触控板（自然）」一个选项），让用户随时能看到当前模式并一键纠正。
+        LinearLayout modeRow = new LinearLayout(context);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setPadding(0, (int) (8 * getResources().getDisplayMetrics().density), 0, 0);
+        android.widget.Button modeButton = new android.widget.Button(context);
+        modeButton.setText("鼠标模式：触控板（自然）");
+        modeButton.setOnClickListener(v -> selectMouseMode(context));
+        modeRow.addView(modeButton);
+        content.addView(modeRow);
 
         StreamDialogs.showCustom(context, "鼠标设置", "灵敏度即时生效；指针外观只影响手机画面。",
                 content, null, null, "完成", null, null);
@@ -4136,6 +4166,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     public void toggleHUD() {
         hudVisible = !hudVisible;
         getSharedPreferences("yuan_stream_toolbar", MODE_PRIVATE).edit().putBoolean("hud", hudVisible).apply();
+        // 保持两个浮层（完整面板 + 简略条）状态一致，避免只切换一个导致显示不同步
+        performanceOverlayLite.setVisibility(hudVisible ? View.VISIBLE : View.GONE);
         performanceOverlayView.setVisibility(hudVisible ? View.VISIBLE : View.GONE);
     }
 

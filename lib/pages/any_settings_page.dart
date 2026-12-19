@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../services/any_config.dart';
 import '../services/any_memory.dart';
 import '../theme/app_theme.dart';
+import '../theme/smooth_scroll.dart';
 import 'any_memory_page.dart';
 import 'settings_page.dart' show HelpTip;
 
@@ -28,6 +29,8 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
   late final TextEditingController _nameController;
   late final TextEditingController _searchEndpointController;
   late final TextEditingController _searchKeyController;
+  // T51 修复："设置内部的设置"（Any 这个二级设置页）之前没用 SmoothScrollController。
+  final _scroll = SmoothScrollController();
   late String _searchProvider;
 
   @override
@@ -47,6 +50,7 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
     _nameController.dispose();
     _searchEndpointController.dispose();
     _searchKeyController.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -151,6 +155,7 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 760),
                 child: ListView(
+                  controller: _scroll,
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
                   children: [
                     _CardSection(
@@ -178,7 +183,9 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                     const SizedBox(height: 12),
                     _CardSection(
                       title: '模型槽位',
-                      help: '助理/工作默认决定两种模式的起步模型；快模型用于日常小事，思考模型用于复杂推理。',
+                      // T15 修复：快模型/思考模型这两个槽位已经删掉了，说明文字也要跟着改，
+                      // 不能继续说一个界面上根本不存在的东西。
+                      help: '助理默认 / 工作默认分别决定进入这两种模式时起步用哪个模型，可以随时改。',
                       child: models.isEmpty
                           ? Text(
                               '先在下方添加供应商并拉取至少一个模型，即可分配槽位。',
@@ -706,7 +713,12 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     final preset = presetById(_presetId);
     final key = _keyController.text.trim();
     if (!isAllowedAiEndpoint(base)) {
-      setState(() => _error = '地址必须为 HTTPS（本机或局域网私有 IP 允许 HTTP）。');
+      // P2-2 修复：custom 预设默认就是裸的 "https://"，host 为空时报「必须为 HTTPS」
+      // 会让用户误以为是协议不被允许——其实协议本来就对，只是地址没填完整，提示要分清楚。
+      final host = Uri.tryParse(base)?.host ?? '';
+      setState(() => _error = host.isEmpty
+          ? '请填写完整的接口地址（例如 https://api.example.com/v1），现在地址是空的。'
+          : '地址必须为 HTTPS（本机或局域网私有 IP 允许 HTTP）。');
       return;
     }
     if (preset.requiresKey && (key.isEmpty || key.contains(RegExp(r'\s')))) {
@@ -938,6 +950,33 @@ class _PresetPickerSheetState extends State<_PresetPickerSheet> {
       maxChildSize: 0.95,
       builder: (ctx, controller) => Column(
         children: [
+          // T17 修复：用户原话要求「内置搜索额外放到最上面」。内置免费联网搜索其实不是一个
+          // AI 对话供应商，是单独的「联网搜索」区（在这个页面供应商卡片的下面），硬塞一条假
+          // 供应商进这个选择器只会误导。改成在最上面提示清楚去哪里开，关掉就能直接看到。
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: context.surface,
+                border: Border.all(color: context.line),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.travel_explore_rounded,
+                      size: 16, color: context.subtle),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '找免费联网搜索？不在这里——关掉此页，往下滑到「联网搜索」区即可免费开启。',
+                      style: TextStyle(fontSize: 11.5, color: context.subtle),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: TextField(
