@@ -372,7 +372,7 @@ class _ChatPageState extends State<ChatPage> {
             children: [
               if (widget.deviceId == null) ...[
                 _buildDeviceBar(devices, selected),
-                const Divider(height: 1, color: Color(0x29808080)),
+                Divider(height: 1, color: context.line),
               ],
               Expanded(
                 child: messages.isEmpty
@@ -399,7 +399,7 @@ class _ChatPageState extends State<ChatPage> {
                         },
                       ),
               ),
-              const Divider(height: 1, color: Color(0x29808080)),
+              Divider(height: 1, color: context.line),
               _selecting
                   ? _buildSelectionBar(messages)
                   : _buildComposer(selected != null && device != null),
@@ -700,7 +700,7 @@ class _ChatPageState extends State<ChatPage> {
                 minHeight: 4,
                 borderRadius: BorderRadius.circular(3),
                 backgroundColor:
-                    sending ? Colors.white24 : const Color(0x29808080),
+                    sending ? Colors.white24 : context.line,
                 valueColor: AlwaysStoppedAnimation(
                     sending ? Colors.white : context.ink),
               ),
@@ -851,10 +851,8 @@ class _ChatPageState extends State<ChatPage> {
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
-        // 修复：原来 7/4 的内边距点击区域只有约 29×23dp，还挨在一起容易点错；
-        // 加大到接近 36dp 高，配合调用处新加的间距，不再互相顶在一起。
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        child: SizedBox.square(
+          dimension: 48,
           child: Icon(icon,
               size: 15,
               color: active ? context.ink : context.subtle),

@@ -89,11 +89,14 @@ class _SchedulePageState extends State<SchedulePage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('方式 A（推荐）：点「打开内置教务窗口」在 App 内登录 jwglxt.haut.edu.cn，进入课表/考试/成绩页面后点抓取，自动识别并导入。'),
+              const Text(
+                  '方式 A（推荐）：点「打开内置教务窗口」在 App 内登录 jwglxt.haut.edu.cn，进入课表/考试/成绩页面后点抓取，自动识别并导入。'),
               const SizedBox(height: 6),
-              const Text('方式 B：在电脑浏览器登录 http://jwglxt.haut.edu.cn 并进入课表页面，按 F12 打开控制台粘贴只读探针脚本；它只复制字段名与脱敏结构，不含姓名、学号、密码或 Cookie。'),
+              const Text(
+                  '方式 B：在电脑浏览器登录 http://jwglxt.haut.edu.cn 并进入课表页面，按 F12 打开控制台粘贴只读探针脚本；它只复制字段名与脱敏结构，不含姓名、学号、密码或 Cookie。'),
               const SizedBox(height: 6),
-              const Text('方式 C：直接导入 JSON（courses / semester / exams / grades）或 CSV / XLSX 课表文件。'),
+              const Text(
+                  '方式 C：直接导入 JSON（courses / semester / exams / grades）或 CSV / XLSX 课表文件。'),
               const SizedBox(height: 6),
               const Text('导入后，课表 / 考试 / 成绩与学期进度都会自动同步到已配对设备。'),
             ],
@@ -163,17 +166,17 @@ class _SchedulePageState extends State<SchedulePage> {
       listenable: Listenable.merge([store, app]),
       builder: (context, _) {
         final body = switch (_tab) {
-          _ScheduleTab.courses =>
-            _weekBody(),
+          _ScheduleTab.courses => _weekBody(),
           _ScheduleTab.exams => _examsBody(),
           _ScheduleTab.grades => _gradesBody(),
         };
         final content = CustomScrollView(
           slivers: [
-            SliverToBoxAdapter(child: _tabBar(context)),
+            if (!widget.embedded) SliverToBoxAdapter(child: _tabBar(context)),
             // T45 修复：用户原话"课表同步去掉就行，这个不用提醒"——去掉这行状态条。
             ...body,
-            const SliverToBoxAdapter(child: SizedBox(height: 32)),
+            if (_tab != _ScheduleTab.courses)
+              const SliverToBoxAdapter(child: SizedBox(height: 32)),
           ],
         );
         if (widget.embedded) {
@@ -202,34 +205,37 @@ class _SchedulePageState extends State<SchedulePage> {
   Widget _tabBar(BuildContext context) {
     Widget tab(String label, _ScheduleTab value) {
       final selected = _tab == value;
-      return Pressable(
-        scale: 0.95,
-        onTap: () => setState(() => _tab = value),
-        // 修复：原来 14/6 内边距点击区域约 30dp 高，加 ConstrainedBox 兜底最小 44dp。
-        child: Container(
-          alignment: Alignment.center,
-          constraints: const BoxConstraints(minHeight: 44),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          decoration: BoxDecoration(
-            color: selected ? context.chip : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-            border:
-                Border.all(color: selected ? Colors.transparent : context.line),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-              color: selected ? context.ink : context.subtle,
+      return Semantics(
+          button: true,
+          selected: selected,
+          child: Pressable(
+            scale: 0.95,
+            onTap: () => setState(() => _tab = value),
+            // 修复：原来 14/6 内边距点击区域约 30dp 高，加 ConstrainedBox 兜底最小 44dp。
+            child: Container(
+              alignment: Alignment.center,
+              constraints: const BoxConstraints(minHeight: 48),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: selected ? context.chip : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                    color: selected ? Colors.transparent : context.line),
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? context.ink : context.subtle,
+                ),
+              ),
             ),
-          ),
-        ),
-      );
+          ));
     }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Row(
         children: [
           tab('课表', _ScheduleTab.courses),
@@ -272,8 +278,7 @@ class _SchedulePageState extends State<SchedulePage> {
         children: [
           // 修复（审查反馈 8）：页面标题字号原来各页各写一个数字（20/21/24/18），
           // 统一换成主题里的 pageTitleStyle。
-          Text('课表', style: context.pageTitleStyle),
-          const Spacer(),
+          Expanded(child: _tabBar(context)),
           if (embedded) ...[
             const SizedBox(width: 4),
             IconButton(
@@ -335,13 +340,23 @@ class _SchedulePageState extends State<SchedulePage> {
     final autoWeek = sem != null
         ? defaultDisplayWeek(DateTime.now(), sem.startMonday, sem.totalWeeks)
         : _inferWeekFromCourses();
-    final week = (_selectedWeek ?? autoWeek)
-        ?.clamp(1, sem?.totalWeeks ?? 60);
-    final filtered = week == null
-        ? all
-        : all.where((c) => c.inWeek(week)).toList();
+    final week = (_selectedWeek ?? autoWeek)?.clamp(1, sem?.totalWeeks ?? 60);
+    final filtered =
+        week == null ? all : all.where((c) => c.inWeek(week)).toList();
     return [
-      SliverToBoxAdapter(child: _semesterOverview(context, week)),
+      if (sem != null || all.any((c) => c.credits > 0 || c.weeks.isNotEmpty))
+        SliverToBoxAdapter(
+            child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                    icon: const Icon(Icons.info_outline_rounded, size: 16),
+                    label: Text(sem == null ? '学期概览' : '${sem.name} · 学期概览',
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    onPressed: () => showModalBottomSheet<void>(
+                        context: context,
+                        builder: (ctx) => SafeArea(
+                            child: SingleChildScrollView(
+                                child: _semesterOverview(ctx, week))))))),
       if (week != null)
         SliverToBoxAdapter(
           child: Padding(
@@ -360,8 +375,7 @@ class _SchedulePageState extends State<SchedulePage> {
                   final previewNext = _selectedWeek == null &&
                       now.weekday == DateTime.sunday &&
                       now.hour >= 20;
-                  return Text(
-                      previewNext ? '第 $week 周 · 已提前预览下周' : '第 $week 周',
+                  return Text(previewNext ? '第 $week 周 · 已提前预览下周' : '第 $week 周',
                       style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
@@ -393,16 +407,20 @@ class _SchedulePageState extends State<SchedulePage> {
         ),
       // T46 修复：按参考图样式改成网格周视图——左侧节次/时间轴、顶部周一到周日、
       // 课程按真实时间跨节次显示成色块，不再是按天分组的纵向列表。
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-          child: _WeekGrid(
-            courses: filtered,
-            startMonday: sem?.startMonday,
-            week: week,
-          ),
-        ),
-      ),
+      SliverLayoutBuilder(
+          builder: (context, constraints) => SliverToBoxAdapter(
+              child: SizedBox(
+                  height: (constraints.viewportMainAxisExtent -
+                          constraints.precedingScrollExtent)
+                      .clamp(160.0, double.infinity),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
+                    child: _WeekGrid(
+                      courses: filtered,
+                      startMonday: sem?.startMonday,
+                      week: week,
+                    ),
+                  )))),
     ];
   }
 
@@ -416,7 +434,8 @@ class _SchedulePageState extends State<SchedulePage> {
   Widget _semesterOverview(BuildContext context, int? week) {
     final sem = store.semester;
     final courses = store.thisWeek;
-    if (sem == null && courses.every((c) => c.credits == 0 && c.weeks.isEmpty)) {
+    if (sem == null &&
+        courses.every((c) => c.credits == 0 && c.weeks.isEmpty)) {
       return const SizedBox.shrink();
     }
     final uniqueNames = courses.map((c) => c.name).toSet().length;
@@ -431,9 +450,12 @@ class _SchedulePageState extends State<SchedulePage> {
     final minutes = courses.fold<int>(0, (sum, c) => sum + (c.end - c.start));
     final stats = <String, String>{
       '课程': '$uniqueNames 门',
-      '总学分': credits > 0 ? credits.toStringAsFixed(credits == credits.roundToDouble() ? 0 : 1) : '—',
+      '总学分': credits > 0
+          ? credits.toStringAsFixed(credits == credits.roundToDouble() ? 0 : 1)
+          : '—',
       '总课时': '${(minutes / 45).toStringAsFixed(1)} 节',
-      '本周进度': sem != null && week != null ? '第 $week / ${sem.totalWeeks} 周' : '—',
+      '本周进度':
+          sem != null && week != null ? '第 $week / ${sem.totalWeeks} 周' : '—',
     };
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
@@ -465,7 +487,7 @@ class _SchedulePageState extends State<SchedulePage> {
                     // 修复：原来 6/3 的内边距点击区域只有约 20dp 高，太容易点不中；
                     // 用 ConstrainedBox 保证至少 44dp 高的点击区域，视觉上文字大小不变。
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 44),
+                      constraints: const BoxConstraints(minHeight: 48),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 6),
                         child: Row(
@@ -525,7 +547,7 @@ class _SchedulePageState extends State<SchedulePage> {
     );
     if (picked == null) return;
     await store.setSemesterStartMonday(picked);
-    if (!mounted) return;
+    if (!mounted || !context.mounted) return;
     setState(() {});
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('已把第 1 周周一改为 ${picked.month}月${picked.day}日'),
@@ -569,10 +591,12 @@ class _SchedulePageState extends State<SchedulePage> {
                               fontWeight: FontWeight.w600,
                               color: context.ink)),
                       const SizedBox(height: 4),
-                      Text('${exam.dateLabel} ${exam.timeLabel}'
+                      Text(
+                          '${exam.dateLabel} ${exam.timeLabel}'
                           '${exam.room.isEmpty ? '' : ' · ${exam.room}'}'
                           '${exam.seat.isEmpty ? '' : ' · 座位 ${exam.seat}'}',
-                          style: TextStyle(fontSize: 13, color: context.subtle)),
+                          style:
+                              TextStyle(fontSize: 13, color: context.subtle)),
                       if (exam.note.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
@@ -659,7 +683,8 @@ class _SchedulePageState extends State<SchedulePage> {
                       ),
                       Text(
                           '${g.score > 0 ? g.score.toStringAsFixed(g.score == g.score.roundToDouble() ? 0 : 1) : '—'} 分 · 绩点 ${g.gpa.toStringAsFixed(1)}',
-                          style: TextStyle(fontSize: 12.5, color: context.subtle)),
+                          style:
+                              TextStyle(fontSize: 12.5, color: context.subtle)),
                     ],
                   ),
                 ),
@@ -681,14 +706,7 @@ class _WeekGrid extends StatelessWidget {
   final int? week;
 
   static const _axisWidth = 40.0;
-  static const _minDayColumnWidth = 46.0;
-  static const _headerHeight = 40.0;
-  static const _pxPerMinute = 1.15;
-
-  // 修复（审查反馈）：原来列宽写死 42+88×7=658dp，手机屏 360-412dp 宽必须横向滑才能看到
-  // 周四以后；现在按 LayoutBuilder 给的实际宽度算列宽（最窄也保证 46dp，不够才退回横向
-  // 滚动）；表头加真实日期并高亮今天；课块只放课程名，点一下弹底部面板看时间和教室
-  // （原来只有 Tooltip，手机上点了没反应）；时间轴字号从 9.5 提到 10.5。
+  static const _headerHeight = 44.0;
   @override
   Widget build(BuildContext context) {
     if (courses.isEmpty) {
@@ -700,19 +718,19 @@ class _WeekGrid extends StatelessWidget {
       );
     }
     final today = DateTime.now();
-    DateTime? weekMonday;
     final sm = startMonday;
-    final wk = week;
-    if (sm != null && wk != null) {
-      weekMonday = DateTime(sm.year, sm.month, sm.day)
-          .add(Duration(days: (wk - 1) * 7));
-    }
+    final monday = sm == null
+        ? DateTime(today.year, today.month, today.day - today.weekday + 1)
+        : DateTime(sm.year, sm.month, sm.day);
+    final weekMonday = monday.add(Duration(days: ((week ?? 1) - 1) * 7));
     bool isToday(int weekday) {
       final wm = weekMonday;
-      if (wm == null) return false;
       final d = wm.add(Duration(days: weekday - 1));
-      return d.year == today.year && d.month == today.month && d.day == today.day;
+      return d.year == today.year &&
+          d.month == today.month &&
+          d.day == today.day;
     }
+
     var minStart = 8 * 60;
     var maxEnd = 20 * 60;
     for (final c in courses) {
@@ -721,7 +739,7 @@ class _WeekGrid extends StatelessWidget {
     }
     minStart = (minStart ~/ 60) * 60;
     maxEnd = ((maxEnd + 59) ~/ 60) * 60;
-    final gridHeight = (maxEnd - minStart) * _pxPerMinute;
+
     final byDay = <int, List<ScheduleCourse>>{};
     for (final c in courses) {
       byDay.putIfAbsent(c.weekday, () => []).add(c);
@@ -732,13 +750,32 @@ class _WeekGrid extends StatelessWidget {
     for (final c in courses) {
       colorIndexOf.putIfAbsent(c.name, () => colorIndexOf.length);
     }
+    // Overlapping courses share a day column instead of painting over each other.
+    final lanes = <ScheduleCourse, ({int lane, int count})>{};
+    for (final day in byDay.values) {
+      day.sort((a, b) => a.start.compareTo(b.start));
+      var first = 0;
+      while (first < day.length) {
+        var end = day[first].end;
+        var last = first + 1;
+        while (last < day.length && day[last].start < end) {
+          if (day[last].end > end) end = day[last].end;
+          last++;
+        }
+        for (var i = first; i < last; i++) {
+          lanes[day[i]] = (lane: i - first, count: last - first);
+        }
+        first = last;
+      }
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
         final available = constraints.maxWidth - _axisWidth;
         final fitWidth = available / 7;
-        final dayColumnWidth =
-            fitWidth >= _minDayColumnWidth ? fitWidth : _minDayColumnWidth;
-        final needsScroll = dayColumnWidth > fitWidth;
+        final dayColumnWidth = fitWidth.clamp(1.0, double.infinity);
+        final gridHeight =
+            (constraints.maxHeight - _headerHeight - 20).clamp(1.0, 2000.0);
+        final pxPerMinute = gridHeight / (maxEnd - minStart);
         final wm = weekMonday;
         final grid = SizedBox(
           width: _axisWidth + dayColumnWidth * 7,
@@ -759,9 +796,10 @@ class _WeekGrid extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(8),
                               )
                             : null,
-                        child: Center(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
                           child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(weekdayNames[d - 1],
                                   style: TextStyle(
@@ -770,16 +808,15 @@ class _WeekGrid extends StatelessWidget {
                                       color: isToday(d)
                                           ? context.accent
                                           : context.ink)),
-                              if (wm != null)
-                                Text(
-                                  '${wm.add(Duration(days: d - 1)).month}/'
-                                  '${wm.add(Duration(days: d - 1)).day}',
-                                  style: TextStyle(
-                                      fontSize: 10,
-                                      color: isToday(d)
-                                          ? context.accent
-                                          : context.subtle),
-                                ),
+                              Text(
+                                '${wm.add(Duration(days: d - 1)).month}/'
+                                '${wm.add(Duration(days: d - 1)).day}',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    color: isToday(d)
+                                        ? context.accent
+                                        : context.subtle),
+                              ),
                             ],
                           ),
                         ),
@@ -788,12 +825,12 @@ class _WeekGrid extends StatelessWidget {
                 ),
               ),
               SizedBox(
-                height: gridHeight + 1,
+                height: gridHeight + 19,
                 child: Stack(
                   children: [
                     for (var h = minStart; h <= maxEnd; h += 60)
                       Positioned(
-                        top: (h - minStart) * _pxPerMinute,
+                        top: (h - minStart) * pxPerMinute + 8,
                         left: 0,
                         right: 0,
                         child: Row(
@@ -803,15 +840,17 @@ class _WeekGrid extends StatelessWidget {
                               width: _axisWidth,
                               child: Transform.translate(
                                 offset: const Offset(0, -6),
-                                child: Text('${h ~/ 60}:00',
-                                    textAlign: TextAlign.right,
-                                    style: TextStyle(
-                                        fontSize: 10.5, color: context.subtle)),
+                                child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text('${h ~/ 60}:00',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            color: context.subtle))),
                               ),
                             ),
                             Expanded(
-                                child:
-                                    Divider(height: 1, color: context.line)),
+                                child: Divider(height: 1, color: context.line)),
                           ],
                         ),
                       ),
@@ -825,10 +864,15 @@ class _WeekGrid extends StatelessWidget {
                     for (var d = 1; d <= 7; d++)
                       for (final c in byDay[d] ?? const <ScheduleCourse>[])
                         Positioned(
-                          left: _axisWidth + (d - 1) * dayColumnWidth + 2,
-                          width: dayColumnWidth - 4,
-                          top: (c.start - minStart) * _pxPerMinute + 1,
-                          height: (c.end - c.start) * _pxPerMinute - 2,
+                          left: _axisWidth +
+                              (d - 1 + lanes[c]!.lane / lanes[c]!.count) *
+                                  dayColumnWidth +
+                              1,
+                          width: (dayColumnWidth / lanes[c]!.count - 2)
+                              .clamp(1.0, dayColumnWidth),
+                          top: (c.start - minStart) * pxPerMinute + 9,
+                          height: ((c.end - c.start) * pxPerMinute - 2)
+                              .clamp(2.0, gridHeight + 2),
                           child: _CourseBlock(
                               course: c, colorIndex: colorIndexOf[c.name]!),
                         ),
@@ -838,11 +882,8 @@ class _WeekGrid extends StatelessWidget {
             ],
           ),
         );
-        if (!needsScroll) return grid;
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: grid,
-        );
+        return MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.12, child: grid);
       },
     );
   }
@@ -859,9 +900,14 @@ class _CourseBlock extends StatelessWidget {
   final int colorIndex;
 
   static const _palette = [
-    Color(0xFF5B8DEF), Color(0xFF2BB673), Color(0xFFF7A23B),
-    Color(0xFFE2555A), Color(0xFF9D6BE0), Color(0xFF2AB7CA),
-    Color(0xFFE07B9B), Color(0xFF6E7F8D),
+    Color(0xFF5B8DEF),
+    Color(0xFF2BB673),
+    Color(0xFFF7A23B),
+    Color(0xFFE2555A),
+    Color(0xFF9D6BE0),
+    Color(0xFF2AB7CA),
+    Color(0xFFE07B9B),
+    Color(0xFF6E7F8D),
   ];
 
   void _showDetail(BuildContext context) {
@@ -927,19 +973,21 @@ class _CourseBlock extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: () => _showDetail(context),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
         decoration: BoxDecoration(
           color: color.withValues(alpha: 0.16),
           borderRadius: BorderRadius.circular(6),
           border: Border(left: BorderSide(color: color, width: 3)),
         ),
-        child: Text(course.name,
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: context.ink)),
+        child: LayoutBuilder(
+            builder: (context, box) => Text(course.name,
+                maxLines: (box.maxHeight / 14).floor().clamp(1, 6),
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 12,
+                    height: 1.1,
+                    fontWeight: FontWeight.w600,
+                    color: context.ink))),
       ),
     );
   }

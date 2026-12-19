@@ -486,8 +486,9 @@ class TransferService : Service() {
         val singleTap = Runnable { takeQuickScreenshot() }
         val longPress = Runnable {
             if (!moved && !captureActive) {
-                ensureCaptureCallbacks()
                 longPressed = true
+                if (!bindCaptureRecipient()) return@Runnable
+                ensureCaptureCallbacks()
                 bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 ScreenCapture.request(this, ScreenCapture.MODE_RECORD)
             }
@@ -559,6 +560,14 @@ class TransferService : Service() {
         }
     }
 
+    private var captureRecipient = ""
+    private fun bindCaptureRecipient(): Boolean {
+        captureRecipient = MainActivity.captureTarget
+        if (captureRecipient.isNotBlank()) return true
+        android.widget.Toast.makeText(this, "请先在原传设置中指定同步目标", android.widget.Toast.LENGTH_LONG).show()
+        return false
+    }
+
     private fun ensureCaptureCallbacks() {
         ScreenCapture.onRecordingChanged = { on -> setRecordingLook(on) }
         ScreenCapture.onFinished = { path, video, error ->
@@ -572,9 +581,9 @@ class TransferService : Service() {
                 )
             } catch (_: Throwable) {}
             if (path != null) {
-                MainActivity.notifyCaptured(path, video)
+                MainActivity.notifyCaptured(path, video, captureRecipient)
                 android.widget.Toast.makeText(
-                    this, if (video) "录屏已发送到电脑" else "截屏已发送到电脑",
+                    this, if (video) "录屏已保存" else "截屏已保存",
                     android.widget.Toast.LENGTH_SHORT,
                 ).show()
             } else if (error != null) {
@@ -588,6 +597,7 @@ class TransferService : Service() {
 
     private fun takeQuickScreenshot() {
         if (captureActive || ScreenCapture.recording || floatingView == null) return
+        if (!bindCaptureRecipient()) return
         ensureCaptureCallbacks()
         if (!ScreenCapture.hasShotSession()) {
             ScreenCapture.request(this, ScreenCapture.MODE_SHOT)

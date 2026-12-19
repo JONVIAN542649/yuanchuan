@@ -1,3 +1,4 @@
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
@@ -47,6 +48,30 @@ void _desktopViewport(WidgetTester tester) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('Windows 左栏鼠标可跨插件和固定入口拖动', (tester) async {
+    _desktopViewport(tester);
+    final app = await _createAppState();
+    addTearDown(app.dispose);
+    await app.pluginRegistry.ensureAdded(const ['downloads', 'remote']);
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.windows),
+        home: DesktopShell(appState: app)));
+    await tester.pumpAndSettle();
+    final a = find.byTooltip('远程桌面');
+    final b = find.byTooltip('插件');
+    final start = tester.getCenter(a);
+    final end = tester.getCenter(b);
+    final gesture =
+        await tester.startGesture(start, kind: PointerDeviceKind.mouse);
+    await gesture.moveBy(const Offset(0, -24));
+    await tester.pump();
+    await gesture.moveTo(end);
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(a).dy, lessThan(tester.getCenter(b).dy));
+  });
 
   testWidgets('Windows 左栏独立 Any 入口、无密码箱入口，缺少配置明确提示', (tester) async {
     _desktopViewport(tester);

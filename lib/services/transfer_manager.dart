@@ -220,6 +220,14 @@ class TransferManager extends ChangeNotifier {
   Future<void> sendItems(
       List<TransferItem> items, DiscoveredDevice device) async {
     final queue = <String>[];
+    final sources=items.map((item)=>item.path).whereType<String>().map(p.canonicalize).toSet();
+    for (var i=0;i<_records.length;i++) {
+      final r=_records[i];
+      if(r.direction==TransferDirection.receiving && r.savePath!=null &&
+          sources.contains(p.canonicalize(r.savePath!))) {
+        _records[i]=r.revised(usedAsSource:true);
+      }
+    }
     for (final item in items) {
       final safePath = safeRelativePath(item.relativePath);
       final now = DateTime.now();
@@ -1885,6 +1893,7 @@ extension TransferRecordRevision on TransferRecord {
     String? error,
     bool clearError = false,
     String? savePath,
+    bool? usedAsSource,
     bool? isText,
     String? textContent,
     DateTime? updatedAt,
@@ -1902,6 +1911,7 @@ extension TransferRecordRevision on TransferRecord {
         status: status ?? this.status,
         error: clearError ? null : error ?? this.error,
         savePath: savePath ?? this.savePath,
+        usedAsSource: usedAsSource ?? this.usedAsSource,
         createdAt: createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
         item: item ?? this.item,

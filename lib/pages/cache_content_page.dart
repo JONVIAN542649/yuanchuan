@@ -1,19 +1,14 @@
-import 'dart:async';
 import 'dart:io';
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../models/chat_models.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
 import '../theme/smooth_scroll.dart';
-import 'media_util.dart';
+import '../services/received_cleanup.dart';
 
-/// T43 新功能：缓存内容——按类型分类展示手机电脑互传（手动发送 + 自动同步）落在本机磁盘上
-/// 的全部文件，方便看清楚占了多少空间、按类别清理，而不用去系统文件管理器里自己找。
-///
-/// 设计上只删磁盘文件本身，不删聊天记录：清理后消息还在，只是再点开会提示“文件已不存在”，
-/// 这样不用改 ChatStore 的数据模型，也不会把聊天历史一起清没了。
 enum _CacheCategory { image, video, installer, doc, other }
 
 extension on _CacheCategory {
@@ -37,11 +32,30 @@ extension on _CacheCategory {
 _CacheCategory _categoryOf(ChatMessage message, String path) {
   if (message.kind == ChatKind.image) return _CacheCategory.image;
   final lower = path.toLowerCase();
-  const video = {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.flv', '.wmv', '.m4v'};
+  const video = {
+    '.mp4',
+    '.mov',
+    '.mkv',
+    '.avi',
+    '.webm',
+    '.flv',
+    '.wmv',
+    '.m4v'
+  };
   const installer = {'.apk', '.apks', '.xapk', '.exe', '.msi', '.dmg'};
   const doc = {
-    '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
-    '.txt', '.md', '.zip', '.rar', '.7z',
+    '.pdf',
+    '.doc',
+    '.docx',
+    '.xls',
+    '.xlsx',
+    '.ppt',
+    '.pptx',
+    '.txt',
+    '.md',
+    '.zip',
+    '.rar',
+    '.7z',
   };
   final dot = lower.lastIndexOf('.');
   final ext = dot < 0 ? '' : lower.substring(dot);
@@ -71,7 +85,8 @@ class _CacheEntry {
 }
 
 class CacheContentPage extends StatefulWidget {
-  const CacheContentPage({required this.appState, required this.deviceId, super.key});
+  const CacheContentPage(
+      {required this.appState, required this.deviceId, super.key});
 
   final AppState appState;
   final String deviceId;
@@ -97,13 +112,25 @@ class _CacheContentPageState extends State<CacheContentPage> {
     super.dispose();
   }
 
-  void _load() {
-    final messages = widget.appState.chatStore.messagesOf(widget.deviceId);
+  final _selected = <String>{};
+  bool _busy = false;
+  ReceivedCleanup? _guard;
+  Future<void> _load() async {
+    final app = widget.appState;
+    final store = app.chatStore;
+    try {
+      _guard = ReceivedCleanup(await app.gateway.receiveDirectory(),
+          () => store.allMessages, () => store.transferManager.records);
+    } on FileSystemException {
+      if (mounted) setState(() => _entries = []);
+      return;
+    }
+    if (!mounted) return;
+    _selected.clear();
     final entries = <_CacheEntry>[];
-    for (final message in messages) {
-      if (message.kind == ChatKind.text) continue;
-      final path = localPathOf(message);
-      if (path == null) continue;
+    for (final message in store.messagesOf(widget.deviceId)) {
+      if (_guard!.receipt(message) == null) continue;
+      final path = message.filePath!;
       int size;
       try {
         size = File(path).lengthSync();
@@ -116,63 +143,36 @@ class _CacheContentPageState extends State<CacheContentPage> {
     setState(() => _entries = entries);
   }
 
-  Future<void> _deleteOne(_CacheEntry entry) async {
+  Future<void> _deleteSelected() async {
+    final items = _entries!.where((e) => _selected.contains(e.path)).toList();
+    if (_busy || items.isEmpty) return;
     final ok = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('删除这个文件？'),
-        content: Text('只删除本机磁盘上的文件（${entry.message.fileName ?? ''}），'
-            '聊天记录里的消息还在，不会重新下载。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-                backgroundColor: Theme.of(dialogContext).colorScheme.error),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    try {
-      await File(entry.path).delete();
-    } catch (_) {}
-    _load();
-  }
-
-  Future<void> _deleteCategory(_CacheCategory category, List<_CacheEntry> items) async {
-    final totalSize = items.fold<int>(0, (a, b) => a + b.size);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('清空「${category.label}」缓存？'),
-        content: Text('共 ${items.length} 个文件，${formatCacheSize(totalSize)}。'
-            '只删磁盘文件，聊天记录还在。清空后无法恢复。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-                backgroundColor: Theme.of(dialogContext).colorScheme.error),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('清空'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: Text('删除选中的 ${items.length} 个收件？'),
+                content: SingleChildScrollView(
+                    child: Text(
+                        '本机文件将永久删除，聊天记录保留。\n\n${items.map((e) => e.path).join("\n")}')),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('取消')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('确认删除')),
+                ]));
+    if (!mounted || ok != true) return;
+    setState(() => _busy = true);
+    var removed = 0;
     for (final item in items) {
-      try {
-        await File(item.path).delete();
-      } catch (_) {}
+      if (await _guard!.remove(item.message)) removed++;
     }
-    _load();
+    if (!mounted) return;
+    await _load();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('已删除 $removed 个，跳过 ${items.length - removed} 个')));
   }
 
   @override
@@ -180,7 +180,11 @@ class _CacheContentPageState extends State<CacheContentPage> {
     final entries = _entries;
     return Scaffold(
       backgroundColor: context.canvas,
-      appBar: AppBar(title: const Text('缓存内容')),
+      appBar: AppBar(title: const Text('清理收到的文件'), actions: [
+        TextButton(
+            onPressed: _busy || _selected.isEmpty ? null : _deleteSelected,
+            child: Text(_busy ? '核验中…' : '删除 (${_selected.length})')),
+      ]),
       body: entries == null
           ? const Center(child: CircularProgressIndicator())
           : _body(entries),
@@ -190,7 +194,7 @@ class _CacheContentPageState extends State<CacheContentPage> {
   Widget _body(List<_CacheEntry> entries) {
     if (entries.isEmpty) {
       return Center(
-        child: Text('还没有缓存的文件', style: TextStyle(color: context.subtle)),
+        child: Text('没有可安全清理的收件', style: TextStyle(color: context.subtle)),
       );
     }
     final byCategory = <_CacheCategory, List<_CacheEntry>>{};
@@ -258,26 +262,28 @@ class _CacheContentPageState extends State<CacheContentPage> {
                               color: context.ink),
                         ),
                       ),
-                      TextButton(
-                        onPressed: () =>
-                            unawaited(_deleteCategory(category, byCategory[category]!)),
-                        child: const Text('清空'),
-                      ),
                     ],
                   ),
                 ),
                 for (final entry in byCategory[category]!)
                   ListTile(
                     dense: true,
-                    leading: Icon(category.icon, color: context.subtle),
+                    leading: Checkbox(
+                        value: _selected.contains(entry.path),
+                        onChanged: _busy
+                            ? null
+                            : (checked) => setState(() {
+                                  if (checked == true) {
+                                    _selected.add(entry.path);
+                                  } else {
+                                    _selected.remove(entry.path);
+                                  }
+                                })),
                     title: Text(entry.message.fileName ?? '未命名',
                         maxLines: 1, overflow: TextOverflow.ellipsis),
                     subtitle: Text(formatCacheSize(entry.size),
-                        style: TextStyle(fontSize: 11.5, color: context.subtle)),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.delete_outline_rounded, size: 19),
-                      onPressed: () => unawaited(_deleteOne(entry)),
-                    ),
+                        style:
+                            TextStyle(fontSize: 11.5, color: context.subtle)),
                   ),
               ],
             ],

@@ -11,6 +11,7 @@ import 'package:local_file_drop/models/chat_models.dart';
 import 'package:local_file_drop/models/schedule_models.dart';
 import 'package:local_file_drop/models/transfer_models.dart';
 import 'package:local_file_drop/pages/mobile_home.dart';
+import 'package:local_file_drop/pages/settings_page.dart';
 import 'package:local_file_drop/pages/schedule_page.dart';
 import 'package:local_file_drop/services/any_config.dart';
 import 'package:local_file_drop/services/any_harness.dart';
@@ -82,6 +83,29 @@ void _phoneViewport(WidgetTester tester) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('提示音在设置页选中后立即更新并写入偏好', (tester) async {
+    tester.view.physicalSize = const Size(760, 3600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final h = await _createHarness();
+    addTearDown(h.appState.dispose);
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: SettingsPage(appState: h.appState))));
+    await tester.pumpAndSettle();
+    for (final label in ['微风', '静音']) {
+      await tester.tap(find.text('晨露').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    expect(h.appState.messageSound, 'breeze');
+    expect(h.appState.todoSound, 'mute');
+    expect(prefs.getString('local_file_drop.sound.todo'), 'mute');
+  });
+
   testWidgets('底栏 Any 入口支持多轮工具调用创建待办，改名同步底栏与顶部', (tester) async {
     _phoneViewport(tester);
     FlutterSecureStorage.setMockInitialValues({});
@@ -138,7 +162,8 @@ void main() {
       apiKey: 'fake',
       models: ['demo-model'],
     ));
-    await tester.pumpWidget(MaterialApp(home: MobileHome(appState: h.appState)));
+    await tester
+        .pumpWidget(MaterialApp(home: MobileHome(appState: h.appState)));
     await tester.pumpAndSettle();
 
     // 改名联动底栏与顶部。
@@ -155,7 +180,9 @@ void main() {
     await tester.tap(find.byTooltip('发送'));
     await tester.pumpAndSettle();
     expect(rows.single['title'], '交实验报告');
-    expect(find.textContaining('已创建待办', findRichText: true), findsWidgets);
+    expect(
+        find.textContaining('已经记下交实验报告', findRichText: true), findsOneWidget);
+    expect(find.textContaining('已创建待办', findRichText: true), findsNothing);
     expect(find.textContaining('未执行操作', findRichText: true), findsNothing);
 
     // 切到「插件」添加「待办」，点击卡片打开即可看到已创建的待办。
@@ -226,7 +253,8 @@ void main() {
     expect(find.descendant(of: bar, matching: find.byType(Icon)),
         findsNWidgets(3));
     expect(find.descendant(of: bar, matching: find.text('首页')), findsOneWidget);
-    expect(find.descendant(of: bar, matching: find.text('Any')), findsOneWidget);
+    expect(
+        find.descendant(of: bar, matching: find.text('Any')), findsOneWidget);
     expect(find.descendant(of: bar, matching: find.text('插件')), findsOneWidget);
   });
 
@@ -260,8 +288,8 @@ void main() {
     expect(downloadsY, greaterThan(timerY));
 
     // 网盘下载这行只显示名字，不放副标题或说明。
-    final downloadsRow = find.ancestor(
-        of: find.text('网盘下载'), matching: find.byType(InkWell));
+    final downloadsRow =
+        find.ancestor(of: find.text('网盘下载'), matching: find.byType(InkWell));
     expect(find.descendant(of: downloadsRow, matching: find.byType(Text)),
         findsOneWidget);
 
@@ -287,7 +315,8 @@ void main() {
     // 底栏选中态会把图标换成实心版（_BarItem 的无障碍/视觉修复），
     // 所以这里要按当前选中的是第几项来判断该找描边还是实心图标。
     void checkBar({int selected = 0}) {
-      final decoration = tester.widget<Container>(bar).decoration as BoxDecoration;
+      final decoration =
+          tester.widget<Container>(bar).decoration as BoxDecoration;
       expect(decoration.color, Colors.transparent);
       const pairs = [
         (Icons.home_outlined, Icons.home_rounded),
@@ -378,6 +407,16 @@ void main() {
     expect(tester.getTopLeft(find.text('今日早课')).dy,
         lessThan(tester.getTopLeft(find.text('今日下午课')).dy));
 
+    final grid = find.byType(CustomScrollView);
+    expect(
+        tester
+            .state<ScrollableState>(find
+                .descendant(of: grid, matching: find.byType(Scrollable))
+                .first)
+            .position
+            .maxScrollExtent,
+        0);
+    expect(find.byType(SingleChildScrollView), findsNothing);
     // 课程块本身只放课程名；时间、教室要点开详情面板才看到。
     expect(find.text('早课教室'), findsNothing);
     expect(find.text('08:00'), findsNothing);

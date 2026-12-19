@@ -26,6 +26,7 @@ class ChatStore extends ChangeNotifier {
 
   final TransferManager transferManager;
   final Map<String, List<ChatMessage>> _byDevice = {};
+  Iterable<ChatMessage> get allMessages => _byDevice.values.expand((items) => items);
   final Set<String> _seenTransferIds = {};
   Timer? _saveTimer;
   Future<void> _pendingSave = Future.value();

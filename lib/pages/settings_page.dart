@@ -584,6 +584,7 @@ class _SettingsPageState extends State<SettingsPage>
                     onChanged: (value) {
                       if (value != null) {
                         unawaited(state.setMessageSound(value));
+                        setState(() {});
                       }
                     },
                   ),
@@ -615,6 +616,7 @@ class _SettingsPageState extends State<SettingsPage>
                     onChanged: (value) {
                       if (value != null) {
                         unawaited(state.setTodoSound(value));
+                        setState(() {});
                       }
                     },
                   ),
@@ -692,7 +694,9 @@ class _SettingsPageState extends State<SettingsPage>
               _Row(
                 icon: Icons.computer_outlined,
                 title: '同步目标',
-                help: '多台电脑同时在线时必须指定，避免发错设备',
+                help: state.autoSync.pausedCount > 0
+                    ? '旧队列有 ${state.autoSync.pausedCount} 项无法确认目标，已暂停。请手动选择文件发送。'
+                    : '系统截屏、悬浮球截屏和录屏必须指定设备，离线时等待该设备上线',
                 trailing: DropdownButton<String>(
                   value: () {
                     final preferred = state.autoSync.preferredTargetId;

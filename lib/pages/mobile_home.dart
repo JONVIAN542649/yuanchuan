@@ -317,6 +317,8 @@ class _PluginRow extends StatelessWidget {
   IconData get _icon => switch (plugin.id) {
         'reminders' || 'ai_reminders' => Icons.notifications_active_outlined,
         'schedule' => Icons.calendar_today_outlined,
+        'downloads' => Icons.cloud_download_outlined,
+        'remote' => Icons.desktop_windows_outlined,
         _ => Icons.widgets_outlined,
       };
 
@@ -357,6 +359,8 @@ class _QuickPluginRow extends StatelessWidget {
   IconData _iconOf(String id) => switch (id) {
         'reminders' || 'ai_reminders' => Icons.notifications_active_outlined,
         'schedule' => Icons.calendar_today_outlined,
+        'downloads' => Icons.cloud_download_outlined,
+        'remote' => Icons.desktop_windows_outlined,
         _ => Icons.widgets_outlined,
       };
 
@@ -396,7 +400,7 @@ class _QuickPluginCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Pressable(
+    return Semantics(button:true,child:Pressable(
       scale: 0.94,
       onTap: onTap,
       child: Container(
@@ -422,7 +426,7 @@ class _QuickPluginCard extends StatelessWidget {
           ],
         ),
       ),
-    );
+    ));
   }
 }
 

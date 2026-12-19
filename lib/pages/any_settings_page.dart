@@ -220,7 +220,6 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                             ),
                     ),
                     const SizedBox(height: 12),
-                    const SizedBox(height: 12),
                     _CardSection(
                       title: '供应商',
                       help: '支持任意 OpenAI 兼容接口；地址只在编辑页出现，列表只显示昵称。',
@@ -383,7 +382,7 @@ class _CardSection extends StatelessWidget {
         children: [
           Row(
             children: [
-              Flexible(
+              Expanded(child:Row(children:[Flexible(
                 child: Text(
                   title,
                   maxLines: 1,
@@ -395,8 +394,7 @@ class _CardSection extends StatelessWidget {
                   ),
                 ),
               ),
-              if (help != null) HelpTip(help!),
-              const Spacer(),
+              if (help != null) HelpTip(help!),])),
               if (trailing != null) trailing!,
             ],
           ),

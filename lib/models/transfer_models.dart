@@ -146,6 +146,7 @@ class TransferRecord {
     this.sha256 = '',
     this.error,
     this.savePath,
+    this.usedAsSource = false,
     this.item,
     this.isText = false,
     this.textContent,
@@ -163,6 +164,7 @@ class TransferRecord {
   final TransferStatus status;
   final String? error;
   final String? savePath;
+  final bool usedAsSource;
   final DateTime createdAt;
   final DateTime updatedAt;
   final TransferItem? item;
@@ -194,6 +196,7 @@ class TransferRecord {
         'status': status.name,
         'error': error,
         'savePath': savePath,
+        if (usedAsSource) 'usedAsSource': true,
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
         'item': item?.toJson(),
@@ -215,6 +218,7 @@ class TransferRecord {
         status: TransferStatus.values.byName(json['status'] as String),
         error: json['error'] as String?,
         savePath: json['savePath'] as String?,
+        usedAsSource: json['usedAsSource'] == true,
         createdAt: DateTime.parse(json['createdAt'] as String),
         updatedAt: DateTime.parse(json['updatedAt'] as String),
         item: json['item'] == null

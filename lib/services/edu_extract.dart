@@ -64,7 +64,7 @@ const String eduPageExtractorScript = r'''
   }
   function cellLines(cell) {
     var html = (cell && cell.innerHTML) || '';
-    var parts = html.split(/<br\s*\/?>/i);
+    var parts = html.split(/<br\s*\/?>|<\/(?:div|p|li)>/i);
     var out = [];
     for (var i = 0; i < parts.length; i++) {
       var tmp = document.createElement('div');
@@ -81,7 +81,7 @@ const String eduPageExtractorScript = r'''
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
       if (!line || /^[\-—–\s]+$/.test(line)) continue;
-      if (nameLines.length === 0) { nameLines.push(line); continue; }
+      if (nameLines.length === 0) { nameLines.push(line); }
       var weeks = null, room = '', teacher = '';
       for (var j = 1; j < lines.length; j++) {
         var l = lines[j];
@@ -148,7 +148,17 @@ const String eduPageExtractorScript = r'''
     return grid;
   }
   var courses = [], exams = [], grades = [];
-  var tables = document.querySelectorAll('table');
+  // 教务系统常把实际课表放在同源的内层页面。
+  var tables = [];
+  function collectTables(doc, depth) {
+    if (!doc || depth > 6) return;
+    Array.prototype.push.apply(tables, doc.querySelectorAll('table'));
+    var frames = doc.querySelectorAll('iframe,frame');
+    for (var fi = 0; fi < frames.length; fi++) {
+      try { collectTables(frames[fi].contentDocument, depth + 1); } catch (_) {}
+    }
+  }
+  collectTables(document, 0);
   var dayNames = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 7, '天': 7 };
   for (var ti = 0; ti < tables.length; ti++) {
     var table = tables[ti];
