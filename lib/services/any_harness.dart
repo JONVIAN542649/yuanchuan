@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:langchain/langchain.dart' as lc;
 
 import 'package:path/path.dart' as p;
 
@@ -101,13 +102,11 @@ DateTime? resolveFlexibleTime(String raw, DateTime now) {
       match.group(6) == null ? 0 : int.parse(match.group(6)!),
     );
   }
-  final relativeMinutes =
-      RegExp(r'^(\d+)\s*分钟后$').firstMatch(text);
+  final relativeMinutes = RegExp(r'^(\d+)\s*分钟后$').firstMatch(text);
   if (relativeMinutes != null) {
     return now.add(Duration(minutes: int.parse(relativeMinutes.group(1)!)));
   }
-  final relativeHours =
-      RegExp(r'^(\d+)\s*小时后$').firstMatch(text);
+  final relativeHours = RegExp(r'^(\d+)\s*小时后$').firstMatch(text);
   if (relativeHours != null) {
     return now.add(Duration(hours: int.parse(relativeHours.group(1)!)));
   }
@@ -115,10 +114,24 @@ DateTime? resolveFlexibleTime(String raw, DateTime now) {
 }
 
 /// OpenAI 兼容请求（优先 SSE 流式；不支持流式或返回 JSON 时自动回退）。
+class AnyCancellation {
+  HttpClient? client;
+  bool stopped = false;
+  void stop() {
+    stopped = true;
+    client?.close(force: true);
+  }
+
+  void check() {
+    if (stopped) throw const HttpException('已停止');
+  }
+}
+
 Future<Map<String, dynamic>> defaultAnyCompletion(
   AnyProvider provider,
   String modelId,
   Map<String, dynamic> request, {
+  AnyCancellation? cancellation,
   void Function(String delta)? onDelta,
 }) async {
   final url = provider.chatCompletionsUrl;
@@ -132,7 +145,9 @@ Future<Map<String, dynamic>> defaultAnyCompletion(
     if (wantStream) 'stream': true,
   };
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+  cancellation?.client = client;
   try {
+    cancellation?.check();
     final req = await client.postUrl(Uri.parse(url));
     req.followRedirects = false;
     req.headers.contentType = ContentType.json;
@@ -146,7 +161,8 @@ Future<Map<String, dynamic>> defaultAnyCompletion(
     final resp = await req.close().timeout(const Duration(seconds: 45));
     if (resp.statusCode != 200) {
       final errBody = await _readCapped(resp, 8 * 1024);
-      final snippet = errBody.length > 200 ? errBody.substring(0, 200) : errBody;
+      final snippet =
+          errBody.length > 200 ? errBody.substring(0, 200) : errBody;
       throw HttpException('HTTP ${resp.statusCode} $snippet');
     }
     final contentType = resp.headers.contentType?.mimeType.toLowerCase() ?? '';
@@ -155,7 +171,9 @@ Future<Map<String, dynamic>> defaultAnyCompletion(
     }
     final body = await _readCapped(resp, 2 * 1024 * 1024);
     final decoded = jsonDecode(body);
-    if (decoded is! Map || decoded['choices'] is! List || (decoded['choices'] as List).isEmpty) {
+    if (decoded is! Map ||
+        decoded['choices'] is! List ||
+        (decoded['choices'] as List).isEmpty) {
       throw const FormatException('模型返回格式异常');
     }
     final first = (decoded['choices'] as List).first as Map;
@@ -258,7 +276,8 @@ Future<String> performWebSearch(AnySearchConfig config, String query) async {
   try {
     switch (config.provider) {
       case 'tavily':
-        final req = await client.postUrl(Uri.parse('https://api.tavily.com/search'));
+        final req =
+            await client.postUrl(Uri.parse('https://api.tavily.com/search'));
         req.headers.contentType = ContentType.json;
         req.add(utf8.encode(jsonEncode({
           'api_key': config.apiKey,
@@ -275,7 +294,8 @@ Future<String> performWebSearch(AnySearchConfig config, String query) async {
               {'title': r['title'], 'url': r['url'], 'snippet': r['content']},
         ]);
       case 'exa':
-        final req = await client.postUrl(Uri.parse('https://api.exa.ai/search'));
+        final req =
+            await client.postUrl(Uri.parse('https://api.exa.ai/search'));
         req.headers.contentType = ContentType.json;
         req.headers.set('x-api-key', config.apiKey);
         req.add(utf8.encode(jsonEncode({'query': q, 'numResults': 5})));
@@ -288,10 +308,11 @@ Future<String> performWebSearch(AnySearchConfig config, String query) async {
             if (r is Map) {'title': r['title'], 'url': r['url']},
         ]);
       case 'bocha':
-        final req =
-            await client.postUrl(Uri.parse('https://api.bochaai.com/v1/web-search'));
+        final req = await client
+            .postUrl(Uri.parse('https://api.bochaai.com/v1/web-search'));
         req.headers.contentType = ContentType.json;
-        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${config.apiKey}');
+        req.headers
+            .set(HttpHeaders.authorizationHeader, 'Bearer ${config.apiKey}');
         req.add(utf8.encode(jsonEncode({'query': q, 'count': 5})));
         final resp = await req.close().timeout(const Duration(seconds: 15));
         if (resp.statusCode != 200) return '搜索失败（HTTP ${resp.statusCode}）';
@@ -333,8 +354,8 @@ Future<String> performWebSearch(AnySearchConfig config, String query) async {
 /// 免费内置网页搜索：免 Key、免付费，先必应后 DuckDuckGo，解析公开结果页。
 Future<String> _builtinFreeSearch(HttpClient client, String q) async {
   final engines = [
-    Uri.parse('https://www.bing.com/search').replace(
-        queryParameters: {'q': q, 'setlang': 'zh-hans', 'count': '8'}),
+    Uri.parse('https://www.bing.com/search')
+        .replace(queryParameters: {'q': q, 'setlang': 'zh-hans', 'count': '8'}),
     Uri.parse('https://html.duckduckgo.com/html/')
         .replace(queryParameters: {'q': q}),
   ];
@@ -344,8 +365,8 @@ Future<String> _builtinFreeSearch(HttpClient client, String q) async {
       req.followRedirects = true;
       req.headers.set(HttpHeaders.userAgentHeader,
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36');
-      req.headers.set(HttpHeaders.acceptHeader,
-          'text/html,application/xhtml+xml');
+      req.headers
+          .set(HttpHeaders.acceptHeader, 'text/html,application/xhtml+xml');
       final resp = await req.close().timeout(const Duration(seconds: 15));
       if (resp.statusCode != 200) {
         await resp.drain<void>();
@@ -378,8 +399,8 @@ List<Map<String, String>> _parseBingSearchHtml(String html) {
     caseSensitive: false,
     dotAll: true,
   );
-  final snippetPattern = RegExp(r'<p[^>]*>(.*?)</p>',
-      caseSensitive: false, dotAll: true);
+  final snippetPattern =
+      RegExp(r'<p[^>]*>(.*?)</p>', caseSensitive: false, dotAll: true);
   for (final block in blockPattern.allMatches(html)) {
     final body = block.group(1) ?? '';
     final link = linkPattern.firstMatch(body);
@@ -407,7 +428,9 @@ List<Map<String, String>> _parseDuckDuckGoSearchHtml(String html) {
     caseSensitive: false,
     dotAll: true,
   );
-  final snippets = [for (final m in snippetPattern.allMatches(html)) m.group(1) ?? ''];
+  final snippets = [
+    for (final m in snippetPattern.allMatches(html)) m.group(1) ?? ''
+  ];
   var index = 0;
   for (final link in linkPattern.allMatches(html)) {
     final title = _cleanSearchHtml(link.group(2) ?? '');
@@ -416,7 +439,8 @@ List<Map<String, String>> _parseDuckDuckGoSearchHtml(String html) {
       index++;
       continue;
     }
-    final snippet = index < snippets.length ? _cleanSearchHtml(snippets[index]) : '';
+    final snippet =
+        index < snippets.length ? _cleanSearchHtml(snippets[index]) : '';
     out.add({'title': title, 'url': url, 'snippet': snippet});
     index++;
     if (out.length >= 8) break;
@@ -489,7 +513,10 @@ String? forcedTodoToolFor(String text) {
   if (!t.contains('待办') && !t.contains('提醒')) return null;
   if (t.contains('删') || t.contains('清空') || t.contains('清除')) return null;
   if (t.contains('完成') || t.contains('勾')) return null;
-  if (t.contains('修改') || t.contains('调整') || t.contains('更新') || t.contains('改')) {
+  if (t.contains('修改') ||
+      t.contains('调整') ||
+      t.contains('更新') ||
+      t.contains('改')) {
     return null;
   }
   if (t.contains('建') ||
@@ -631,7 +658,9 @@ List<Map<String, dynamic>> anyToolSchemas() => [
       _fnTool(
         'file_list',
         '列出工作区目录中的文件与子目录（工作区是本机安全沙箱目录）。',
-        {'path': {'type': 'string', 'description': '相对工作区的子目录，默认根目录'}},
+        {
+          'path': {'type': 'string', 'description': '相对工作区的子目录，默认根目录'}
+        },
       ),
       _fnTool(
         'file_read',
@@ -645,13 +674,18 @@ List<Map<String, dynamic>> anyToolSchemas() => [
       _fnTool(
         'file_write',
         '在工作区内新建或覆盖一个文本文件（父目录自动创建）。',
-        {'path': {'type': 'string'}, 'content': {'type': 'string'}},
+        {
+          'path': {'type': 'string'},
+          'content': {'type': 'string'}
+        },
         required: const ['path', 'content'],
       ),
       _fnTool(
         'file_search',
         '按文件名或文本内容在工作区中搜索文件。',
-        {'query': {'type': 'string'}},
+        {
+          'query': {'type': 'string'}
+        },
         required: const ['query'],
       ),
       _fnTool(
@@ -666,7 +700,7 @@ List<Map<String, dynamic>> anyToolSchemas() => [
       if (Platform.isWindows)
         _fnTool(
           'pc_run_command',
-          '在当前 Windows 电脑运行命令（需要用户点确认卡片后才真正执行）。',
+          '在 Windows 电脑运行 PowerShell，依据用户设置确认或执行。',
           {
             'command': {'type': 'string'},
           },
@@ -711,11 +745,17 @@ Map<String, dynamic> _fnTool(
 /// Any 双模式多轮 Tool Calling Harness（彻底替代旧正则拦截与“未执行操作”前缀）。
 class AnyHarness {
   AnyHarness({
+    this.cancellation,
+    this.autoExecute = false,
+    this.desktopTools = false,
+    this.directEdits = false,
     required this.completion,
     this.webSearch = performWebSearch,
     this.maxSteps = 8,
   });
 
+  final AnyCancellation? cancellation;
+  final bool autoExecute, desktopTools, directEdits;
   final AnyCompletionFn completion;
   final Future<String> Function(AnySearchConfig config, String query) webSearch;
   final int maxSteps;
@@ -730,10 +770,7 @@ class AnyHarness {
     final memory = ctx.memoryStore.activeEntries;
     final memLines = memory.isEmpty
         ? '（暂无）'
-        : memory
-            .take(30)
-            .map((e) => '- [${e.source}] ${e.text}')
-            .join('\n');
+        : memory.take(30).map((e) => '- [${e.source}] ${e.text}').join('\n');
     return '''
 你是 $assistantName，内置于「原传」的本地个人助手。
 当前模式：${workMode ? '工作模式（侧重深入分析、多步处理与清晰结构）' : '助理模式（简洁直接、常驻长期记忆、随手处理待办与查询）'}。
@@ -744,7 +781,7 @@ class AnyHarness {
 2. 回答中必须区分「已查到的事实」与「我的推断」。工具未查到或未配置搜索 API 时，直接说明“未查到 / 未联网核验”，绝不装作查过。
 3. 调用 `memory_write` 时，只允许记录用户明确说过、纠偏过，或工具核验的事实；严禁把你的猜测写入记忆。
 4. 对用户明确要求创建的待办、记忆写入等低风险操作，直接调用工具完成，不要推脱“没有权限”。
-5. 发送消息给对端、运行电脑命令、批量删除等高风险操作调用对应工具即可，客户端会自动生成确认卡片交由用户确认。
+5. 发送消息给对端和批量清空需确认。电脑文件和命令按当前策略执行。编辑日程、考试、作息和单条待办前需问清缺失字段。
 6. 回复简洁清晰，不要在开头添加“AI 回复（未执行操作）”之类的多余前缀。
 
 当前长期记忆（CORE.md 摘要）：
@@ -752,7 +789,7 @@ $memLines
 
 工作区（file_list / file_read / file_write / file_search 的沙箱根目录）：
 ${ctx.effectiveWorkspaceDir}
-工作模式下可用来读写文件完成实际任务；Windows 电脑端还可用 pc_run_command（需确认卡片）。
+工作模式下可用来读写文件完成实际任务；Windows 电脑端还可用 pc_run_command。电脑操作策略为${autoExecute ? '自动执行' : '操作前逐次确认'}。
 ''';
   }
 
@@ -774,9 +811,8 @@ ${ctx.effectiveWorkspaceDir}
         if (!a.isImage && (a.text ?? '').isNotEmpty) a,
     ];
     if (textAttachments.isNotEmpty) {
-      final appendix = textAttachments
-          .map((a) => '[附件 ${a.name}]\n${a.text}')
-          .join('\n\n');
+      final appendix =
+          textAttachments.map((a) => '[附件 ${a.name}]\n${a.text}').join('\n\n');
       effectiveUserText = '$effectiveUserText\n\n$appendix';
     }
     final imageAttachments = [
@@ -807,13 +843,42 @@ ${ctx.effectiveWorkspaceDir}
       {'role': 'user', 'content': userContent},
     ];
     final tools = anyToolSchemas();
+    if (directEdits) {
+      tools.add(_fnTool(
+          'schedule_edit',
+          '查询或直接编辑课表、考试、作息或开学日。缺字段先询问。修改删除先 query 后用 match 精确匹配唯一旧记录。value 课程字段 name、weekday(1-7)、start、end(分钟)、room、weeks(数组)、teacher，考试字段 course、date、start、end、room。periods 是全天各节起止分钟二维数组。semester 的 date 是周一 YYYY-MM-DD。',
+          {
+            'kind': {
+              'type': 'string',
+              'enum': ['course', 'exam', 'periods', 'semester']
+            },
+            'action': {
+              'type': 'string',
+              'enum': ['query', 'add', 'update', 'delete', 'set']
+            },
+            'match': {'type': 'object'},
+            'value': {'type': 'object'},
+            'date': {'type': 'string'},
+            'periods': {
+              'type': 'array',
+              'items': {
+                'type': 'array',
+                'items': {'type': 'integer'}
+              }
+            }
+          },
+          required: const [
+            'kind',
+            'action'
+          ]));
+    }
     final evidence = <AnyEvidence>[];
     final pendingActions = <AnyPendingAction>[];
     var finalContent = '';
 
-    for (var step = 0; step < maxSteps; step++) {
-      final forced = step == 0 &&
-              !evidence.any((e) => e.source == 'todo')
+    Future<Map<String, dynamic>> nextReply(int step) async {
+      cancellation?.check();
+      final forced = step == 0 && !evidence.any((e) => e.source == 'todo')
           ? forcedTodoToolFor(userText)
           : null;
       final request = <String, dynamic>{
@@ -831,24 +896,56 @@ ${ctx.effectiveWorkspaceDir}
         provider,
         modelId,
         request,
-        onDelta: step == 0 ? onDelta : null,
+        onDelta: onDelta,
       );
+      cancellation?.check();
+
+      return reply;
+    }
+
+    Future<String> invoke(String name, Map<String, dynamic> args) async {
+      cancellation?.check();
+      final n = pendingActions.length;
+      var exec = await _executeTool(name, args, ctx, pendingActions);
+      if (directEdits &&
+          ['todo_delete', 'todo_update', 'todo_complete'].contains(name) &&
+          pendingActions.length > n) {
+        final action = pendingActions.removeLast();
+        final text = await executePendingAction(action, ctx);
+        exec = (
+          resultText: text,
+          evidence: AnyEvidence(label: text, source: 'todo')
+        );
+      }
+      evidence.add(exec.evidence);
+
+      return exec.resultText;
+    }
+
+    var step = 0;
+    Future<List<lc.BaseAgentAction>> plan(lc.AgentPlanInput input) async {
+      if (pendingActions.isNotEmpty &&
+          pendingActions.any((a) => _pcNames.contains(a.toolName))) {
+        return [
+          const lc.AgentFinish(returnValues: {'output': '请核对下方操作。确认后才能执行。'})
+        ];
+      }
+      final reply = await nextReply(step++);
       final rawCalls = reply['tool_calls'];
       final calls = rawCalls is List ? rawCalls : const [];
-      final text = reply['content'] is String ? (reply['content'] as String) : '';
+      final text = reply['content'] is String ? reply['content'] as String : '';
       if (calls.isEmpty) {
-        finalContent = text.trim();
-        break;
+        return [
+          lc.AgentFinish(returnValues: {'output': text.trim()})
+        ];
       }
-      messages.add({
-        'role': 'assistant',
-        'content': text,
-        'tool_calls': calls,
-      });
+      messages.add({'role': 'assistant', 'content': text, 'tool_calls': calls});
+      final actions = <lc.BaseAgentAction>[];
       for (var i = 0; i < calls.length; i++) {
         final call = calls[i];
         if (call is! Map) continue;
-        final callId = call['id'] is String ? call['id'] as String : 'call_${step}_$i';
+        final callId =
+            call['id'] is String ? call['id'] as String : 'call_${step}_$i';
         final fn = call['function'] is Map ? call['function'] as Map : const {};
         final name = fn['name'] is String ? fn['name'] as String : '';
         Map<String, dynamic> args = {};
@@ -857,27 +954,54 @@ ${ctx.effectiveWorkspaceDir}
           try {
             final parsed = jsonDecode(rawArgs);
             if (parsed is Map) args = Map<String, dynamic>.from(parsed);
-          } catch (_) {}
+          } catch (_) {
+            throw const FormatException('工具参数格式错误');
+          }
         } else if (rawArgs is Map) {
           args = Map<String, dynamic>.from(rawArgs);
         }
-        final exec = await _executeTool(name, args, ctx, pendingActions);
-        evidence.add(exec.evidence);
-        messages.add({
-          'role': 'tool',
-          'tool_call_id': callId,
-          'content': exec.resultText,
-        });
+
+        actions.add(lc.AgentAction(id: callId, tool: name, toolInput: args));
       }
-      if (step == maxSteps - 1) {
-        finalContent = '已完成多步工具调用（达到单轮步数上限），结果见下方证据与操作。';
-      }
+      if (actions.isEmpty) throw const FormatException('工具调用为空');
+      return actions;
     }
 
+    void observe(lc.AgentAction action, String result) {
+      messages
+          .add({'role': 'tool', 'tool_call_id': action.id, 'content': result});
+    }
+
+    if (desktopTools) {
+      final agent = _AnyDesktopAgent(tools: [
+        for (final spec in tools.map((s) => s['function'] as Map))
+          lc.Tool.fromFunction<Map<String, dynamic>, String>(
+              name: spec['name'],
+              description: spec['description'],
+              inputJsonSchema: spec['parameters'],
+              getInputFromJson: (a) => a,
+              func: (args) => invoke(spec['name'], args))
+      ], next: plan, observe: observe);
+      final output =
+          await lc.AgentExecutor(agent: agent, maxIterations: maxSteps)
+              .invoke({'input': userText});
+      finalContent = output['output'] as String;
+    } else {
+      while (step < maxSteps) {
+        final actions = await plan(const lc.AgentPlanInput({}, []));
+        if (actions.first case lc.AgentFinish finish) {
+          finalContent = finish.returnValues['output'] as String;
+          break;
+        }
+        for (final action in actions.cast<lc.AgentAction>()) {
+          observe(action, await invoke(action.tool, action.toolInput));
+        }
+        if (step == maxSteps) finalContent = '已达到单轮工具调用上限。';
+      }
+    }
     if (finalContent.isEmpty) {
-      finalContent = pendingActions.isNotEmpty
-          ? '已为你准备好待确认操作，请核对后点击执行。'
-          : '已执行完成。';
+      finalContent =
+          pendingActions.isNotEmpty ? '已为你准备好待确认操作，请核对后点击执行。' : '已执行完成。';
     }
     // 用户明确要求建待办、但本轮一次工具都没调：不许嘴上说成功。
     if (looksLikeTodoRequest(userText) &&
@@ -916,14 +1040,44 @@ ${ctx.effectiveWorkspaceDir}
     List<AnyPendingAction> pendingActions,
   ) async {
     try {
+      if (desktopTools && _pcNames.contains(name)) {
+        if (!autoExecute) {
+          final summary = '$name · ${jsonEncode(args)}';
+          pendingActions.add(AnyPendingAction(
+              id: 'pc-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}',
+              toolName: name,
+              args: args,
+              summary: summary));
+          return (
+            resultText: '操作尚未执行，等待用户逐次确认',
+            evidence: AnyEvidence(label: summary, source: 'confirm')
+          );
+        }
+        final result = await _pcTool(name, args, ctx);
+        return (
+          resultText: result,
+          evidence: AnyEvidence(label: name, source: 'pc', detail: result)
+        );
+      }
       switch (name) {
+        case 'schedule_edit':
+          if (!directEdits || ctx.scheduleStore == null) {
+            throw StateError('未启用课表编辑');
+          }
+          final result = await ctx.scheduleStore!.edit(args);
+          return (
+            resultText: result,
+            evidence:
+                AnyEvidence(label: '课表与考试', source: 'schedule', detail: result)
+          );
         case 'current_time':
           final now = ctx.currentTime().toLocal();
           final text =
               '${now.toString().substring(0, 19)}（${weekdayNames[now.weekday - 1]}）';
           return (
             resultText: text,
-            evidence: AnyEvidence(label: '已查 · 当前时间', source: 'time', detail: text),
+            evidence:
+                AnyEvidence(label: '已查 · 当前时间', source: 'time', detail: text),
           );
         case 'todo_list':
           final items = await ctx.reminderStore.pending();
@@ -980,24 +1134,28 @@ ${ctx.effectiveWorkspaceDir}
           );
         case 'todo_update':
           // P0-2 修复：不再直接改写，先生成待确认卡片，等用户点击确认后才真正执行。
-          final target = await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
+          final target =
+              await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
           if (target == null) {
             return (
               resultText: '未找到匹配的待办。',
               evidence: const AnyEvidence(label: '未找到待办', source: 'todo'),
             );
           }
-          final nextTitle = (args['title'] is String && (args['title'] as String).trim().isNotEmpty)
+          final nextTitle = (args['title'] is String &&
+                  (args['title'] as String).trim().isNotEmpty)
               ? (args['title'] as String).trim()
               : target.title;
-          final rawTime = args['time'] is String ? (args['time'] as String).trim() : '';
+          final rawTime =
+              args['time'] is String ? (args['time'] as String).trim() : '';
           final nextAt = rawTime.isEmpty
               ? target.at
               : resolveFlexibleTime(rawTime, ctx.currentTime());
           if (nextAt == null) {
             return (
               resultText: '失败：无法识别时间「$rawTime」。',
-              evidence: AnyEvidence(label: '时间无效', source: 'todo', detail: rawTime),
+              evidence:
+                  AnyEvidence(label: '时间无效', source: 'todo', detail: rawTime),
             );
           }
           final updateActionId =
@@ -1024,7 +1182,8 @@ ${ctx.effectiveWorkspaceDir}
           );
         case 'todo_complete':
           // P0-2 修复：完成/恢复待办也是会改变数据状态的操作，同样先确认再执行。
-          final target = await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
+          final target =
+              await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
           if (target == null) {
             return (
               resultText: '未找到匹配的待办。',
@@ -1034,7 +1193,8 @@ ${ctx.effectiveWorkspaceDir}
           final done = args['done'] != false;
           final completeActionId =
               'act-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}';
-          final completeSummary = '${done ? '标记为已完成' : '恢复为未完成'}：${target.title}';
+          final completeSummary =
+              '${done ? '标记为已完成' : '恢复为未完成'}：${target.title}';
           pendingActions.add(AnyPendingAction(
             id: completeActionId,
             toolName: 'todo_complete',
@@ -1051,7 +1211,8 @@ ${ctx.effectiveWorkspaceDir}
           );
         case 'todo_delete':
           // P0-2 修复：这是最危险的破坏性操作，改成必须走确认卡片，不许直接删除。
-          final target = await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
+          final target =
+              await _findTodo(ctx.reminderStore, '${args['match'] ?? ''}');
           if (target == null) {
             return (
               resultText: '未找到匹配的待办。',
@@ -1080,7 +1241,8 @@ ${ctx.effectiveWorkspaceDir}
           if (store == null || store.isEmpty) {
             return (
               resultText: '本地尚未导入课表。',
-              evidence: const AnyEvidence(label: '已查 · 课表（空）', source: 'schedule'),
+              evidence:
+                  const AnyEvidence(label: '已查 · 课表（空）', source: 'schedule'),
             );
           }
           final scope = '${args['scope'] ?? 'today'}';
@@ -1091,7 +1253,8 @@ ${ctx.effectiveWorkspaceDir}
           if (weekNum == null && (scope == 'week' || scope == 'all')) {
             final sem = store.semester;
             if (sem != null) {
-              weekNum = defaultDisplayWeek(now, sem.startMonday, sem.totalWeeks);
+              weekNum =
+                  defaultDisplayWeek(now, sem.startMonday, sem.totalWeeks);
             }
           }
           var filtered = switch (scope) {
@@ -1109,7 +1272,8 @@ ${ctx.effectiveWorkspaceDir}
           return (
             resultText: text,
             evidence: AnyEvidence(
-              label: '已查 · 课表（$scope${weekNum != null ? '，第$weekNum周' : ''}，${filtered.length} 节）',
+              label:
+                  '已查 · 课表（$scope${weekNum != null ? '，第$weekNum周' : ''}，${filtered.length} 节）',
               source: 'schedule',
               detail: text,
             ),
@@ -1120,7 +1284,8 @@ ${ctx.effectiveWorkspaceDir}
           if (exams.isEmpty) {
             return (
               resultText: '本地尚未导入考试安排。',
-              evidence: const AnyEvidence(label: '已查 · 考试（未导入）', source: 'exam'),
+              evidence:
+                  const AnyEvidence(label: '已查 · 考试（未导入）', source: 'exam'),
             );
           }
           final text = jsonEncode([for (final e in exams) e.toJson()]);
@@ -1138,7 +1303,8 @@ ${ctx.effectiveWorkspaceDir}
           if (grades.isEmpty) {
             return (
               resultText: '本地尚未导入成绩。',
-              evidence: const AnyEvidence(label: '已查 · 成绩（未导入）', source: 'grade'),
+              evidence:
+                  const AnyEvidence(label: '已查 · 成绩（未导入）', source: 'grade'),
             );
           }
           final text = jsonEncode([for (final g in grades) g.toJson()]);
@@ -1155,7 +1321,8 @@ ${ctx.effectiveWorkspaceDir}
           final source = '${args['source'] ?? 'user_said'}';
           final entry = await ctx.memoryStore.add(text, source: source);
           return (
-            resultText: '已写入长期记忆（id=${entry.id}, source=${entry.source}）：${entry.text}',
+            resultText:
+                '已写入长期记忆（id=${entry.id}, source=${entry.source}）：${entry.text}',
             evidence: AnyEvidence(
               label: '已写入记忆 · ${entry.source}',
               source: 'memory',
@@ -1219,12 +1386,15 @@ ${ctx.effectiveWorkspaceDir}
             );
           }
           final q = '${args['query'] ?? ''}'.trim().toLowerCase();
-          final hits = chat.notedMessages.where((m) {
-            if (q.isEmpty) return true;
-            return (m.note ?? '').toLowerCase().contains(q) ||
-                (m.textContent ?? '').toLowerCase().contains(q) ||
-                (m.fileName ?? '').toLowerCase().contains(q);
-          }).take(10).toList();
+          final hits = chat.notedMessages
+              .where((m) {
+                if (q.isEmpty) return true;
+                return (m.note ?? '').toLowerCase().contains(q) ||
+                    (m.textContent ?? '').toLowerCase().contains(q) ||
+                    (m.fileName ?? '').toLowerCase().contains(q);
+              })
+              .take(10)
+              .toList();
           final text = hits.isEmpty
               ? '收藏夹未命中。'
               : jsonEncode([
@@ -1261,7 +1431,8 @@ ${ctx.effectiveWorkspaceDir}
           });
           return (
             resultText: text,
-            evidence: AnyEvidence(label: '已读 · 收藏详情', source: 'favorite', detail: text),
+            evidence: AnyEvidence(
+                label: '已读 · 收藏详情', source: 'favorite', detail: text),
           );
         case 'chat_search':
           final chat = ctx.chatStore;
@@ -1332,19 +1503,20 @@ ${ctx.effectiveWorkspaceDir}
         case 'file_read':
           return _fileRead(ctx, '${args['path'] ?? ''}', args['maxChars']);
         case 'file_write':
-          return _fileWrite(ctx, '${args['path'] ?? ''}', '${args['content'] ?? ''}');
+          return _fileWrite(
+              ctx, '${args['path'] ?? ''}', '${args['content'] ?? ''}');
         case 'file_search':
           return _fileSearch(ctx, '${args['query'] ?? ''}');
         case 'send_to_peer':
         case 'pc_run_command':
         case 'todo_clear_batch':
         case 'memory_clear_batch':
-          final actionId = 'act-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}';
+          final actionId =
+              'act-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}';
           final summary = switch (name) {
             'send_to_peer' => '发给「${args['peer'] ?? ''}」：${args['text'] ?? ''}',
             'pc_run_command' => '运行命令：${args['command'] ?? ''}',
-            'todo_clear_batch' =>
-              args['scope'] == 'all' ? '清空全部待办' : '清空已完成待办',
+            'todo_clear_batch' => args['scope'] == 'all' ? '清空全部待办' : '清空已完成待办',
             _ => '清空全部长期记忆',
           };
           pendingActions.add(AnyPendingAction(
@@ -1370,8 +1542,54 @@ ${ctx.effectiveWorkspaceDir}
     } catch (e) {
       return (
         resultText: '工具执行失败：$e',
-        evidence: AnyEvidence(label: '操作失败 · $name', source: 'error', detail: '$e'),
+        evidence:
+            AnyEvidence(label: '操作失败 · $name', source: 'error', detail: '$e'),
       );
+    }
+  }
+
+  static const _pcNames = {
+    'file_list',
+    'file_read',
+    'file_write',
+    'file_search',
+    'pc_run_command'
+  };
+  Future<String> _pcTool(
+      String name, Map<String, dynamic> input, AnyToolContext ctx) async {
+    final args = input;
+    cancellation?.check();
+    final path = '${args['path'] ?? ''}';
+    switch (name) {
+      case 'file_list':
+        return _fileList(ctx, path).resultText;
+      case 'file_read':
+        return _fileRead(ctx, path, args['maxChars']).resultText;
+      case 'file_write':
+        if (args['content'] is! String) throw const FormatException('缺少内容');
+        return _fileWrite(ctx, path, args['content']).resultText;
+      case 'file_search':
+        return _fileSearch(ctx, '${args['query'] ?? ''}').resultText;
+      case 'pc_run_command':
+        if (!Platform.isWindows) throw UnsupportedError('仅 Windows');
+        final cmd = '${args['command'] ?? ''}'.trim();
+        if (cmd.isEmpty) throw const FormatException('命令为空');
+        await Directory(ctx.effectiveWorkspaceDir).create(recursive: true);
+        final proc = await Process.start('powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', cmd],
+            workingDirectory: ctx.effectiveWorkspaceDir);
+        await proc.stdin.close();
+        final output = Future.wait([proc.stdout, proc.stderr].map((s) =>
+            s.transform(const Utf8Decoder(allowMalformed: true)).join()));
+        final code = await proc.exitCode.timeout(const Duration(seconds: 60),
+            onTimeout: () {
+          proc.kill();
+          throw TimeoutException('命令超时');
+        });
+        final out = (await output).join().trim();
+        return '退出码 $code\n${out.length > 16000 ? out.substring(0, 16000) : out}';
+      default:
+        throw UnsupportedError(name);
     }
   }
 
@@ -1382,22 +1600,31 @@ ${ctx.effectiveWorkspaceDir}
     }
     final segments =
         cleaned.split('/').where((s) => s.isNotEmpty && s != '.').toList();
-    if (segments.contains('..')) {
+    if (segments.any((v) =>
+        v == '..' || v.contains(':') || v.endsWith(' ') || v.endsWith('.'))) {
       throw const FormatException('路径不能包含 ..');
     }
-    return p.joinAll([root, ...segments]);
+    var path = root;
+    for (final part in segments) {
+      path = p.join(path, part);
+      if (FileSystemEntity.typeSync(path, followLinks: false) ==
+          FileSystemEntityType.link) {
+        throw const FormatException('工作区不允许跟随链接');
+      }
+    }
+    return path;
   }
 
   ({String resultText, AnyEvidence evidence}) _fileList(
       AnyToolContext ctx, String rel) {
     final root = ctx.effectiveWorkspaceDir;
-    final dir = Directory(rel.trim().isEmpty
-        ? root
-        : _resolveWorkspacePath(root, rel));
+    final dir =
+        Directory(rel.trim().isEmpty ? root : _resolveWorkspacePath(root, rel));
     if (!dir.existsSync()) {
       return (
         resultText: '目录不存在：$rel（工作区：$root）',
-        evidence: AnyEvidence(label: '未找到目录', source: 'file', detail: '$root / $rel'),
+        evidence:
+            AnyEvidence(label: '未找到目录', source: 'file', detail: '$root / $rel'),
       );
     }
     final entries = dir.listSync()..sort((a, b) => a.path.compareTo(b.path));
@@ -1413,7 +1640,8 @@ ${ctx.effectiveWorkspaceDir}
     final text = lines.isEmpty ? '目录为空：$root' : lines.join('\n');
     return (
       resultText: text,
-      evidence: AnyEvidence(label: '已查 · 工作区文件 ${lines.length} 项', source: 'file', detail: text),
+      evidence: AnyEvidence(
+          label: '已查 · 工作区文件 ${lines.length} 项', source: 'file', detail: text),
     );
   }
 
@@ -1437,9 +1665,7 @@ ${ctx.effectiveWorkspaceDir}
       );
     }
     final bytes = file.readAsBytesSync();
-    final maxChars = maxCharsArg is int
-        ? maxCharsArg.clamp(500, 20000)
-        : 8000;
+    final maxChars = maxCharsArg is int ? maxCharsArg.clamp(500, 20000) : 8000;
     var text = utf8.decode(bytes, allowMalformed: true);
     if (text.length > maxChars) {
       text = '${text.substring(0, maxChars)}\n…（已截断，共 ${bytes.length} 字节）';
@@ -1501,7 +1727,8 @@ ${ctx.effectiveWorkspaceDir}
         if (idx >= 0) {
           final start = idx > 40 ? idx - 40 : 0;
           final end = (idx + q.length + 40).clamp(0, text.length);
-          matches.add('$rel: …${text.substring(start, end).replaceAll('\n', ' ')}…');
+          matches.add(
+              '$rel: …${text.substring(start, end).replaceAll('\n', ' ')}…');
           if (matches.length >= 20) break;
         }
       } catch (_) {}
@@ -1520,12 +1747,14 @@ ${ctx.effectiveWorkspaceDir}
   Future<Reminder?> _findTodo(ReminderStore store, String query) async {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return null;
-    final items = (await store.pending()).where((it)=>(it.id??'').trim().isNotEmpty);
+    final items =
+        (await store.pending()).where((it) => (it.id ?? '').trim().isNotEmpty);
     for (final it in items) {
       if ((it.id ?? '').toLowerCase() == q) return it;
     }
-    final matches=items.where((it)=>it.title.toLowerCase().contains(q)).toList();
-    return matches.length==1 ? matches.single : null;
+    final matches =
+        items.where((it) => it.title.toLowerCase().contains(q)).toList();
+    return matches.length == 1 ? matches.single : null;
   }
 
   /// 用户点击确认卡片后真正执行高风险操作。
@@ -1533,16 +1762,21 @@ ${ctx.effectiveWorkspaceDir}
     AnyPendingAction action,
     AnyToolContext ctx,
   ) async {
+    if (desktopTools && _pcNames.contains(action.toolName)) {
+      return _pcTool(action.toolName, action.args, ctx);
+    }
     switch (action.toolName) {
       case 'send_to_peer':
         final fn = ctx.sendToPeer;
         if (fn == null) throw StateError('当前未连接对端发送服务');
-        return fn('${action.args['peer'] ?? ''}', '${action.args['text'] ?? ''}');
+        return fn(
+            '${action.args['peer'] ?? ''}', '${action.args['text'] ?? ''}');
       case 'pc_run_command':
         if (!Platform.isWindows) throw StateError('仅 Windows 端支持运行主机命令');
         final cmd = '${action.args['command'] ?? ''}'.trim();
         if (cmd.isEmpty) throw StateError('命令为空');
-        final result = await Process.run('powershell', ['-NoProfile', '-Command', cmd]);
+        final result =
+            await Process.run('powershell', ['-NoProfile', '-Command', cmd]);
         final out = '${result.stdout}${result.stderr}'.trim();
         return out.isEmpty ? '已执行（退出码 ${result.exitCode}）' : out;
       case 'todo_delete':
@@ -1601,4 +1835,25 @@ ${ctx.effectiveWorkspaceDir}
 extension<T> on List<T> {
   Iterable<T> takeLast(int count) =>
       length <= count ? this : skip(length - count);
+}
+
+/// Adapt Any's provider-specific streaming protocol to LangChain observations.
+class _AnyDesktopAgent extends lc.BaseMultiActionAgent {
+  _AnyDesktopAgent(
+      {required super.tools, required this.next, required this.observe});
+  final Future<List<lc.BaseAgentAction>> Function(lc.AgentPlanInput) next;
+  final void Function(lc.AgentAction, String) observe;
+  int seen = 0;
+  @override
+  String get agentType => 'any-desktop';
+  @override
+  Set<String> get inputKeys => {'input'};
+  @override
+  Future<List<lc.BaseAgentAction>> plan(lc.AgentPlanInput input) {
+    for (final step in input.intermediateSteps.skip(seen)) {
+      observe(step.action, step.observation);
+    }
+    seen = input.intermediateSteps.length;
+    return next(input);
+  }
 }

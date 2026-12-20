@@ -85,7 +85,8 @@ void main() {
     expect(store.sessionById(AnySessionStore.assistantId), isNotNull);
 
     final work = await store.createWorkSession(now: DateTime(2026, 12, 19, 9));
-    expect(work.messages.single.content, contains('早上好'));
+    expect(work.messages, isEmpty);
+    expect(anyWorkGreeting(work.createdAt), contains('早上好'));
     await store.renameSession(work.id, '复习计划');
     expect(store.searchWorkSessions('复习').single.id, work.id);
     await store.deleteSession(work.id);
