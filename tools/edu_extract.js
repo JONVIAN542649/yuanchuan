@@ -134,7 +134,7 @@
     }
     return grid;
   }
-  var courses = [], exams = [], grades = [];
+  var courses = [], exams = [], grades = [], practices=[];
   // 教务系统常把实际课表放在同源的内层页面。
   var tables = [];
   function collectTables(doc, depth) {
@@ -190,7 +190,12 @@
           if (desc.anchorRow !== r) continue;
           var cell = desc.el;
           if (!clean(cell.textContent)) continue;
-    var startRange = rowRanges[r]; if(!startRange || cell.colSpan>1)continue;
+          var startRange = rowRanges[r];
+          if(!startRange || cell.colSpan>1){
+            var practice=clean(cell.textContent);
+            if(/实践|实习|实训/.test(practice)&&/周/.test(practice)&&practices.indexOf(practice)<0)practices.push(practice);
+            continue;
+          }
           var endRowIdx = r + (desc.rowSpan || 1) - 1;
           var endRange = rowRanges[endRowIdx] || startRange;
           var start = startRange[0];
@@ -292,6 +297,7 @@ var key=JSON.stringify(c);
     return JSON.stringify({ error: 'no-data' });
   }
   var result={source:'yuanchuan-edu-webview',courses:uniqueCourses};
+  if(practices.length)result.practices=practices;
   if(exams.length)result.exams=exams;
   if(grades.length)result.grades=grades;
   var current=clean(document.body && document.body.innerText).match(/(?:当前|现在|本周|教学周)[^0-9]{0,6}(\d{1,2})\s*周/);

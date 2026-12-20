@@ -1325,37 +1325,32 @@ class _Row extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            // 每行同样高、右侧控件统一贴右：开关、下拉、按钮上下对齐。
-            height: 48,
-            child: Row(
-              children: [
-                Icon(icon, size: 20, color: context.subtle),
-                const SizedBox(width: 12),
-                // 标题 + ? 占满左边剩余空间，右侧控件就会贴着卡片右边。
-                // （以前 Flexible 和 Spacer 平分剩余宽度，控件被推到中间偏右。）
-                Expanded(
-                  child: Row(
-                    children: [
-                      Flexible(
-                        child: Text(title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w600,
-                                color: context.ink)),
-                      ),
-                    ],
-                  ),
-                ),
-                if (trailing != null) ...[
-                  const SizedBox(width: 16),
-                  Align(alignment: Alignment.centerRight, child: trailing!),
-                ],
-              ],
-            ),
-          ),
+          LayoutBuilder(builder: (context, box) {
+            final maxControl = (box.maxWidth - 112).clamp(80.0, 380.0);
+            return ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Row(children: [
+                  Icon(icon, size: 20, color: context.subtle),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: Text(title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: context.ink))),
+                  if (trailing != null) ...[
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: maxControl),
+                        child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: trailing!)),
+                  ],
+                ]));
+          }),
           if (help != null)
             Padding(
                 padding: const EdgeInsets.only(left: 32),

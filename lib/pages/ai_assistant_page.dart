@@ -59,6 +59,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   String _streamingText = '';
   final List<AnyAttachment> _attachments = [];
 
+  bool get _desktopLayout =>
+      Platform.isWindows && !widget.appState.gateway.isAndroid;
   AnyConfigStore get _config => widget.appState.anyConfig;
   AnySessionStore get _sessions => widget.appState.anySessions;
   ReminderStore get _reminderStore =>
@@ -121,7 +123,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   }
 
   void _chooseModel(BuildContext anchor) {
-    final desktop = Platform.isWindows;
+    final desktop = _desktopLayout;
     bool expanded = !desktop;
     Widget panel(BuildContext ctx) => StatefulBuilder(builder: (ctx, refresh) {
           final options = anyReasoningEffortOptions;
@@ -670,7 +672,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                     if (_workMode) ...[
                       IconButton(
                         tooltip: '工作对话列表',
-                        onPressed: _openWorkSessions,
+                        onPressed: _busy ? null : _openWorkSessions,
                         icon: const _WorkListIcon(),
                       ),
                       IconButton(
@@ -820,11 +822,13 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                     margin: const EdgeInsets.fromLTRB(12, 6, 12, 10),
                     padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
                     decoration: BoxDecoration(
-                        color: Platform.isWindows
+                        color: _desktopLayout
                             ? (context.isDark
                                 ? const Color(0xff141414)
                                 : Colors.white)
-                            : context.surface.withValues(alpha: 0.94),
+                            : Color.alphaBlend(
+                                context.ink.withValues(alpha: 0.04),
+                                context.surface),
                         borderRadius: BorderRadius.circular(24),
                         boxShadow: [
                           BoxShadow(
@@ -892,7 +896,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                       PopupMenuItem(
                                           value: false, child: Text('发送文件'))
                                     ]),
-                            if (Platform.isWindows) ...[
+                            if (_desktopLayout) ...[
                               const Spacer(),
                               Builder(
                                   builder: (anchor) => IconButton(

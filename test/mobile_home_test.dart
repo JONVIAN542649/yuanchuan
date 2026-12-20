@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_file_drop/reminders/store.dart';
@@ -106,6 +107,60 @@ void main() {
     expect(prefs.getString('local_file_drop.sound.todo'), 'mute');
   });
 
+  testWidgets('Any 停止生成保留已输出文字，迟到响应不会覆盖，回退恢复草稿', (tester) async {
+    _phoneViewport(tester);
+    FlutterSecureStorage.setMockInitialValues({});
+    final reply = Completer<Map<String, dynamic>>();
+    final h = await _createHarness(
+        reminderBackend: AndroidReminders(),
+        anyCompletion: (p, m, r, {onDelta}) {
+          onDelta?.call('已收到的正文');
+          return reply.future;
+        });
+    addTearDown(h.appState.dispose);
+    await h.appState.anyConfig.load();
+    await h.appState.anyConfig.upsertProvider(const AnyProvider(
+        id: 'p',
+        presetId: 'openai',
+        name: 'Mock',
+        baseUrl: 'https://example.invalid/v1',
+        apiKey: 'fake',
+        models: ['demo']));
+    await tester
+        .pumpWidget(MaterialApp(home: MobileHome(appState: h.appState)));
+    await tester.tap(find.byKey(const ValueKey('nav-ai')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '模拟长回复');
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(find.byTooltip('停止'));
+    await tester.pumpAndSettle();
+    reply.complete({'role': 'assistant', 'content': '迟到的正文'});
+    await tester.pumpAndSettle();
+    expect(h.appState.anySessions.assistantSession.messages.last.content,
+        '已收到的正文');
+    await tester.tap(find.byTooltip('加入收藏夹'));
+    await tester.pump();
+    expect(h.appState.chatStore.notedMessages.single.textContent, '已收到的正文');
+    await tester.tap(find.byTooltip('回退'));
+    await tester.pumpAndSettle();
+    expect(h.appState.anySessions.assistantSession.messages, isEmpty);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '模拟长回复');
+  });
+  testWidgets('360 宽度设置项标题可见，尾部控件不溢出', (tester) async {
+    _phoneViewport(tester);
+    tester.view.physicalSize = const Size(360, 1200);
+    final h = await _createHarness();
+    addTearDown(h.appState.dispose);
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: SettingsPage(appState: h.appState))));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.text('主题')).width, greaterThan(10));
+    expect(tester.getSize(find.text('字体')).width, greaterThan(10));
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('底栏 Any 入口支持多轮工具调用创建待办，改名同步底栏与顶部', (tester) async {
     _phoneViewport(tester);
     FlutterSecureStorage.setMockInitialValues({});

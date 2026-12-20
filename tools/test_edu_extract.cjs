@@ -29,4 +29,5 @@ assert.equal(out.courses[0].end,605);
 assert.equal(out.courses[1].weekday,2);
 assert.deepEqual(out.courses.filter(c=>c.weekday===4&&c.weeks.includes(16)).map(c=>[c.start,c.end]),[[870,965]]);
 assert.ok(out.semester.startMonday);
+assert.deepEqual(out.practices,['实践课程 第14周']);
 console.log('Zhengfang fixture passed');

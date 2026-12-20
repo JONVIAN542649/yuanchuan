@@ -81,6 +81,9 @@ class ScheduleStore extends ChangeNotifier {
   ];
   List<(int, int)> _periods = defaultPeriods;
   List<(int, int)> get periods => List.unmodifiable(_periods);
+  List<String> _practices = const [];
+  List<String> get practices => List.unmodifiable(_practices);
+  static const _practiceKey = 'schedule.practices.v1';
   static const _periodKey = 'schedule.periods.v1';
   static bool validPeriods(List<(int, int)> rows) {
     if (rows.isEmpty || rows.length > 24) return false;
@@ -199,6 +202,7 @@ class ScheduleStore extends ChangeNotifier {
   Future<void> load() async {
     final preferences = await SharedPreferences.getInstance();
     _preferences = preferences;
+    _practices = preferences.getStringList(_practiceKey) ?? [];
     try {
       final rows =
           jsonDecode(preferences.getString(_periodKey) ?? '[]') as List;
@@ -282,6 +286,7 @@ class ScheduleStore extends ChangeNotifier {
     final removed = before.keys.where((id) => !after.containsKey(id)).length;
     final unchanged = after.length - added;
     _courses = parsed;
+    _practices = const [];
     _exams = const [];
     _grades = const [];
     _cleared = parsed.isEmpty;
@@ -301,6 +306,7 @@ class ScheduleStore extends ChangeNotifier {
   Future<ScheduleImportResult> importBundle(ScheduleImportBundle bundle) async {
     final before = {for (final course in _courses) course.id: course};
     final next = bundle.courses.isEmpty ? _courses : bundle.courses;
+    if (bundle.courses.isNotEmpty) _practices = bundle.practices;
     final after = {for (final course in next) course.id: course};
     final added = after.keys.where((id) => !before.containsKey(id)).length;
     final removed = before.keys.where((id) => !after.containsKey(id)).length;
@@ -332,6 +338,7 @@ class ScheduleStore extends ChangeNotifier {
 
   /// 清空课表。保留 revision 递增，好让对端知道这是「主动删除」而不是「数据丢失」。
   Future<void> clear() async {
+    _practices = const [];
     if (isEmpty) return;
     _courses = const [];
     _semester = null;
@@ -406,6 +413,7 @@ class ScheduleStore extends ChangeNotifier {
             '\u0001${course.end}\u0001${course.room}'
             '\u0001${course.weeks.join(',')}\u0001${course.teacher}'
             '\u0001${course.credits}\u0001${course.note}',
+      if (_practices.isNotEmpty) 'practices:\u0001${jsonEncode(_practices)}',
       'semester:\u0001${jsonEncode(_semester?.toJson())}',
       'exams:\u0001${jsonEncode([for (final e in _exams) e.toJson()])}',
       'grades:\u0001${jsonEncode([for (final g in _grades) g.toJson()])}',
@@ -417,6 +425,7 @@ class ScheduleStore extends ChangeNotifier {
   Map<String, dynamic> payload() => {
         'revision': _revision,
         'digest': contentDigest,
+        if (_practices.isNotEmpty) 'practices': _practices,
         'cleared': _cleared,
         'courses': [for (final course in _courses) course.toJson()],
         'semester': _semester?.toJson(),
@@ -488,6 +497,11 @@ class ScheduleStore extends ChangeNotifier {
     if (parsedGrades != null) _grades = parsedGrades;
     _cleared = remoteCleared;
     _revision = remoteRevision;
+    _practices = [
+      if (incoming['practices'] is List)
+        for (final item in incoming['practices'] as List)
+          if (item is String) item
+    ];
     _synced[peerId] = remoteRevision;
     _lastMergeNote = remoteCourses.isEmpty
         ? '已按对端的清空操作清空课表'
@@ -530,6 +544,7 @@ class ScheduleStore extends ChangeNotifier {
 
   Future<void> _persist() async {
     if (!_ready) return;
+    await _preferences?.setStringList(_practiceKey, _practices);
     final preferences = _preferences;
     if (preferences == null) return;
     await preferences.setString(

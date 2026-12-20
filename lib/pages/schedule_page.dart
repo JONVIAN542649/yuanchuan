@@ -58,7 +58,10 @@ class _SchedulePageState extends State<SchedulePage> {
       final text = await readScheduleFile(app.gateway, items.first);
       final result = await store.importText(text);
       if (!mounted) return;
-      _toast(result.summary);
+      setState(() => _selectedWeek = null);
+      _toast(app.devices.any((d) => !d.online)
+          ? '${result.summary} · 离线设备待同步'
+          : result.summary);
       // 导入成功后立刻尝试推给在线设备；离线时保持「待同步」。
       for (final device in app.onlineDevices) {
         unawaited(app.syncScheduleTo(device.device.id));
@@ -348,6 +351,7 @@ class _SchedulePageState extends State<SchedulePage> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           tab('课表', _ScheduleTab.courses),
           const SizedBox(width: 6),
@@ -438,6 +442,11 @@ class _SchedulePageState extends State<SchedulePage> {
     final filtered =
         week == null ? all : all.where((c) => c.inWeek(week)).toList();
     return [
+      if (store.practices.isNotEmpty)
+        SliverToBoxAdapter(
+            child: ExpansionTile(title: const Text('实践课程'), children: [
+          for (final text in store.practices) ListTile(title: Text(text))
+        ])),
       if (sem != null || all.any((c) => c.credits > 0 || c.weeks.isNotEmpty))
         SliverToBoxAdapter(
             child: Align(

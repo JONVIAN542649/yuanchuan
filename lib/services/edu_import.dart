@@ -7,11 +7,13 @@ class ScheduleImportBundle {
   const ScheduleImportBundle({
     required this.courses,
     this.semester,
+    this.practices = const [],
     this.exams,
     this.grades,
   });
 
   final List<ScheduleCourse> courses;
+  final List<String> practices;
   final SemesterMeta? semester;
   final List<ExamItem>? exams;
   final List<GradeItem>? grades;
@@ -67,6 +69,11 @@ ScheduleImportBundle parseScheduleJson(String text) {
   }
   return ScheduleImportBundle(
     courses: courses,
+    practices: [
+      if (root['practices'] is List)
+        for (final note in root['practices'] as List)
+          if (note is String && note.trim().isNotEmpty) note.trim()
+    ],
     semester: semester,
     exams: exams,
     grades: grades,
@@ -106,7 +113,16 @@ List<ScheduleCourse> _parseCourses(List<dynamic> rawList) {
       credits: _parseNumber(raw['credits']),
       note: '${raw['note'] ?? ''}'.trim(),
     );
-    byId[course.id] = course;
+    final previous = byId[course.id];
+    if (previous == null) {
+      byId[course.id] = course;
+    } else {
+      final weeks = previous.weeks.isEmpty || course.weeks.isEmpty
+          ? <int>[]
+          : ({...previous.weeks, ...course.weeks}.toList()..sort());
+      byId[course.id] =
+          ScheduleCourse.fromJson({...course.toJson(), 'weeks': weeks})!;
+    }
   }
   return byId.values.toList()..sort(ScheduleParser.compareCourses);
 }
@@ -228,7 +244,16 @@ List<ScheduleCourse> parseIcsCourses(String text) {
       weeks: count == null ? const [] : [for (var w = 1; w <= count; w++) w],
       note: 'ICS 导入',
     );
-    byId[course.id] = course;
+    final previous = byId[course.id];
+    if (previous == null) {
+      byId[course.id] = course;
+    } else {
+      final weeks = previous.weeks.isEmpty || course.weeks.isEmpty
+          ? <int>[]
+          : ({...previous.weeks, ...course.weeks}.toList()..sort());
+      byId[course.id] =
+          ScheduleCourse.fromJson({...course.toJson(), 'weeks': weeks})!;
+    }
   }
   return byId.values.toList()..sort(ScheduleParser.compareCourses);
 }

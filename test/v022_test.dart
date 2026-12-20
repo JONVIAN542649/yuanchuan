@@ -18,6 +18,29 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
   });
+  test('同一课程合并不同周次并单独传递实践注记', () async {
+    final a = ScheduleStore(localDeviceId: 'one'),
+        b = ScheduleStore(localDeviceId: 'two');
+    await a.load();
+    await b.load();
+    await a.importText(jsonEncode({
+      'courses': [
+        for (final week in [1, 3])
+          {
+            'name': '合成课',
+            'weekday': 2,
+            'start': 510,
+            'end': 605,
+            'weeks': [week]
+          }
+      ],
+      'practices': ['实践课 第4周']
+    }));
+    expect(a.thisWeek.single.weeks, [1, 3]);
+    expect(await b.merge('one', a.payload()), isTrue);
+    expect(b.practices, ['实践课 第4周']);
+    expect(b.thisWeek.single.weekday, 2);
+  });
   test('节次与课表、考试增删改持久化，歧义和无效输入不覆盖', () async {
     final store = ScheduleStore(localDeviceId: 'local');
     await store.load();
