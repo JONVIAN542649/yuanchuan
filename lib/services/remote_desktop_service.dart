@@ -34,7 +34,7 @@ class RemoteDesktopService extends ChangeNotifier {
   Process? _process;
   int _job = 0;
   bool busy = false;
-  bool get running => _process != null && !busy;
+  bool get running => _process != null && !busy && allowedDevice != null;
   String? error;
   String _password = '';
   int _generation = 0;
@@ -146,12 +146,22 @@ class RemoteDesktopService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> start(String device) async {
+  Future<void> warmUp() => _launch(null);
+  Future<void> start(String device) => _launch(device);
+  Future<void> _launch(String? device) async {
     if (busy || running || !Platform.isWindows) return;
+    if (_process != null) {
+      if (device != null) {
+        allowedDevice = device;
+        unawaited(setLastDevice(device));
+        notifyListeners();
+      }
+      return;
+    }
     busy = true;
     error = null;
     allowedDevice = device;
-    unawaited(setLastDevice(device));
+    if (device != null) unawaited(setLastDevice(device));
     final generation = ++_generation;
     notifyListeners();
     try {
@@ -172,9 +182,8 @@ class RemoteDesktopService extends ChangeNotifier {
       // 强制核对内置组件是否带光标外观补丁：没有补丁就直说，不让菜单白藏。
       final sourcePatched = await hasCursorPatchMarker(exeSource.path);
       cursorAppearanceSupported = sourcePatched;
-      cursorAppearanceReason = sourcePatched
-          ? '内置组件已包含光标外观补丁'
-          : '内置组件缺少光标外观补丁，请用完整安装包覆盖安装';
+      cursorAppearanceReason =
+          sourcePatched ? '内置组件已包含光标外观补丁' : '内置组件缺少光标外观补丁，请用完整安装包覆盖安装';
       final stamp =
           '$appVersion:${exeStat.size}:${exeStat.modified.millisecondsSinceEpoch}:${dllStat.size}';
       final stampFile = File(p.join(dir, '.runtime_stamp'));
@@ -293,8 +302,15 @@ class RemoteDesktopService extends ChangeNotifier {
     return cleaned.isEmpty ? 'YuanChuan' : cleaned;
   }
 
-  Future<({String? otp, String? passphrase, String? error, int? fps, int? width, int? height})> requestOtp(
-      String deviceId, String deviceName) async {
+  Future<
+      ({
+        String? otp,
+        String? passphrase,
+        String? error,
+        int? fps,
+        int? width,
+        int? height
+      })> requestOtp(String deviceId, String deviceName) async {
     if (!running || allowedDevice != deviceId) {
       return (
         otp: null,
@@ -311,8 +327,8 @@ class RemoteDesktopService extends ChangeNotifier {
         List.generate(24, (_) => random.nextInt(10).toString()).join();
     final client = HttpClient();
     client.findProxy = (_) => 'DIRECT';
-    client.badCertificateCallback = (cert, host, port) =>
-        host == '127.0.0.1' && port == webPort;
+    client.badCertificateCallback =
+        (cert, host, port) => host == '127.0.0.1' && port == webPort;
     try {
       final login = await _post(
           client, '/api/login', {'username': 'yuan', 'password': _password});

@@ -246,11 +246,6 @@ public class GameMenu implements Game.GameMenuCallbacks {
         if (game.allowChangeMouseMode) {
             items.add(new StreamToolbar.Action("mouse", "鼠标设置", "触控灵敏度、指针大小与颜色都在这里。", () -> game.showMouseSettings(dialogScreenContext)));
         }
-        if (game.hasRemoteCursorAppearance()) {
-            items.add(new StreamToolbar.Action("cursor", "光标外观",
-                    "只改变手机串流画面里的指针，不会改变电脑本机光标。",
-                    () -> game.showRemoteCursorAppearance(dialogScreenContext)));
-        }
         items.add(new StreamToolbar.Action("quality", "画质与帧率", "切换帧率上限（自动/120/90/60）和编码格式（H.264 极速 / HEVC 高画质），重新连接后生效。",
                 () -> game.selectStreamQuality(dialogScreenContext)));
         // P2-3 修复：恢复性能信息开关。之前只是把它从这个菜单删了，但 StreamToolbar 里
