@@ -1,3 +1,5 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 /// 鼠标滚轮平滑滚动。
@@ -39,20 +41,60 @@ class _SmoothScrollPosition extends ScrollPositionWithSingleContext {
     super.debugLabel,
   });
 
-  double? _target;
-
   @override
-  void pointerScroll(double delta) {
-    if (delta == 0) return;
-    // 上一段动画还没走完时，在它的终点上继续累加：连续滚动不会“回弹”。
-    final base = _target != null && isScrollingNotifier.value ? _target! : pixels;
-    final next = (base + delta).clamp(minScrollExtent, maxScrollExtent);
-    if ((next - pixels).abs() < 0.5) return;
-    _target = next;
-    // T51 修复：用户原话要求"所有涉及滑动滚轮的页面，滚动间隔统一改为 0.05s"，
-    // 这里就是那个滚动间隔——从 150ms 改成 50ms，滚轮响应更跟手，动画也更短促。
-    animateTo(next,
-        duration: const Duration(milliseconds: 50),
-        curve: Curves.easeOutCubic);
+  void pointerScroll(double delta) => _wheel(this, delta);
+}
+
+final _targets = Expando<double>();
+double wheelStep(double delta, double viewport) {
+  final limit = (viewport * .18).clamp(1.0, 120.0);
+  return delta.clamp(-limit, limit);
+}
+
+void _wheel(ScrollPosition p, double delta) {
+  if (delta == 0) {
+    p.jumpTo(p.pixels);
+    return;
+  }
+  final base =
+      p.isScrollingNotifier.value ? (_targets[p] ?? p.pixels) : p.pixels;
+  final next = (base + wheelStep(delta, p.viewportDimension))
+      .clamp(p.minScrollExtent, p.maxScrollExtent);
+  _targets[p] = next;
+  if ((next - p.pixels).abs() < .5) return;
+  p.animateTo(next,
+      duration: const Duration(milliseconds: 150), curve: Curves.easeOutCubic);
+}
+
+/// Resolve vertical wheel events on the innermost eligible viewport. Keep
+/// horizontal input, trackpad gestures and text selection on Flutter's path.
+class DesktopBinding extends WidgetsFlutterBinding {
+  @override
+  void dispatchEvent(PointerEvent event, HitTestResult? hitTestResult) {
+    if (event is PointerScrollEvent &&
+        hitTestResult != null &&
+        event.scrollDelta.dy != 0 &&
+        !platformDispatcher.accessibilityFeatures.disableAnimations) {
+      for (final hit in hitTestResult.path) {
+        final target = hit.target;
+        if (target is! RenderViewportBase) continue;
+        final p = target.offset;
+        if (p is! ScrollPosition ||
+            !p.hasContentDimensions ||
+            p.axis != Axis.vertical ||
+            !p.physics.shouldAcceptUserOffset(p)) {
+          continue;
+        }
+        final delta = event.scrollDelta.dy *
+            (p.axisDirection == AxisDirection.up ? -1 : 1);
+        if ((delta > 0 && p.extentAfter <= 0) ||
+            (delta < 0 && p.extentBefore <= 0)) {
+          continue;
+        }
+        pointerSignalResolver.register(event, (_) => _wheel(p, delta));
+        break;
+      }
+    }
+    super.dispatchEvent(event, hitTestResult);
   }
 }

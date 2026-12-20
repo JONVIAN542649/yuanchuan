@@ -15,13 +15,6 @@ import 'mobile_library.dart';
 import 'plugin_manager_page.dart';
 import 'update_page.dart';
 
-/// 手机主页：原传标识 + 问候 + 在线状态 + 会话列表 + 插件区，底部两个入口。
-///
-/// 本轮改动：
-/// - 去掉「照片 / 文件 / 最新」三颗快捷按钮和「会话」字样，会话列表直接接在
-///   在线状态下面（发送能力仍在聊天页里，没删）。
-/// - 新增居中的小号「插件」分隔标题与插件行，底部固定「首页 / 插件」。
-/// - 首页不再展示密码箱（锁头）入口；模块本身保留，设置里仍可进入。
 class MobileHome extends StatefulWidget {
   const MobileHome({required this.appState, super.key});
 
@@ -35,7 +28,6 @@ class _MobileHomeState extends State<MobileHome> {
   AppState get appState => widget.appState;
   bool _updateShown = false;
 
-  /// 0 = 首页，1 = 插件。
   int _tab = 0;
 
   @override
@@ -76,20 +68,15 @@ class _MobileHomeState extends State<MobileHome> {
     return '晚上好';
   }
 
-  void _openSettings(BuildContext context) {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => Scaffold(
-        appBar: AppBar(title: const Text('设置'), centerTitle: true),
-        body: SettingsPage(appState: appState),
-      ),
-    ));
-  }
-
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge(
-          [appState, appState.chatStore, appState.pluginRegistry, appState.anyConfig]),
+      animation: Listenable.merge([
+        appState,
+        appState.chatStore,
+        appState.pluginRegistry,
+        appState.anyConfig
+      ]),
       builder: (context, _) {
         return Scaffold(
           backgroundColor: context.canvas,
@@ -104,10 +91,10 @@ class _MobileHomeState extends State<MobileHome> {
                       _HomeTab(
                         appState: appState,
                         greeting: _greeting(),
-                        onOpenSettings: () => _openSettings(context),
+                        onOpenSettings: () => setState(() => _tab = 2),
                       ),
                       AiAssistantPage(appState: appState, embedded: true),
-                      PluginManagerPage(appState: appState, embedded: true),
+                      SettingsPage(appState: appState),
                     ],
                   ),
                 ),
@@ -140,16 +127,8 @@ class _HomeTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final devices = appState.devices;
-    final online = devices.where((d) => d.online).toList();
     final name = appState.identityService.identity.name;
-    final allPlugins = appState.pluginRegistry.visiblePlugins;
-    // T41 修复：课表/待办从下面纵向插件列表里挪出来，放进聊天列表头像上方那一条
-    // 可横向滑动的栏里；其余插件（网盘下载/远程桌面等）还留在下面的纵向列表。
-    // 显隐状态还是同一套 pluginRegistry（插件管理页的眼睛按钮管的那套），只是渲染位置变了。
-    bool isQuick(PluginDescriptor p) =>
-        p.id == 'schedule' || p.id == 'reminders' || p.id == 'ai_reminders';
-    final quickPlugins = allPlugins.where(isQuick).toList();
-    final listPlugins = allPlugins.where((p) => !isQuick(p)).toList();
+    final quickPlugins = appState.pluginRegistry.visiblePlugins;
     return CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
@@ -166,7 +145,7 @@ class _HomeTab extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                         color: context.ink)),
                 const Spacer(),
-                MobileUpdateButton(beforeInstall: appState.flushPending),
+                _FloatingToggle(appState),
                 IconButton(
                   tooltip: '收藏夹',
                   onPressed: () => Navigator.push(
@@ -177,9 +156,14 @@ class _HomeTab extends StatelessWidget {
                   icon: Icon(Icons.bookmark_border_rounded, color: context.ink),
                 ),
                 IconButton(
-                  tooltip: '设置',
-                  onPressed: onOpenSettings,
-                  icon: Icon(Icons.tune_rounded, color: context.ink),
+                  key: const ValueKey('nav-plugins'),
+                  tooltip: '插件',
+                  onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                          builder: (_) =>
+                              PluginManagerPage(appState: appState))),
+                  icon: Icon(Icons.grid_view_outlined, color: context.ink),
                 ),
               ],
             ),
@@ -203,45 +187,9 @@ class _HomeTab extends StatelessWidget {
             ),
           ),
         ),
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 2, 24, 14),
-            child: Row(
-              children: [
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color:
-                        online.isNotEmpty ? AppColors.success : context.subtle,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    devices.isEmpty
-                        ? '还没有配对设备'
-                        : online.isEmpty
-                            ? '设备都不在线，消息会在上线后送达'
-                            // 修复：设备一多，名字用顿号全拼在一起会挤成好几行；
-                            // 超过 2 台就只报第一个名字 + "等 N 台"，保持一行。
-                            : online.length <= 2
-                                ? '${online.map((d) => d.device.name).join('、')} 在线'
-                                : '${online.first.device.name} 等 ${online.length} 台在线',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13.5, color: context.subtle),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
         if (quickPlugins.isNotEmpty)
           SliverToBoxAdapter(
-            child:
-                _QuickPluginRow(appState: appState, plugins: quickPlugins),
+            child: _QuickPluginRow(appState: appState, plugins: quickPlugins),
           ),
         // 会话列表直接紧接在线状态：不再有快捷按钮和「会话」小标题。
         if (devices.isEmpty)
@@ -272,84 +220,88 @@ class _HomeTab extends StatelessWidget {
                   _ConversationRow(appState: appState, device: devices[index]),
             ),
           ),
-        // 其余插件区：没选任何插件时整块不出现，不留空白卡片或假占位。
-        if (listPlugins.isNotEmpty) ...[
-          const SliverToBoxAdapter(child: _PluginDivider()),
-          SliverList.builder(
-            itemCount: listPlugins.length,
-            itemBuilder: (context, index) {
-              final plugin = listPlugins[index];
-              return _PluginRow(
-                plugin: plugin,
-                onTap: () => openPlugin(context, appState, plugin.id),
-              );
-            },
-          ),
-        ],
         const SliverToBoxAdapter(child: SizedBox(height: 24)),
       ],
     );
   }
 }
 
-/// 居中的小号「插件」标题，两侧各一条短浅灰细线。
-class _PluginDivider extends StatelessWidget {
-  const _PluginDivider();
-
+class _FloatingToggle extends StatefulWidget {
+  const _FloatingToggle(this.appState);
+  final AppState appState;
   @override
-  Widget build(BuildContext context) {
-    // T41 修复：按用户原话"删掉中间那个插件分组标题二字"，只留一条细线分隔，
-    // 不再写"插件"这两个字。
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 26, 24, 6),
-      child: Container(height: 1, color: context.line),
-    );
-  }
+  State<_FloatingToggle> createState() => _FloatingToggleState();
 }
 
-/// 插件行：一行一个，只有名字，没有副标题或说明。
-class _PluginRow extends StatelessWidget {
-  const _PluginRow({required this.plugin, required this.onTap});
-
-  final PluginDescriptor plugin;
-  final VoidCallback onTap;
-
-  IconData get _icon => switch (plugin.id) {
-        'reminders' || 'ai_reminders' => Icons.notifications_active_outlined,
-        'schedule' => Icons.calendar_today_outlined,
-        'downloads' => Icons.cloud_download_outlined,
-        'remote' => Icons.desktop_windows_outlined,
-        _ => Icons.widgets_outlined,
-      };
+class _FloatingToggleState extends State<_FloatingToggle>
+    with WidgetsBindingObserver {
+  bool _floatingEnabled = false, _awaitingOverlayPermission = false;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refresh();
+  }
 
   @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 13, 20, 13),
-        child: Row(
-          children: [
-            Icon(_icon, size: 19, color: context.ink),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Text(plugin.name,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w500,
-                    color: context.ink,
-                  )),
-            ),
-            Icon(Icons.chevron_right_rounded, size: 20, color: context.subtle),
-          ],
-        ),
-      ),
-    );
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final g = widget.appState.gateway;
+    if (!g.isAndroid) return;
+    if (_awaitingOverlayPermission) {
+      _awaitingOverlayPermission = false;
+      if (await g.hasOverlayPermission()) return _toggleFloatingWindow(true);
+    }
+    final enabled = await g.isFloatingWindowEnabled();
+    if (mounted) setState(() => _floatingEnabled = enabled);
+  }
+
+  Future<void> _toggleFloatingWindow(bool value) async {
+    final gateway = widget.appState.gateway;
+    try {
+      if (value) {
+        final granted = await gateway.hasOverlayPermission();
+        if (!granted) {
+          _awaitingOverlayPermission = true;
+          await gateway.requestOverlayPermission();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('请在系统页面允许“显示在其他应用上层”，返回后自动开启'),
+            ));
+          }
+          return;
+        }
+        await gateway.setFloatingWindow(true);
+      } else {
+        await gateway.setFloatingWindow(false);
+      }
+      if (mounted) setState(() => _floatingEnabled = value);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+      tooltip: _floatingEnabled ? '关闭悬浮球' : '开启悬浮球',
+      isSelected: _floatingEnabled,
+      icon: const Icon(Icons.toggle_off_outlined),
+      selectedIcon: const Icon(Icons.toggle_on, color: AppColors.success),
+      onPressed: () => _toggleFloatingWindow(!_floatingEnabled));
 }
 
-/// T41 新增：聊天列表头像上方、可横向滑动的快捷栏，目前放课表和待办。
-/// 内容跟插件管理页的显隐状态走同一套数据，眼睛按钮关掉哪个，这里就少一张卡片。
 class _QuickPluginRow extends StatelessWidget {
   const _QuickPluginRow({required this.appState, required this.plugins});
 
@@ -366,24 +318,25 @@ class _QuickPluginRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 86,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
-        children: [
-          for (final plugin in plugins)
-            Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: _QuickPluginCard(
-                icon: _iconOf(plugin.id),
-                label: plugin.name,
-                onTap: () => openPlugin(context, appState, plugin.id),
-              ),
-            ),
-        ],
-      ),
-    );
+    return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+        child: LayoutBuilder(
+            builder: (context, c) => SizedBox(
+                height: 64 + MediaQuery.textScalerOf(context).scale(14),
+                child: ListView.builder(
+                    scrollDirection: Axis.horizontal,
+                    itemExtent: c.maxWidth / 4,
+                    itemCount: plugins.length,
+                    itemBuilder: (context, i) {
+                      final plugin = plugins[i];
+                      return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: _QuickPluginCard(
+                              icon: _iconOf(plugin.id),
+                              label: plugin.name,
+                              onTap: () =>
+                                  openPlugin(context, appState, plugin.id)));
+                    }))));
   }
 }
 
@@ -400,37 +353,38 @@ class _QuickPluginCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(button:true,child:Pressable(
-      scale: 0.94,
-      onTap: onTap,
-      child: Container(
-        width: 84,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-        decoration: BoxDecoration(
-          color: context.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: context.line),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 22, color: context.ink),
-            const SizedBox(height: 8),
-            Text(label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                    color: context.ink)),
-          ],
-        ),
-      ),
-    ));
+    return Semantics(
+        button: true,
+        child: Pressable(
+          scale: 0.94,
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
+            decoration: BoxDecoration(
+              color: context.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: context.line),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 22, color: context.ink),
+                const SizedBox(height: 8),
+                Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: context.ink)),
+              ],
+            ),
+          ),
+        ));
   }
 }
 
-/// 底部固定三项：首页 / AI 助手 / 插件。透明背景、单色线框，用颜色与字重区分选中。
+/// 底部固定三项：首页 / AI 助手 / 设置。透明背景、单色线框，用颜色与字重区分选中。
 class _BottomBar extends StatelessWidget {
   const _BottomBar({
     required this.index,
@@ -478,10 +432,10 @@ class _BottomBar extends StatelessWidget {
               ),
               Expanded(
                 child: _BarItem(
-                  key: const ValueKey('nav-plugins'),
-                  icon: Icons.grid_view_outlined,
-                  activeIcon: Icons.grid_view_rounded,
-                  label: '插件',
+                  key: const ValueKey('nav-settings'),
+                  icon: Icons.tune_outlined,
+                  activeIcon: Icons.tune_rounded,
+                  label: '设置',
                   selected: index == 2,
                   onTap: () => onSelect(2),
                 ),
@@ -526,7 +480,8 @@ class _BarItem extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(selected ? (activeIcon ?? icon) : icon, size: 21, color: color),
+              Icon(selected ? (activeIcon ?? icon) : icon,
+                  size: 21, color: color),
               const SizedBox(height: 3),
               Text(label,
                   maxLines: 1,

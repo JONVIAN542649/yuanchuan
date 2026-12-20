@@ -56,6 +56,7 @@ class AutoSyncService with WidgetsBindingObserver {
   final List<DiscoveredDevice> Function() onlineDevices;
   final Future<int> Function(File file) waitForStableFile;
 
+  bool get desktopClipboardOptIn => _preferences?.getBool(_kClipboard) == true;
   bool clipboardEnabled = true;
   bool imagesEnabled = true;
   // 个人工具：下载的文件默认也同步（安装包、临时文件除外，见 [isExcludedDownload]）。
@@ -113,7 +114,7 @@ class AutoSyncService with WidgetsBindingObserver {
   void start() {
     if (!gateway.isAndroid) return;
     WidgetsBinding.instance.addObserver(this);
-    _pollTimer = Timer.periodic(clipboardPollInterval, (_) => _pollClipboard());
+    _pollTimer = Timer.periodic(clipboardPollInterval, (_) => pollClipboard());
   }
 
   void stop() {
@@ -126,7 +127,7 @@ class AutoSyncService with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 只在前台轮询；回到前台立即查一次（把切走期间复制的文字带上）。
     if (state == AppLifecycleState.resumed) {
-      unawaited(_pollClipboard());
+      unawaited(pollClipboard());
     }
   }
 
@@ -236,7 +237,7 @@ class AutoSyncService with WidgetsBindingObserver {
   }
 
   /// 剪贴板轮询：内容变化且不为空时按文字消息同步。
-  Future<void> _pollClipboard() async {
+  Future<void> pollClipboard() async {
     if (!_loaded || !clipboardEnabled) return;
     if (onlineDevices().isEmpty) return;
     try {

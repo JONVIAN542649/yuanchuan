@@ -170,21 +170,11 @@ class _ChatPageState extends State<ChatPage> {
     _scrollToBottom();
   }
 
-  bool _canCopy(ChatMessage message) {
-    if (message.kind == ChatKind.text) {
-      return (message.textContent ?? '').isNotEmpty;
-    }
-    // 文件放进剪贴板（CF_HDROP）目前只支持 Windows。
-    return Platform.isWindows && localPathOf(message) != null;
-  }
+  bool _canCopy(ChatMessage message) => (message.textContent ?? '').isNotEmpty;
 
   Future<void> _copyMessage(ChatMessage message) async {
     try {
-      if (message.kind == ChatKind.text) {
-        await Clipboard.setData(ClipboardData(text: message.textContent!));
-      } else {
-        await WindowPresenter.copyFilesToClipboard([message.filePath!]);
-      }
+      await Clipboard.setData(ClipboardData(text: message.textContent!));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('已复制'), duration: Duration(seconds: 1)));
@@ -211,8 +201,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _copySelected(List<ChatMessage> messages) async {
-    final picked =
-        messages.where((m) => _selectedIds.contains(m.id)).toList();
+    final picked = messages.where((m) => _selectedIds.contains(m.id)).toList();
     if (picked.isEmpty) return;
     final files = [
       for (final m in picked)
@@ -225,10 +214,7 @@ class _ChatPageState extends State<ChatPage> {
     final hasText = texts.any((text) => text.trim().isNotEmpty);
     final hasMedia = picked.any((m) => m.kind != ChatKind.text);
     final targetDevice = _selectedDeviceId;
-    if (!Platform.isWindows &&
-        targetDevice != null &&
-        hasText &&
-        hasMedia) {
+    if (!Platform.isWindows && targetDevice != null && hasText && hasMedia) {
       try {
         final segments = <ClipboardSegment>[];
         for (final m in picked) {
@@ -244,7 +230,8 @@ class _ChatPageState extends State<ChatPage> {
             if (file.existsSync() && file.lengthSync() <= 700 * 1024) {
               final mime = mimeForImagePath(name);
               segments.add(ClipboardSegment.image(
-                dataUrl: 'data:$mime;base64,${base64Encode(file.readAsBytesSync())}',
+                dataUrl:
+                    'data:$mime;base64,${base64Encode(file.readAsBytesSync())}',
                 name: name,
                 localPath: path,
               ));
@@ -312,9 +299,8 @@ class _ChatPageState extends State<ChatPage> {
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(savedCount > 0
-              ? '已保存 $savedCount 个文件到手机'
-              : '所选文件已在手机中')));
+          content:
+              Text(savedCount > 0 ? '已保存 $savedCount 个文件到手机' : '所选文件已在手机中')));
       setState(_selectedIds.clear);
     } catch (error) {
       if (mounted) {
@@ -391,10 +377,25 @@ class _ChatPageState extends State<ChatPage> {
                                     .difference(messages[index].timestamp)
                                     .inSeconds <
                                 4,
-                            child: _buildBubble(
-                              messages[index],
-                              deviceName: device?.device.name ?? '设备',
-                            ),
+                            child: Column(children: [
+                              if (index == 0 ||
+                                  messages[index]
+                                          .timestamp
+                                          .difference(
+                                              messages[index - 1].timestamp)
+                                          .inMinutes >=
+                                      5)
+                                Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        vertical: 10),
+                                    child: Text(
+                                        _timeLabel(messages[index].timestamp),
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: context.subtle))),
+                              _buildBubble(messages[index],
+                                  deviceName: device?.device.name ?? '设备'),
+                            ]),
                           );
                         },
                       ),
@@ -480,9 +481,7 @@ class _ChatPageState extends State<ChatPage> {
           Text(
             name == null ? '选择上方设备开始聊天' : '与 $name 的聊天',
             style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: null),
+                fontSize: 15, fontWeight: FontWeight.w600, color: null),
           ),
           const SizedBox(height: 6),
           Text(
@@ -497,8 +496,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Widget _buildSelectionBar(List<ChatMessage> messages) {
-    final picked =
-        messages.where((m) => _selectedIds.contains(m.id)).toList();
+    final picked = messages.where((m) => _selectedIds.contains(m.id)).toList();
     final allSelected =
         messages.isNotEmpty && _selectedIds.length == messages.length;
     final canCopy = picked.any((m) =>
@@ -658,9 +656,6 @@ class _ChatPageState extends State<ChatPage> {
     final textColor = sending ? Colors.white : context.ink;
     final maxWidth = MediaQuery.of(context).size.width * 0.72;
     final note = message.note ?? '';
-    // 修复：这个灰色(#8B98A5)在白底上对比度约 2.9:1，低于常见的 4.5:1 可读性标准，
-    // 换成主题的 context.subtle（已经按双端配色方案调过对比度）。
-    final subtle = context.subtle;
     final bubble = Container(
       padding: message.kind == ChatKind.image && canOpenMessage(message)
           ? const EdgeInsets.all(4)
@@ -690,7 +685,8 @@ class _ChatPageState extends State<ChatPage> {
                         ? Colors.red.shade400
                         : (sending ? Colors.white70 : context.subtle))),
           ],
-          if (message.active && record != null &&
+          if (message.active &&
+              record != null &&
               record.status == TransferStatus.transferring) ...[
             const SizedBox(height: 6),
             SizedBox(
@@ -699,8 +695,7 @@ class _ChatPageState extends State<ChatPage> {
                 value: record.progress.clamp(0, 1),
                 minHeight: 4,
                 borderRadius: BorderRadius.circular(3),
-                backgroundColor:
-                    sending ? Colors.white24 : context.line,
+                backgroundColor: sending ? Colors.white24 : context.line,
                 valueColor: AlwaysStoppedAnimation(
                     sending ? Colors.white : context.ink),
               ),
@@ -725,32 +720,20 @@ class _ChatPageState extends State<ChatPage> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (message.source != null) ...[
-            Icon(Icons.sync_rounded, size: 12, color: subtle),
-            Text(' ${message.source}  ',
-                style: TextStyle(fontSize: 11, color: subtle)),
-          ],
-          Text(_timeLabel(message.timestamp),
-              style: TextStyle(fontSize: 11, color: subtle)),
           if (_canCopy(message))
-            ...[
-              const SizedBox(width: 2),
-              _metaButton(Icons.copy_rounded, '复制',
-                  () => unawaited(_copyMessage(message))),
-            ],
-          if (Platform.isAndroid &&
-              message.kind != ChatKind.text &&
-              localPathOf(message) != null)
-            ...[
-              const SizedBox(width: 2),
-              _metaButton(Icons.download_rounded, '保存到手机',
-                  () => unawaited(_download(message))),
-            ],
-          const SizedBox(width: 2),
+            _metaButton(Icons.copy_rounded, '复制',
+                () => unawaited(_copyMessage(message))),
+          if (message.kind != ChatKind.text && localPathOf(message) != null)
+            _metaButton(Icons.download_rounded, '下载',
+                () => unawaited(_download(message))),
           _metaButton(
-              note.isEmpty ? Icons.bookmark_border_rounded : Icons.bookmark_rounded,
-              note.isEmpty ? '备注' : '修改备注',
-              () => unawaited(_editNote(message)),
+              note.isEmpty
+                  ? Icons.bookmark_border_rounded
+                  : Icons.bookmark_rounded,
+              note.isEmpty ? '收藏' : '编辑收藏',
+              () => note.isEmpty
+                  ? widget.appState.chatStore.setNote(message.id, '已收藏')
+                  : unawaited(_editNote(message)),
               active: note.isNotEmpty),
         ],
       ),
@@ -851,11 +834,11 @@ class _ChatPageState extends State<ChatPage> {
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
-        child: SizedBox.square(
-          dimension: 48,
+        child: SizedBox(
+          width: 30,
+          height: 48,
           child: Icon(icon,
-              size: 15,
-              color: active ? context.ink : context.subtle),
+              size: 16, color: active ? context.ink : context.subtle),
         ),
       ),
     );
@@ -900,6 +883,27 @@ class _ChatPageState extends State<ChatPage> {
     if (message.kind == ChatKind.image) {
       await showImageViewer(context, widget.appState, message);
       return;
+    }
+    if (Platform.isAndroid) {
+      final open = await showModalBottomSheet<bool>(
+          context: context,
+          showDragHandle: true,
+          builder: (ctx) => SafeArea(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                ListTile(
+                    title: Text(message.fileName ?? '文件'),
+                    subtitle: Text('${message.size} B')),
+                ListTile(
+                    leading: const Icon(Icons.open_in_new),
+                    title: const Text('打开文件'),
+                    onTap: () => Navigator.pop(ctx, true)),
+                ListTile(
+                    leading: const Icon(Icons.download_rounded),
+                    title: const Text('下载'),
+                    onTap: () => Navigator.pop(ctx, false))
+              ])));
+      if (!mounted || open == null) return;
+      if (!open) return _download(message);
     }
     final ok = await openMessageFile(context, message);
     if (ok) widget.appState.chatStore.markFileOpened(message.id);
@@ -1017,7 +1021,6 @@ class _ChatPageState extends State<ChatPage> {
     return '${time.month}/${time.day} $hh:$mm';
   }
 }
-
 
 class _ComposerIcon extends StatelessWidget {
   const _ComposerIcon({
