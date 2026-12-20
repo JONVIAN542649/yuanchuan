@@ -17,7 +17,7 @@ class ScheduleImportBundle {
   final List<GradeItem>? grades;
 }
 
-/// 解析 JSON 导入文件：通用格式，也兼容河南工业大学正方 V-9.0 探针脚本导出的结构。
+/// 解析 JSON 导入文件：通用格式，也兼容正方 V-9.0 导出的结构。
 /// 根节点可为对象（含 courses / semester / exams / grades）或直接的课程数组。
 ScheduleImportBundle parseScheduleJson(String text) {
   Object? decoded;
@@ -27,6 +27,7 @@ ScheduleImportBundle parseScheduleJson(String text) {
     throw const ScheduleImportException('不是合法的 JSON 文件');
   }
   if (decoded is List) {
+    if (decoded.isEmpty) throw const ScheduleImportException("没有有效课程");
     return ScheduleImportBundle(
       courses: _parseCourses(decoded),
     );
@@ -41,7 +42,8 @@ ScheduleImportBundle parseScheduleJson(String text) {
   if (root['semester'] is Map) {
     semester = SemesterMeta.fromJson(root['semester']);
     if (semester == null) {
-      throw const ScheduleImportException('semester 需要 name 与 startMonday（YYYY-MM-DD）');
+      throw const ScheduleImportException(
+          'semester 需要 name 与 startMonday（YYYY-MM-DD）');
     }
   }
   List<ExamItem>? exams;
@@ -58,7 +60,9 @@ ScheduleImportBundle parseScheduleJson(String text) {
         if (GradeItem.fromJson(raw) case final grade?) grade,
     ];
   }
-  if (courses.isEmpty && exams == null && grades == null) {
+  if (courses.isEmpty &&
+      (exams?.isEmpty ?? true) &&
+      (grades?.isEmpty ?? true)) {
     throw const ScheduleImportException('JSON 里没有可导入的课表、考试或成绩');
   }
   return ScheduleImportBundle(
@@ -88,7 +92,8 @@ List<ScheduleCourse> _parseCourses(List<dynamic> rawList) {
     final start = _parseClockValue(raw['start'] ?? raw['startTime']);
     final end = _parseClockValue(raw['end'] ?? raw['endTime']);
     if (start == null || end == null || start >= end) {
-      throw ScheduleImportException('courses 第 $index 项「$name」的时间无效（start/end 用 HH:MM）');
+      throw ScheduleImportException(
+          'courses 第 $index 项「$name」的时间无效（start/end 用 HH:MM）');
     }
     final course = ScheduleCourse(
       name: name,
@@ -131,7 +136,8 @@ List<int> parseWeeks(Object? raw) {
     return {
       for (final item in raw)
         if (item is int && item > 0) item,
-    }.toList()..sort();
+    }.toList()
+      ..sort();
   }
   if (raw is! String) return const [];
   final out = <int>{};
@@ -162,47 +168,18 @@ List<int> parseWeeks(Object? raw) {
   return out.toList()..sort();
 }
 
-/// 河工大正方 V-9.0 只读脱敏 F12 探针脚本：只回传字段名与数据结构，
-/// 不回传姓名、学号、Cookie、密码等个人信息。
-const String hautZhengfangProbeScript = r'''
-(async () => {
-  const out = { url: location.origin, fields: {}, samples: {} };
-  const safe = (v) => (typeof v === 'string' ? 'string(' + v.length + ')' : typeof v);
-  const probe = async (path, name) => {
-    try {
-      const r = await fetch(path, { credentials: 'include' });
-      const text = await r.text();
-      let data = null;
-      try { data = JSON.parse(text); } catch (_) { return; }
-      const keys = [];
-      const walk = (v, depth) => {
-        if (depth > 4 || v === null || typeof v !== 'object') return;
-        if (Array.isArray(v)) { if (v.length) walk(v[0], depth + 1); return; }
-        for (const k of Object.keys(v)) { keys.push(k); walk(v[k], depth + 1); }
-      };
-      walk(data, 0);
-      out.fields[name] = [...new Set(keys)];
-      out.samples[name] = JSON.stringify(data).slice(0, 300).replace(/[0-9]{6,}/g, '***');
-    } catch (e) { out.fields[name] = 'error: ' + e.message; }
-  };
-  await probe('/jwglxt/kbcx/xskbcx_cxXsKb.html?gnmkdm=N2151', 'kbcx');
-  await probe('/jwglxt/kwgl/kscx_cxXsksxxIndex.html?doType=query&gnmkdm=N358105', 'kscx');
-  await probe('/jwglxt/cjcx/cjcx_cxDgXscj.html?doType=query&gnmkdm=N305005', 'cjcx');
-  copy(JSON.stringify(out, null, 2));
-  console.log('已复制脱敏字段结构到剪贴板，请直接粘贴给开发 Agent（不含个人隐私）。', out);
-})();
-''';
 /// 极简 ICS 日历解析：VEVENT 的 SUMMARY→课程名，DTSTART/DTEND→星期与时间，
 /// LOCATION→教室；RRULE 的 COUNT 次数按第 1..n 周记（无 RRULE 则视为全部周次）。
 List<ScheduleCourse> parseIcsCourses(String text) {
   final unfolded = text.replaceAll(RegExp(r'\r?\n[ \t]'), '');
   final byId = <String, ScheduleCourse>{};
-  final events = RegExp(r'BEGIN:VEVENT(.*?)END:VEVENT',
-      dotAll: true, caseSensitive: false).allMatches(unfolded);
+  final events =
+      RegExp(r'BEGIN:VEVENT(.*?)END:VEVENT', dotAll: true, caseSensitive: false)
+          .allMatches(unfolded);
   String? field(String body, String name) {
-    final match = RegExp('^$name(?:[^:]*):(.+)\$',
-            multiLine: true, caseSensitive: false)
-        .firstMatch(body);
+    final match =
+        RegExp('^$name(?:[^:]*):(.+)\$', multiLine: true, caseSensitive: false)
+            .firstMatch(body);
     return match?.group(1)?.trim();
   }
 

@@ -48,8 +48,7 @@ class ScheduleStore extends ChangeNotifier {
   SemesterMeta? get semester => _semester;
   List<ExamItem> get exams => List.unmodifiable(_exams);
   List<GradeItem> get grades => List.unmodifiable(_grades);
-  bool get isEmpty =>
-      _courses.isEmpty && _exams.isEmpty && _grades.isEmpty;
+  bool get isEmpty => _courses.isEmpty && _exams.isEmpty && _grades.isEmpty;
 
   /// 当前版本；空字符串表示从未导入过。
   String get revision => _revision;
@@ -67,9 +66,147 @@ class ScheduleStore extends ChangeNotifier {
   /// 对端正在同步中（界面可显示转圈）。
   bool isSyncing(String peerId) => _syncing.contains(peerId);
 
+  static const defaultPeriods = [
+    (510, 555),
+    (560, 605),
+    (620, 665),
+    (675, 720),
+    (870, 915),
+    (920, 965),
+    (985, 1030),
+    (1035, 1080),
+    (1170, 1215),
+    (1225, 1270),
+    (1280, 1325)
+  ];
+  List<(int, int)> _periods = defaultPeriods;
+  List<(int, int)> get periods => List.unmodifiable(_periods);
+  static const _periodKey = 'schedule.periods.v1';
+  static bool validPeriods(List<(int, int)> rows) {
+    if (rows.isEmpty || rows.length > 24) return false;
+    int end = 0;
+    for (final (a, b) in rows) {
+      if (a < end || a >= b || b > 1440) return false;
+      end = b;
+    }
+    return true;
+  }
+
+  Future<void> setPeriods(List<(int, int)> rows) async {
+    if (!validPeriods(rows)) throw const FormatException('时间需按先后排列，不能重叠');
+    final prefs = _preferences ?? await SharedPreferences.getInstance();
+    await prefs.setString(
+        _periodKey,
+        jsonEncode([
+          for (final (a, b) in rows) [a, b]
+        ]));
+    _periods = List.of(rows);
+    notifyListeners();
+  }
+
+  Future<String> edit(Map<String, dynamic> args) async {
+    final kind = args['kind'], op = args['action'];
+    final key = args['match'];
+    if (kind == 'periods' && op == 'query') {
+      return jsonEncode([
+        for (final (a, b) in periods) [a, b]
+      ]);
+    }
+    if (kind == 'semester' && op == 'query') {
+      return jsonEncode(_semester?.toJson());
+    }
+    if (kind == 'semester' && op == 'set') {
+      final monday = DateTime.tryParse('${args['date']}');
+      if (monday == null || monday.weekday != 1) {
+        throw const FormatException('请补充开学周周一的日期');
+      }
+      await setSemesterStartMonday(monday);
+      return '开学日已更新';
+    }
+    if (kind == 'periods' && op == 'set') {
+      final list = args['periods'] as List;
+      await setPeriods(
+          [for (final row in list) (row[0] as int, row[1] as int)]);
+      return '作息已更新';
+    }
+    if (kind != 'course' && kind != 'exam') {
+      throw const FormatException('未知编辑对象');
+    }
+    final course = kind == 'course';
+    final rows = course
+        ? [for (final c in _courses) c.toJson()]
+        : [for (final e in _exams) e.toJson()];
+    if (op == 'query') return jsonEncode(rows);
+    if (!['add', 'update', 'delete'].contains(op)) {
+      throw const FormatException('编辑方式无效');
+    }
+    Map<String, dynamic> old = {};
+    if (op != 'add') {
+      if (key is! Map || key.isEmpty) throw const FormatException('请先补齐匹配条件');
+      final hits = rows
+          .where((row) => key.keys.every((k) =>
+              row.containsKey(k) && jsonEncode(row[k]) == jsonEncode(key[k])))
+          .toList();
+      if (hits.length != 1) throw const FormatException('没有唯一匹配，请向用户确认具体条目');
+      old = hits.single;
+      rows.remove(old);
+    }
+    if (op != 'delete') {
+      final row = {...old, ...Map<String, dynamic>.from(args['value'] as Map)};
+      final start = row['start'], end = row['end'];
+      if (start is! int ||
+          end is! int ||
+          start < 0 ||
+          start >= end ||
+          end > 1440) {
+        throw const FormatException('请补齐起止时间');
+      }
+      if (course) {
+        if (ScheduleCourse.fromJson(row) == null ||
+            row['weeks'] != null &&
+                (row['weeks'] is! List ||
+                    (row['weeks'] as List)
+                        .any((w) => w is! int || w < 1 || w > 60))) {
+          throw const FormatException('请核对课程、星期和周次');
+        }
+      } else if (ExamItem.fromJson(row) == null) {
+        throw const FormatException('请核对考试和日期');
+      }
+      if (rows.any((r) => jsonEncode(r) == jsonEncode(row))) {
+        throw const FormatException('条目已存在');
+      }
+      rows.add(row);
+    }
+    if (course) {
+      final next = [for (final row in rows) ScheduleCourse.fromJson(row)!]
+        ..sort(ScheduleParser.compareCourses);
+      if (next.map((c) => c.id).toSet().length != next.length) {
+        throw const FormatException('课程已存在');
+      }
+      _courses = next;
+    } else {
+      _exams = [for (final row in rows) ExamItem.fromJson(row)!]
+        ..sort((a, b) => a.date.compareTo(b.date));
+    }
+    _cleared = _courses.isEmpty && _grades.isEmpty && _exams.isEmpty;
+    _revision = _stamp();
+    _synced.clear();
+    await _persist();
+    notifyListeners();
+    return '编辑成功';
+  }
+
   Future<void> load() async {
     final preferences = await SharedPreferences.getInstance();
     _preferences = preferences;
+    try {
+      final rows =
+          jsonDecode(preferences.getString(_periodKey) ?? '[]') as List;
+      final periods = [for (final row in rows) (row[0] as int, row[1] as int)];
+      if (validPeriods(periods)) _periods = periods;
+    } catch (_) {
+      _periods = defaultPeriods;
+    }
     final raw = preferences.getString(_coursesKey);
     if (raw != null) {
       try {
@@ -172,12 +309,13 @@ class ScheduleStore extends ChangeNotifier {
     _cleared = _courses.isEmpty && _exams.isEmpty && _grades.isEmpty;
     if (bundle.semester != null) _semester = bundle.semester;
     if (bundle.exams != null) {
-      _exams = List.of(bundle.exams!)..sort((a, b) {
-        final byDate = a.date.compareTo(b.date);
-        if (byDate != 0) return byDate;
-        final byStart = a.start.compareTo(b.start);
-        return byStart != 0 ? byStart : a.course.compareTo(b.course);
-      });
+      _exams = List.of(bundle.exams!)
+        ..sort((a, b) {
+          final byDate = a.date.compareTo(b.date);
+          if (byDate != 0) return byDate;
+          final byStart = a.start.compareTo(b.start);
+          return byStart != 0 ? byStart : a.course.compareTo(b.course);
+        });
     }
     if (bundle.grades != null) _grades = List.of(bundle.grades!);
     _revision = _stamp();
@@ -401,12 +539,13 @@ class ScheduleStore extends ChangeNotifier {
     if (_semester == null) {
       await preferences.remove(_semesterKey);
     } else {
-      await preferences.setString(_semesterKey, jsonEncode(_semester!.toJson()));
+      await preferences.setString(
+          _semesterKey, jsonEncode(_semester!.toJson()));
     }
-    await preferences.setString(_examsKey,
-        jsonEncode([for (final exam in _exams) exam.toJson()]));
-    await preferences.setString(_gradesKey,
-        jsonEncode([for (final grade in _grades) grade.toJson()]));
+    await preferences.setString(
+        _examsKey, jsonEncode([for (final exam in _exams) exam.toJson()]));
+    await preferences.setString(
+        _gradesKey, jsonEncode([for (final grade in _grades) grade.toJson()]));
     await preferences.setString(_revisionKey, _revision);
     await preferences.setBool(_clearedKey, _cleared);
     await preferences.setString(_syncedKey, jsonEncode(_synced));

@@ -69,6 +69,43 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         applyHideFromRecents()
     }
+    private var calendarRequest: MethodChannel.Result? = null
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 9261) return
+        val result = calendarRequest ?: return
+        calendarRequest = null
+        if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) readWeek(result)
+        else result.error("denied", "未获日历读取权限，课表未变动", null)
+    }
+
+    private fun readWeek(result: MethodChannel.Result) {
+        Thread {
+            try {
+                val week = java.util.Calendar.getInstance().apply {
+                    add(java.util.Calendar.DATE, -((get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7))
+                    set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }
+                val start = week.timeInMillis
+                week.add(java.util.Calendar.DATE, 7)
+                val events = mutableListOf<String>()
+                val fmt = java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.CHINA)
+                android.provider.CalendarContract.Instances.query(contentResolver, arrayOf("begin","title","allDay"),start,week.timeInMillis-1).use { cursor ->
+                    while(cursor != null && cursor.moveToNext()) {
+                        val time = fmt.format(java.util.Date(cursor.getLong(0)))
+                        val label = if (cursor.getInt(2)==1) time.take(5) + " 全天" else time
+                        events.add(label + "  " + (cursor.getString(1) ?: "日程"))
+                    }
+                }
+                runOnUiThread { result.success(events) }
+            } catch (e: Exception) { runOnUiThread { result.error("calendar","无法读取日历",null) } }
+        }.start()
+    }
+
     private val pickFilesRequest = 9201
     private val pickFolderRequest = 9202
     private val pickImagesRequest = 9205
@@ -234,6 +271,18 @@ class MainActivity : FlutterActivity() {
                 }
                 "stopBackgroundService" -> {
                     stopService(Intent(this, TransferService::class.java))
+                    result.success(null)
+                }
+                "calendarWeek" -> {
+                    if (calendarRequest != null) result.error("busy","正在读取日历",null)
+                    else if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_CALENDAR) == android.content.pm.PackageManager.PERMISSION_GRANTED) readWeek(result)
+                    else {
+                        calendarRequest = result
+                        ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.READ_CALENDAR), 9261)
+                    }
+                }
+                "avoidOverlay" -> {
+                    TransferService.avoidOverlay(call.arguments == true)
                     result.success(null)
                 }
                 "hasOverlayPermission" -> result.success(canDrawOverlay())

@@ -97,7 +97,7 @@ class _EduWebViewImportPageState extends State<EduWebViewImportPage> {
       }
       return;
     }
-    _setStatus('当前平台不支持内置教务窗口，请使用 F12 探针脚本 + JSON 导入');
+    _setStatus('当前平台不支持内置教务窗口，请使用 本地文件导入');
   }
 
   Future<void> _captureWindows() async {
@@ -151,7 +151,7 @@ class _EduWebViewImportPageState extends State<EduWebViewImportPage> {
         ? '点击下方按钮打开内置教务窗口（WebView）：登录并进入课表/考试/成绩页面后，点窗口顶部「抓取当前页」。'
         : Platform.isWindows
             ? '点击「打开教务网站」弹出 WebView2 登录窗口；登录并进入课表 / 考试 / 成绩页面后，回到本页点「抓取当前页」。'
-            : '当前平台不支持内置教务窗口，请使用 F12 探针脚本 + JSON 导入。';
+            : '当前平台不支持内置教务窗口，请使用 本地文件导入。';
     return Scaffold(
       backgroundColor: context.canvas,
       appBar: AppBar(title: const Text('教务导入（WebView）')),
