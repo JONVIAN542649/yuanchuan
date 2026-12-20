@@ -49,6 +49,7 @@ class AnyPendingAction {
   final String toolName;
   final String summary;
   final Map<String, dynamic> args;
+
   /// `pending` | `done` | `cancelled` | `failed`
   final String status;
   final String resultText;
@@ -103,6 +104,8 @@ class AnyChatMessage {
     required this.content,
     required this.timestamp,
     this.evidence = const [],
+    this.attachments = const [],
+    this.originalText,
     this.pendingActions = const [],
   });
 
@@ -111,6 +114,8 @@ class AnyChatMessage {
   final String content;
   final DateTime timestamp;
   final List<AnyEvidence> evidence;
+  final List<Map<String, dynamic>> attachments;
+  final String? originalText;
   final List<AnyPendingAction> pendingActions;
 
   AnyChatMessage copyWith({
@@ -122,6 +127,8 @@ class AnyChatMessage {
         id: id,
         role: role,
         content: content ?? this.content,
+        attachments: attachments,
+        originalText: originalText,
         timestamp: timestamp,
         evidence: evidence ?? this.evidence,
         pendingActions: pendingActions ?? this.pendingActions,
@@ -131,6 +138,8 @@ class AnyChatMessage {
         'id': id,
         'role': role,
         'content': content,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+        if (originalText != null) 'originalText': originalText,
         'timestamp': timestamp.millisecondsSinceEpoch,
         if (evidence.isNotEmpty)
           'evidence': [for (final e in evidence) e.toJson()],
@@ -144,16 +153,18 @@ class AnyChatMessage {
     final role = raw['role'];
     final content = raw['content'];
     final ts = raw['timestamp'];
-    if (id is! String ||
-        role is! String ||
-        content is! String ||
-        ts is! int) {
+    if (id is! String || role is! String || content is! String || ts is! int) {
       return null;
     }
     return AnyChatMessage(
       id: id,
       role: role,
       content: content,
+      attachments: [
+        for (final a in (raw['attachments'] as List? ?? []))
+          if (a is Map) Map<String, dynamic>.from(a)
+      ],
+      originalText: raw['originalText'] as String?,
       timestamp: DateTime.fromMillisecondsSinceEpoch(ts),
       evidence: [
         if (raw['evidence'] is List)
@@ -227,7 +238,8 @@ class AnySession {
       messages: [
         if (raw['messages'] is List)
           for (final item in raw['messages'] as List)
-            if (AnyChatMessage.fromJson(item) case final m?) m,
+            if (AnyChatMessage.fromJson(item) case final m?)
+              if (m.id != 'greet-$id') m,
       ],
     );
   }
@@ -310,14 +322,7 @@ class AnySessionStore extends ChangeNotifier {
       title: '新对话',
       createdAt: ts,
       updatedAt: ts,
-      messages: [
-        AnyChatMessage(
-          id: 'greet-$id',
-          role: 'assistant',
-          content: anyWorkGreeting(ts),
-          timestamp: ts,
-        ),
-      ],
+      messages: const [],
     );
     _sessions[id] = session;
     await _save();
@@ -342,6 +347,18 @@ class AnySessionStore extends ChangeNotifier {
       updatedAt: message.timestamp,
       messages: nextMessages,
     );
+    await _save();
+    notifyListeners();
+  }
+
+  Future<void> rewind(String sessionId, String messageId) async {
+    final s = sessionById(sessionId);
+    if (s == null) return;
+    final i =
+        s.messages.indexWhere((m) => m.id == messageId && m.role == 'user');
+    if (i < 0) return;
+    _sessions[sessionId] = s.copyWith(
+        messages: s.messages.take(i).toList(), updatedAt: DateTime.now());
     await _save();
     notifyListeners();
   }

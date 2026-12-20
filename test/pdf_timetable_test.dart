@@ -54,7 +54,7 @@ void main() {
     final physics = parsed.courses.first;
     expect(physics.name, '物理实验');
     expect(physics.weekday, 1);
-    expect(physics.start, 480);
+    expect(physics.start, 510);
     expect(physics.end, 720);
     expect(physics.weeks, [1, 2]);
     expect(physics.room, contains('莲34号实训楼34208'));

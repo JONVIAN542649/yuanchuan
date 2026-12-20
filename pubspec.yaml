@@ -1,7 +1,7 @@
 name: local_file_drop
 description: 原传 - 个人局域网原文件互传工具
 publish_to: none
-version: 0.20.0+69
+version: 0.22.0+70
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
@@ -27,6 +27,8 @@ dependencies:
   desktop_webview_window: ^0.4.3
   ffi: ^2.0.0
   unorm_dart: ^0.3.4
+  langchain: ^0.9.0
+  flutter_markdown_plus: ^1.1.0
 
 dev_dependencies:
   flutter_test:

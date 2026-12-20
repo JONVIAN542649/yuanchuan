@@ -154,7 +154,7 @@ class PluginManagerList extends StatelessWidget {
                   // 这句文案还在说"出现在首页「插件」下面"，对不上了，改成不依赖那个标题。
                   desktop
                       ? '还没有添加插件。添加后会出现在左侧导航栏下面。'
-                      : '还没有添加插件。添加后会出现在首页会话列表下面，或头像上方的快捷栏（课表/待办）。',
+                      : '还没有添加插件。添加后会出现在首页设备上方的快捷栏。',
                   style: TextStyle(fontSize: 13.5, color: context.subtle),
                 ),
               )

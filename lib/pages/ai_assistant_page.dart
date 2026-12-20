@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
 import 'dart:typed_data' show BytesBuilder;
 
+// ignore: deprecated_member_use
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -40,6 +43,7 @@ class AiAssistantPage extends StatefulWidget {
 }
 
 class _AiAssistantPageState extends State<AiAssistantPage> {
+  final _executing = <String>{};
   final _input = TextEditingController();
   // T51 修复：发完一条消息后输入框原来没有任何回焦逻辑，必须用户自己再点一下才能继续打字。
   final _inputFocus = FocusNode();
@@ -55,6 +59,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   String _streamingText = '';
   final List<AnyAttachment> _attachments = [];
 
+  bool get _desktopLayout =>
+      Platform.isWindows && !widget.appState.gateway.isAndroid;
   AnyConfigStore get _config => widget.appState.anyConfig;
   AnySessionStore get _sessions => widget.appState.anySessions;
   ReminderStore get _reminderStore =>
@@ -63,9 +69,159 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   String get _draftKey =>
       _workMode ? 'any:work:$_activeSessionId' : 'any:assistant';
 
-  AnyHarness get _harness => AnyHarness(
-        completion: widget.appState.anyCompletion ?? defaultAnyCompletion,
-      );
+  AnyCancellation? _cancel;
+  Timer? _frame;
+  AnyHarness get _harness {
+    final token = _cancel;
+    return AnyHarness(
+        cancellation: token,
+        desktopTools: Platform.isWindows,
+        autoExecute: _config.autoExecute,
+        directEdits: true,
+        completion: widget.appState.anyCompletion ??
+            (provider, model, request, {onDelta}) => defaultAnyCompletion(
+                provider, model, request,
+                onDelta: onDelta, cancellation: token));
+  }
+
+  Future<void> _stop() async {
+    final text = _streamingText;
+    _cancel?.stop();
+    _cancel = null;
+    _frame?.cancel();
+    setState(() {
+      _busy = false;
+      _streamingText = '';
+    });
+    if (text.isNotEmpty) {
+      await _sessions.appendMessage(
+          _activeSessionId,
+          AnyChatMessage(
+              id: 'a-${DateTime.now().microsecondsSinceEpoch}',
+              role: 'assistant',
+              content: text,
+              timestamp: DateTime.now()));
+    }
+  }
+
+  Future<void> _rewind(AnyChatMessage m) async {
+    if (_busy) return;
+    await _sessions.rewind(_activeSessionId, m.id);
+    if (!mounted) return;
+    _input.text = m.originalText ?? m.content;
+    widget.appState.draftStore.write(_draftKey, _input.text);
+    setState(() {
+      _attachments
+        ..clear()
+        ..addAll(m.attachments.map((a) => AnyAttachment(
+            name: a['name'],
+            text: a['text'],
+            dataUrl: a['dataUrl'],
+            isImage: a['isImage'] == true)));
+    });
+    _inputFocus.requestFocus();
+  }
+
+  void _chooseModel(BuildContext anchor) {
+    final desktop = _desktopLayout;
+    bool expanded = !desktop;
+    Widget panel(BuildContext ctx) => StatefulBuilder(builder: (ctx, refresh) {
+          final options = anyReasoningEffortOptions;
+          final index = options
+              .indexWhere((v) => v.$1 == _config.reasoningEffort)
+              .clamp(0, options.length - 1);
+          final model = _currentModel();
+          void effort(String value) {
+            unawaited(_config.setReasoningEffort(value));
+            refresh(() {});
+          }
+
+          return Material(
+              color:
+                  desktop ? ctx.surface.withValues(alpha: 0.88) : ctx.surface,
+              borderRadius: BorderRadius.circular(22),
+              clipBehavior: Clip.antiAlias,
+              child: ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    ListTile(
+                        title: const Text('选择推理强度'),
+                        subtitle: Text(options[index].$2),
+                        trailing: IconButton(
+                            tooltip: '重置',
+                            icon: const Icon(Icons.restart_alt),
+                            onPressed: () => effort('auto'))),
+                    Slider(
+                        value: index.toDouble(),
+                        max: 4,
+                        divisions: 4,
+                        label: options[index].$2,
+                        onChanged: (v) => effort(options[v.round()].$1)),
+                    ListTile(
+                        title: Text(model == null
+                            ? '选择模型'
+                            : _config.modelDisplayName(model.$2)),
+                        trailing: Icon(
+                            expanded ? Icons.expand_less : Icons.chevron_right),
+                        onTap: () => refresh(() => expanded = !expanded)),
+                    if (_config.allModels.isEmpty)
+                      ListTile(
+                          title: const Text('配置模型供应商'),
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _openSettings();
+                          }),
+                    if (expanded)
+                      for (final ref in _config.allModels)
+                        ListTile(
+                            title: Text(_config.fullLabelForRef(ref)),
+                            selected: model?.$2 == ref.modelId &&
+                                model?.$1.id == ref.providerId,
+                            onTap: () {
+                              setState(() => _overrideModel = ref);
+                              unawaited(_config.setModelSlots(
+                                  assistantDefault: ref,
+                                  workDefault: ref,
+                                  updateAssistant: !_workMode,
+                                  updateWork: _workMode));
+                              Navigator.pop(ctx);
+                            })
+                  ]));
+        });
+    if (!desktop) {
+      showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          builder: (c) => SafeArea(
+              child: SizedBox(
+                  height: MediaQuery.sizeOf(c).height * .5, child: panel(c))));
+      return;
+    }
+    final box = anchor.findRenderObject() as RenderBox;
+    final at = box.localToGlobal(Offset.zero);
+    final size = MediaQuery.sizeOf(anchor);
+    showDialog<void>(
+        context: context,
+        barrierColor: Colors.transparent,
+        builder: (c) => Stack(children: [
+              Positioned(
+                  right: (size.width - at.dx - 48).clamp(0.0, size.width * .45),
+                  bottom: size.height - at.dy + 4,
+                  child: Material(
+                      elevation: 12,
+                      color: Colors.transparent,
+                      clipBehavior: Clip.antiAlias,
+                      borderRadius: BorderRadius.circular(22),
+                      child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                              maxWidth: 320,
+                              maxHeight: (at.dy - 36).clamp(100.0, 480.0)),
+                          child: BackdropFilter(
+                              filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                              child: panel(c)))))
+            ]));
+  }
 
   AnyToolContext get _toolContext => AnyToolContext(
         reminderStore: _reminderStore,
@@ -83,10 +239,13 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   void initState() {
     super.initState();
     _restoreDraft();
+    if (_config.workMode) unawaited(_newWorkSession());
   }
 
   @override
   void dispose() {
+    _cancel?.stop();
+    _frame?.cancel();
     unawaited(widget.appState.draftStore.flush());
     _input.dispose();
     _inputFocus.dispose();
@@ -227,6 +386,9 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   Future<void> _switchMode(bool workMode) async {
     if (_busy || _workMode == workMode) return;
     await widget.appState.draftStore.flush();
+    await _config.setWorkMode(workMode);
+    if (!mounted) return;
+    _overrideModel = null;
     if (workMode) {
       final created = await _sessions.createWorkSession();
       if (!mounted) return;
@@ -314,6 +476,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     // T51 修复：清空输入框后立刻把焦点带回去，不用再手动点一下才能继续打字。
     _inputFocus.requestFocus();
     setState(_attachments.clear);
+    _follow();
     widget.appState.draftStore.clear(_draftKey);
     final displayText = attachments.isEmpty
         ? text
@@ -321,6 +484,16 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     await _sessions.appendMessage(
       sessionId,
       AnyChatMessage(
+        originalText: text,
+        attachments: [
+          for (final a in attachments)
+            {
+              'name': a.name,
+              'text': a.text,
+              'isImage': a.isImage,
+              'dataUrl': a.dataUrl
+            }
+        ],
         id: 'u-${now.microsecondsSinceEpoch}',
         role: 'user',
         content: displayText,
@@ -341,6 +514,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       return;
     }
 
+    if (!mounted) return;
+    final token = _cancel = AnyCancellation();
     setState(() {
       _busy = true;
       _streamingText = '';
@@ -363,9 +538,19 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         reasoningEffort: _config.reasoningEffort,
         attachments: attachments,
         onDelta: (delta) {
-          if (mounted) setState(() => _streamingText += delta);
+          if (!mounted || token.stopped) return;
+          _streamingText += delta;
+          if (_frame?.isActive != true) {
+            _frame = Timer(const Duration(milliseconds: 48), () {
+              if (mounted && !token.stopped) {
+                setState(() {});
+                _follow();
+              }
+            });
+          }
         },
       );
+      if (token.stopped) return;
       await _sessions.appendMessage(
         sessionId,
         AnyChatMessage(
@@ -378,6 +563,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         ),
       );
     } catch (e) {
+      if (token.stopped) return;
       await _sessions.appendMessage(
         sessionId,
         AnyChatMessage(
@@ -388,7 +574,9 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         ),
       );
     } finally {
-      if (mounted) {
+      if (mounted && !token.stopped) {
+        _cancel = null;
+        _follow();
         setState(() {
           _busy = false;
           _streamingText = '';
@@ -414,6 +602,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       return;
     }
     try {
+      if (!_executing.add(action.id)) return;
       final result = await _harness.executePendingAction(action, _toolContext);
       await _sessions.updateActionState(
         sessionId,
@@ -433,6 +622,16 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     }
   }
 
+  void _follow() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          _chatScroll.hasClients &&
+          _chatScroll.position.extentAfter < 360) {
+        _chatScroll.jumpTo(_chatScroll.position.maxScrollExtent);
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -444,7 +643,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         final session =
             _sessions.sessionById(sessionId) ?? _sessions.assistantSession;
         final messages = session.messages;
-        final modelOptions = _config.allModels;
+
         final resolved = _currentModel();
 
         // 标题用 Stack 叠在整行之上，左右按钮宽度不对称时也真正居中。
@@ -473,7 +672,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                     if (_workMode) ...[
                       IconButton(
                         tooltip: '工作对话列表',
-                        onPressed: _openWorkSessions,
+                        onPressed: _busy ? null : _openWorkSessions,
                         icon: const _WorkListIcon(),
                       ),
                       IconButton(
@@ -554,30 +753,17 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(
-                                    Icons.auto_awesome_outlined,
-                                    size: 32,
-                                    color: context.ink,
-                                  ),
-                                  const SizedBox(height: 10),
+                                  const _InfinityMark(),
+                                  const SizedBox(height: 12),
                                   Text(
-                                    name,
+                                    _workMode
+                                        ? anyWorkGreeting(DateTime.now())
+                                        : '你好，我是$name',
                                     style: TextStyle(
                                       fontSize: 16,
                                       fontWeight: FontWeight.w600,
                                       color: context.ink,
                                     ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    resolved == null
-                                        ? '点击右上角图标配置模型供应商后即可开始'
-                                        : '支持待办管理、课表/记忆/收藏检索与多步工具调用',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: context.subtle,
-                                    ),
-                                    textAlign: TextAlign.center,
                                   ),
                                   if (resolved == null) ...[
                                     const SizedBox(height: 10),
@@ -591,18 +777,27 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                             ),
                           )
                         : ListView(
-                            reverse: true,
                             controller: _chatScroll,
                             padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                             children: [
-                              if (_streamingText.isNotEmpty)
+                              for (final m in messages)
                                 _MessageBubble(
-                                  mine: false,
-                                  content: _streamingText,
-                                  onQuote: _quoteSelection,
-                                ),
-                              for (final m in messages.reversed)
-                                _MessageBubble(
+                                  key: ValueKey(m.id),
+                                  onAction: _busy
+                                      ? null
+                                      : () async {
+                                          if (m.role == 'user') {
+                                            await _rewind(m);
+                                            return;
+                                          }
+                                          await widget.appState.chatStore
+                                              .favoriteReply(m.id, m.content);
+                                          if (context.mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(const SnackBar(
+                                                    content: Text('已加入收藏夹')));
+                                          }
+                                        },
                                   mine: m.role == 'user',
                                   content: m.content,
                                   pendingActions: m.pendingActions,
@@ -611,17 +806,30 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                       unawaited(_confirmAction(
                                           sessionId, m.id, action, execute)),
                                 ),
+                              if (_busy && _streamingText.isEmpty)
+                                const Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: _InfinityMark(animated: true)),
+                              if (_streamingText.isNotEmpty)
+                                _MessageBubble(
+                                    mine: false,
+                                    content: _streamingText,
+                                    onQuote: _quoteSelection),
                             ],
                           ),
                   ),
-                  if (_busy) const LinearProgressIndicator(minHeight: 2),
                   Container(
                     margin: const EdgeInsets.fromLTRB(12, 6, 12, 10),
                     padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
                     decoration: BoxDecoration(
-                        color: context.surface.withValues(alpha: 0.94),
+                        color: _desktopLayout
+                            ? (context.isDark
+                                ? const Color(0xff141414)
+                                : Colors.white)
+                            : Color.alphaBlend(
+                                context.ink.withValues(alpha: 0.04),
+                                context.surface),
                         borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: context.line),
                         boxShadow: [
                           BoxShadow(
                               color: Colors.black.withValues(alpha: 0.06),
@@ -661,7 +869,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                           TextField(
                               controller: _input,
                               focusNode: _inputFocus,
-                              minLines: 1,
+                              minLines: 2,
                               maxLines: 4,
                               onChanged: (v) => widget.appState.draftStore
                                   .write(_draftKey, v),
@@ -688,61 +896,40 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                       PopupMenuItem(
                                           value: false, child: Text('发送文件'))
                                     ]),
-                            if (modelOptions.isNotEmpty) ...[
-                              Expanded(
-                                  child: PopupMenuButton<AnyModelRef>(
-                                      tooltip: '切换当前模型',
-                                      onSelected: (ref) =>
-                                          setState(() => _overrideModel = ref),
-                                      itemBuilder: (_) => [
-                                            for (final ref in modelOptions)
-                                              PopupMenuItem(
-                                                value: ref,
-                                                child: Text(_config
-                                                    .fullLabelForRef(ref)),
-                                              ),
-                                          ],
-                                      child: Container(
-                                          alignment: Alignment.centerLeft,
-                                          height: 48,
-                                          child: Text(
-                                              resolved == null
-                                                  ? '选择模型'
-                                                  : _config.displayLabelForRef(
-                                                      AnyModelRef(
-                                                          providerId:
-                                                              resolved.$1.id,
-                                                          modelId:
-                                                              resolved.$2)),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: context.captionStyle)))),
-                              PopupMenuButton<String>(
-                                  tooltip: '思考强度',
-                                  onSelected: (value) => unawaited(
-                                      _config.setReasoningEffort(value)),
-                                  itemBuilder: (_) => [
-                                        for (final option
-                                            in anyReasoningEffortOptions)
-                                          CheckedPopupMenuItem(
-                                            value: option.$1,
-                                            checked: _config.reasoningEffort ==
-                                                option.$1,
-                                            child: Text(option.$2),
-                                          ),
-                                      ],
-                                  icon: const Icon(Icons.tune_rounded)),
-                            ] else
+                            if (_desktopLayout) ...[
                               const Spacer(),
+                              Builder(
+                                  builder: (anchor) => IconButton(
+                                      tooltip: '选择推理强度',
+                                      onPressed: _busy
+                                          ? null
+                                          : () => _chooseModel(anchor),
+                                      icon: const Icon(Icons.tune_rounded)))
+                            ] else
+                              Expanded(
+                                  child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Builder(
+                                          builder: (anchor) => TextButton(
+                                              style: TextButton.styleFrom(
+                                                  foregroundColor: context.ink,
+                                                  backgroundColor: context.chip,
+                                                  minimumSize:
+                                                      const Size(48, 38),
+                                                  shape: const StadiumBorder()),
+                                              onPressed: _busy
+                                                  ? null
+                                                  : () => _chooseModel(anchor),
+                                              child: Text(
+                                                  '${resolved == null ? '选择模型' : _config.modelDisplayName(resolved.$2)} · ${_config.reasoningLabel}',
+                                                  overflow: TextOverflow
+                                                      .ellipsis))))),
                             IconButton.filled(
-                                tooltip: '发送',
-                                onPressed: _busy ? null : _send,
-                                icon: _busy
-                                    ? const SizedBox.square(
-                                        dimension: 18,
-                                        child: CircularProgressIndicator(
-                                            strokeWidth: 2))
-                                    : const Icon(Icons.arrow_upward_rounded)),
+                                tooltip: _busy ? '停止' : '发送',
+                                onPressed: _busy ? _stop : _send,
+                                icon: Icon(_busy
+                                    ? Icons.stop_rounded
+                                    : Icons.arrow_upward_rounded)),
                           ]),
                         ]),
                   ),
@@ -789,6 +976,8 @@ class _WorkListIcon extends StatelessWidget {
 
 class _MessageBubble extends StatefulWidget {
   const _MessageBubble({
+    super.key,
+    this.onAction,
     required this.mine,
     required this.content,
     this.pendingActions = const [],
@@ -796,6 +985,7 @@ class _MessageBubble extends StatefulWidget {
     this.onQuote,
   });
 
+  final VoidCallback? onAction;
   final bool mine;
   final String content;
   final List<AnyPendingAction> pendingActions;
@@ -814,131 +1004,130 @@ class _MessageBubbleState extends State<_MessageBubble> {
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 620),
-        child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 5),
-          padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
-          decoration: BoxDecoration(
-            color: mine ? context.ink : context.surface,
-            border: mine ? null : Border.all(color: context.line),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        child: Column(
+            crossAxisAlignment:
+                mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
             children: [
-              SelectableText(
-                widget.content,
-                style: TextStyle(
-                  color: mine ? context.canvas : context.ink,
-                  height: 1.45,
+              Container(
+                margin: const EdgeInsets.symmetric(vertical: 5),
+                padding:
+                    const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
+                decoration: BoxDecoration(
+                  color: mine ? context.ink : Colors.transparent,
+                  borderRadius: BorderRadius.circular(16),
                 ),
-                // T50 修复：① 选中文字后，在系统自带的复制/全选菜单里再加一个"引用"按钮，
-                // 点了就把选中内容送回输入框（参照 opencode 的做法）。
-                contextMenuBuilder: (menuContext, editableTextState) {
-                  final selection =
-                      editableTextState.textEditingValue.selection;
-                  final selected = selection
-                      .textInside(editableTextState.textEditingValue.text);
-                  final items = List<ContextMenuButtonItem>.of(
-                    editableTextState.contextMenuButtonItems,
-                  );
-                  if (widget.onQuote != null && selected.trim().isNotEmpty) {
-                    items.add(ContextMenuButtonItem(
-                      label: '引用',
-                      onPressed: () {
-                        ContextMenuController.removeAny();
-                        widget.onQuote!(selected);
-                      },
-                    ));
-                  }
-                  return AdaptiveTextSelectionToolbar.buttonItems(
-                    anchors: editableTextState.contextMenuAnchors,
-                    buttonItems: items,
-                  );
-                },
-              ),
-              // T50 修复：② 原来整个聊天界面没有任何复制按钮，只能靠系统选中菜单；
-              // 这里加一个一直可见的小复制按钮，点一下整条消息文字直接进剪贴板。
-              Align(
-                alignment: Alignment.centerRight,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () async {
-                      await Clipboard.setData(
-                          ClipboardData(text: widget.content));
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                            content: Text('已复制'),
-                            duration: Duration(seconds: 1)),
-                      );
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(Icons.copy_rounded,
-                          size: 14,
-                          color: mine
-                              ? context.canvas.withValues(alpha: 0.7)
-                              : context.subtle),
-                    ),
-                  ),
-                ),
-              ),
-              if (!mine && widget.pendingActions.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                for (final action in widget.pendingActions)
-                  Container(
-                    margin: const EdgeInsets.only(top: 6),
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: context.canvas,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: context.line),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          action.summary,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: context.ink,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (!mine)
+                      MarkdownBody(
+                          data: widget.content,
+                          selectable: true,
+                          imageBuilder: (uri, title, alt) => Text(alt ?? '图片'))
+                    else
+                      SelectableText(
+                        widget.content,
+                        style: TextStyle(
+                          color: mine ? context.canvas : context.ink,
+                          height: 1.45,
+                        ),
+                        // T50 修复：① 选中文字后，在系统自带的复制/全选菜单里再加一个"引用"按钮，
+                        // 点了就把选中内容送回输入框（参照 opencode 的做法）。
+                        contextMenuBuilder: (menuContext, editableTextState) {
+                          final selection =
+                              editableTextState.textEditingValue.selection;
+                          final selected = selection.textInside(
+                              editableTextState.textEditingValue.text);
+                          final items = List<ContextMenuButtonItem>.of(
+                            editableTextState.contextMenuButtonItems,
+                          );
+                          if (widget.onQuote != null &&
+                              selected.trim().isNotEmpty) {
+                            items.add(ContextMenuButtonItem(
+                              label: '引用',
+                              onPressed: () {
+                                ContextMenuController.removeAny();
+                                widget.onQuote!(selected);
+                              },
+                            ));
+                          }
+                          return AdaptiveTextSelectionToolbar.buttonItems(
+                            anchors: editableTextState.contextMenuAnchors,
+                            buttonItems: items,
+                          );
+                        },
+                      ),
+                    // T50 修复：② 原来整个聊天界面没有任何复制按钮，只能靠系统选中菜单；
+                    // 这里加一个一直可见的小复制按钮，点一下整条消息文字直接进剪贴板。
+                    if (!mine && widget.pendingActions.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      for (final action in widget.pendingActions)
+                        Container(
+                          margin: const EdgeInsets.only(top: 6),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: context.canvas,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: context.line),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                action.summary,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: context.ink,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              if (action.status == 'pending')
+                                Row(
+                                  children: [
+                                    FilledButton(
+                                      onPressed: () => widget.onConfirmAction
+                                          ?.call(action, true),
+                                      child: const Text('确认执行'),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    TextButton(
+                                      onPressed: () => widget.onConfirmAction
+                                          ?.call(action, false),
+                                      child: const Text('取消'),
+                                    ),
+                                  ],
+                                )
+                              else
+                                Text(
+                                  '${action.status == 'done' ? '已执行' : action.status == 'cancelled' ? '已取消' : '失败'}：${action.resultText}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: context.subtle,
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
-                        const SizedBox(height: 6),
-                        if (action.status == 'pending')
-                          Row(
-                            children: [
-                              FilledButton(
-                                onPressed: () =>
-                                    widget.onConfirmAction?.call(action, true),
-                                child: const Text('确认执行'),
-                              ),
-                              const SizedBox(width: 8),
-                              TextButton(
-                                onPressed: () =>
-                                    widget.onConfirmAction?.call(action, false),
-                                child: const Text('取消'),
-                              ),
-                            ],
-                          )
-                        else
-                          Text(
-                            '${action.status == 'done' ? '已执行' : action.status == 'cancelled' ? '已取消' : '失败'}：${action.resultText}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: context.subtle,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-              ],
-            ],
-          ),
-        ),
+                    ],
+                  ],
+                ),
+              ),
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                IconButton(
+                    tooltip: '复制',
+                    icon: const Icon(Icons.copy_outlined, size: 17),
+                    onPressed: () =>
+                        Clipboard.setData(ClipboardData(text: widget.content))),
+                if (widget.onAction != null)
+                  IconButton(
+                      tooltip: mine ? '回退' : '加入收藏夹',
+                      icon: Icon(
+                          mine ? Icons.undo_rounded : Icons.bookmark_border,
+                          size: 18),
+                      onPressed: widget.onAction)
+              ])
+            ]),
       ),
     );
   }
@@ -1068,4 +1257,74 @@ class _WorkSessionsDialogState extends State<_WorkSessionsDialog> {
       ],
     );
   }
+}
+
+class _InfinityMark extends StatefulWidget {
+  const _InfinityMark({this.animated = false});
+  final bool animated;
+  @override
+  State<_InfinityMark> createState() => _InfinityMarkState();
+}
+
+class _InfinityMarkState extends State<_InfinityMark>
+    with SingleTickerProviderStateMixin {
+  late final controller = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 2250));
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.animated && !MediaQuery.disableAnimationsOf(context)) {
+      controller.repeat();
+    } else {
+      controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+      label: widget.animated ? '思考中' : 'Any',
+      child: CustomPaint(
+          size: const Size(62, 34),
+          painter: _InfinityPainter(
+              controller, context.ink, controller.isAnimating)));
+}
+
+class _InfinityPainter extends CustomPainter {
+  _InfinityPainter(this.clock, this.color, this.moving) : super(repaint: clock);
+  final Animation<double> clock;
+  final Color color;
+  final bool moving;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(31, 17)
+      ..cubicTo(68, -30, 68, 64, 31, 17)
+      ..cubicTo(-6, -30, -6, 64, 31, 17)
+      ..close();
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 1.8
+      ..color = color.withValues(alpha: moving ? 0.16 : 1);
+    canvas.drawPath(path, paint);
+    if (!moving) return;
+    final m = path.computeMetrics().first;
+    final d = clock.value * m.length;
+    final end = d + .53 * m.length;
+    paint.color = color;
+    canvas.drawPath(m.extractPath(d, end), paint);
+    if (end > m.length) {
+      canvas.drawPath(m.extractPath(0, end - m.length), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_InfinityPainter old) =>
+      old.color != color || old.moving != moving;
 }

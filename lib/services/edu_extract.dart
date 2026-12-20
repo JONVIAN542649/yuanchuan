@@ -29,35 +29,25 @@ const String eduPageExtractorScript = r'''
       var single = text.match(/第?\s*(\d{1,2})\s*节/);
       if (single) vol = [null, single[1], single[1]];
     }
-    if (!vol) return [540, 660];
-    var a = +vol[1], b = +vol[2];
-    // B7 修复：和 pdf_timetable.dart 的 _starts/_ends 用同一套作息时间（学校真实作息，
-    // PDF 导入那条路径已经用真实课表核对过），避免同一门课从 PDF 导入和从教务网页
-    // 导入显示的节次时间对不上。13/14 节（晚自习/第七大节）PDF 课表没有覆盖，按同样的
-    // 「110 分钟一节 + 10 分钟课间」规律顺延，不是另外瞎猜的数字。
-    var starts = { 1: 480, 2: 480, 3: 610, 4: 610, 5: 810, 6: 810, 7: 940, 8: 940, 9: 1110, 10: 1110, 11: 1230, 12: 1230, 13: 1350, 14: 1350 };
-    var ends = { 1: 590, 2: 590, 3: 720, 4: 720, 5: 920, 6: 920, 7: 1050, 8: 1050, 9: 1220, 10: 1220, 11: 1340, 12: 1340, 13: 1460, 14: 1460 };
-    var s = starts[a] || 480, e = ends[b] || (starts[a] ? starts[a] + 110 : 660);
-    return [s, e];
+    if (!vol) {
+      var n=text.match(/(?:^|上午|下午|晚上|\s)第?\s*(\d{1,2})\s*$/);
+      if(n)vol=[null,n[1],n[1]];
+    }
+    if(!vol)return null;
+    var a=+vol[1],b=+vol[2],times=[[510, 555], [560, 605], [620, 665], [675, 720], [870, 915], [920, 965], [985, 1030], [1035, 1080], [1170, 1215], [1225, 1270], [1280, 1325]];
+    return times[a-1]&&times[b-1]&&a<=b?[times[a-1][0],times[b-1][1]]:null;
   }
   function parseWeeks(line) {
-    var odd = /单/.test(line), even = /双/.test(line);
-    var out = [];
-    function push(w) {
-      if (w < 1 || w > 60) return;
-      if (odd && w % 2 === 0) return;
-      if (even && w % 2 === 1) return;
-      if (out.indexOf(w) < 0) out.push(w);
-    }
-    var range = line.match(/(\d{1,2})\s*[-~—至]\s*(\d{1,2})/);
-    if (range) {
-      var a = +range[1], b = +range[2];
-      for (var w = a; w <= b && w <= 60; w++) push(w);
-      if (out.length) return out;
-    }
-    var re = /\d{1,2}/g, m;
-    while ((m = re.exec(line))) push(+m[0]);
-    return out;
+    var out=[];
+    line.replace(/(?:第)?\d+\s*(?:[-~—至]\s*\d+)?\s*节/g,'').split(/[,，、;；]/).forEach(function(segment){
+      var m=segment.match(/(\d{1,2})\s*(?:[-~–—至]\s*(\d{1,2}))?/);
+      if(!m)return;
+      for(var w=+m[1];w<=+(m[2]||m[1])&&w<=60;w++){
+        if(!w||(/单/.test(segment)&&w%2===0)||(/双/.test(segment)&&w%2===1))continue;
+        if(out.indexOf(w)<0)out.push(w);
+      }
+    });
+    return out.sort(function(a,b){return a-b;});
   }
   function isWeeksLine(line) {
     return /周/.test(line) || /^\s*[\(（]?\[\s*\d/.test(line) || /^\d{1,2}\s*[-~—至,，]\s*\d{1,2}/.test(line);
@@ -86,6 +76,8 @@ const String eduPageExtractorScript = r'''
       for (var j = 1; j < lines.length; j++) {
         var l = lines[j];
         if (!l || l === nameLines[0]) continue;
+        if(/^(?:教师|老师|任课教师)[:：]/.test(l)){teacher=l.split(/[:：]/).pop().trim();continue;}
+        if(/^(?:场地|教室|上课地点|地点)[:：]/.test(l)){room=l.split(/[:：]/).pop().trim();continue;}
         if (isWeeksLine(l) && /周|单|双/.test(l)) { weeks = parseWeeks(l); continue; }
         if (/\d/.test(l) || /(教室|楼|馆|室|场|中心|机房|阶梯|校区)/.test(l)) { room = room || l; continue; }
         if (/^[\u4e00-\u9fa5·]{2,8}$/.test(l)) teacher = teacher || l;
@@ -147,7 +139,7 @@ const String eduPageExtractorScript = r'''
     }
     return grid;
   }
-  var courses = [], exams = [], grades = [];
+  var courses = [], exams = [], grades = [], practices=[];
   // 教务系统常把实际课表放在同源的内层页面。
   var tables = [];
   function collectTables(doc, depth) {
@@ -203,14 +195,24 @@ const String eduPageExtractorScript = r'''
           if (desc.anchorRow !== r) continue;
           var cell = desc.el;
           if (!clean(cell.textContent)) continue;
-          var startRange = rowRanges[r] || [540, 660];
+          var startRange = rowRanges[r];
+          if(!startRange || cell.colSpan>1){
+            var practice=clean(cell.textContent);
+            if(/实践|实习|实训/.test(practice)&&/周/.test(practice)&&practices.indexOf(practice)<0)practices.push(practice);
+            continue;
+          }
           var endRowIdx = r + (desc.rowSpan || 1) - 1;
           var endRange = rowRanges[endRowIdx] || startRange;
           var start = startRange[0];
           var end = endRange[1] > start ? endRange[1] : start + 100;
-          var parsed = parseCourseCell(cell, dayCols[col], start, end);
-          if (!parsed) continue;
-          courses.push(parsed);
+          var blocks=cell.querySelectorAll?cell.querySelectorAll('.timetable_con'):null;
+          if(!blocks||!blocks.length)blocks=[cell];
+          for(var bi=0;bi<blocks.length;bi++){
+            var node=blocks[bi], explicit=clean(node.textContent).match(/(?:第|\()?\d{1,2}\s*[-—~至]\s*\d{1,2}\s*节/);
+            var range=explicit&&sectionRange(explicit[0]);
+            var parsed=parseCourseCell(node,dayCols[col],range?range[0]:start,range?range[1]:end);
+            if(parsed) courses.push(parsed);
+          }
         }
       }
       continue;
@@ -293,13 +295,22 @@ const String eduPageExtractorScript = r'''
   var seen = {}, uniqueCourses = [];
   for (var i = 0; i < courses.length; i++) {
     var c = courses[i];
-    var key = c.name + '|' + c.weekday + '|' + c.start + '|' + c.end + '|' + c.room;
+var key=JSON.stringify(c);
     if (seen[key]) continue; seen[key] = true; uniqueCourses.push(c);
   }
   if (!uniqueCourses.length && !exams.length && !grades.length) {
     return JSON.stringify({ error: 'no-data' });
   }
-  return JSON.stringify({ source: 'yuanchuan-edu-webview', courses: uniqueCourses, exams: exams, grades: grades });
+  var result={source:'yuanchuan-edu-webview',courses:uniqueCourses};
+  if(practices.length)result.practices=practices;
+  if(exams.length)result.exams=exams;
+  if(grades.length)result.grades=grades;
+  var current=clean(document.body && document.body.innerText).match(/(?:当前|现在|本周|教学周)[^0-9]{0,6}(\d{1,2})\s*周/);
+  if(current&&+current[1]>=1&&+current[1]<=60){
+    var d=new Date();d.setDate(d.getDate()-(d.getDay()+6)%7-7*(+current[1]-1));
+    result.semester={name:'当前学期',startMonday:[d.getFullYear(),('0'+(d.getMonth()+1)).slice(-2),('0'+d.getDate()).slice(-2)].join('-'),totalWeeks:Math.max(20,+current[1])};
+  }
+  return JSON.stringify(result);
 })()
 ''';
 /// 把 evaluateJavaScript / WebView 返回的结果规整为 JSON 文本。

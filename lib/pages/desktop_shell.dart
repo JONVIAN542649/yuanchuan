@@ -360,7 +360,7 @@ class _DesktopShellState extends State<DesktopShell> {
                     margin: const EdgeInsets.fromLTRB(0, 0, 8, 8),
                     clipBehavior: Clip.antiAlias,
                     decoration: BoxDecoration(
-                      color: context.surface,
+color:context.canvas,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
                           color: context.line.withValues(alpha: 0.6)),
@@ -820,7 +820,7 @@ class _RailState extends State<_Rail> {
     return Container(
       width: 64,
       // Claude 的侧栏比内容区稍深一点，靠底色区分层次，不用重边框。
-      color: context.canvas,
+color:context.isDark?const Color(0xff1f1f1f):const Color(0xfffafafa),
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
         children: [

@@ -279,7 +279,19 @@ final class StreamToolbar extends LinearLayout {
                 label.setText(title);
                 label.setTextColor(p.ink);
                 label.setTextSize(15);
-                row.addView(label, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+                LinearLayout copy = new LinearLayout(game);
+                copy.setOrientation(LinearLayout.VERTICAL);
+                copy.addView(label);
+                if (action.help != null) {
+                    TextView hint = new TextView(game);
+                    hint.setText(action.help);
+                    hint.setTextSize(11);
+                    hint.setTextColor(p.subtle);
+                    hint.setSingleLine();
+                    hint.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    copy.addView(hint);
+                }
+                row.addView(copy, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
 
                 row.setOnClickListener(v -> {
                     if (dialog != null) dialog.dismiss();
@@ -287,10 +299,6 @@ final class StreamToolbar extends LinearLayout {
                 });
             }
 
-            if (action.help != null) {
-                View info = StreamDialogs.makeHelpBadge(game, p, action.label + "说明", v -> help(action));
-                row.addView(info, new LayoutParams(dp(40), dp(40)));
-            }
             content.addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, dp(46)));
         }
 
