@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'dart:io';
+import '../services/remote_launcher.dart';
+import 'netdisk_page.dart';
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
@@ -23,6 +24,38 @@ Future<void> openPlugin(
         store: appState.aiReminderStore,
       ),
     ));
+  }
+  if (pluginId == 'downloads') {
+    return Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: SafeArea(child: NetdiskPage()))));
+  }
+  if (pluginId == 'remote') {
+    return Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (ctx) => Scaffold(
+            appBar: AppBar(title: const Text('远程操控')),
+            body: ListenableBuilder(
+                listenable: appState,
+                builder: (ctx, _) {
+                  final pcs = appState.devices
+                      .where(
+                          (d) => d.device.platform.toLowerCase() != 'android')
+                      .toList();
+                  if (pcs.isEmpty) {
+                    return const Center(child: Text('请先配对电脑并在电脑端开启远程桌面'));
+                  }
+                  return ListView(children: [
+                    for (final d in pcs)
+                      ListTile(
+                          leading: const Icon(Icons.computer_outlined),
+                          title: Text(d.device.name),
+                          subtitle: Text(d.online ? '在线' : '离线'),
+                          enabled: d.online,
+                          onTap: d.online
+                              ? () => RemoteLauncher.open(
+                                  ctx, appState, d.device.id)
+                              : null)
+                  ]);
+                }))));
   }
   if (pluginId != 'schedule') return Future<void>.value();
   return Navigator.of(context).push(MaterialPageRoute<void>(
@@ -98,12 +131,7 @@ class PluginManagerList extends StatelessWidget {
       listenable: registry,
       builder: (context, _) {
         final added = registry.addedIds;
-        // 网盘下载 / 远程桌面只在电脑端成立，手机插件页不展示这两个入口。
-        final available = registry.addablePlugins
-            .where((p) =>
-                Platform.isWindows ||
-                (p.id != 'downloads' && p.id != 'remote'))
-            .toList();
+        final available = registry.addablePlugins;
         return ListView(
           padding: EdgeInsets.fromLTRB(16, embeddedHeader ? 8 : 12, 16, 32),
           children: [
@@ -126,7 +154,7 @@ class PluginManagerList extends StatelessWidget {
                   // 这句文案还在说"出现在首页「插件」下面"，对不上了，改成不依赖那个标题。
                   desktop
                       ? '还没有添加插件。添加后会出现在左侧导航栏下面。'
-                      : '还没有添加插件。添加后会出现在首页会话列表下面，或头像上方的快捷栏（课表/待办）。',
+                      : '还没有添加插件。添加后会出现在首页设备上方的快捷栏。',
                   style: TextStyle(fontSize: 13.5, color: context.subtle),
                 ),
               )

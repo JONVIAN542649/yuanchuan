@@ -1,4 +1,3 @@
-
 (function () {
   function clean(text) {
     return String(text == null ? '' : text)
@@ -25,38 +24,32 @@
       var single = text.match(/第?\s*(\d{1,2})\s*节/);
       if (single) vol = [null, single[1], single[1]];
     }
-    if (!vol) return [540, 660];
-    var a = +vol[1], b = +vol[2];
-    var starts = { 1: 480, 2: 480, 3: 600, 4: 600, 5: 840, 6: 840, 7: 960, 8: 960, 9: 1140, 10: 1140, 11: 1260, 12: 1260, 13: 1260, 14: 1260 };
-    var ends = { 1: 580, 2: 580, 3: 700, 4: 700, 5: 940, 6: 940, 7: 1060, 8: 1060, 9: 1240, 10: 1240, 11: 1360, 12: 1360, 13: 1360, 14: 1360 };
-    var s = starts[a] || 480, e = ends[b] || (starts[a] ? starts[a] + 100 : 660);
-    return [s, e];
+    if (!vol) {
+      var n=text.match(/(?:^|上午|下午|晚上|\s)第?\s*(\d{1,2})\s*$/);
+      if(n)vol=[null,n[1],n[1]];
+    }
+    if(!vol)return null;
+    var a=+vol[1],b=+vol[2],times=[[510, 555], [560, 605], [625, 670], [675, 720], [870, 915], [920, 965], [985, 1030], [1035, 1080], [1170, 1215], [1225, 1270], [1280, 1325]];
+    return times[a-1]&&times[b-1]&&a<=b?[times[a-1][0],times[b-1][1]]:null;
   }
   function parseWeeks(line) {
-    var odd = /单/.test(line), even = /双/.test(line);
-    var out = [];
-    function push(w) {
-      if (w < 1 || w > 60) return;
-      if (odd && w % 2 === 0) return;
-      if (even && w % 2 === 1) return;
-      if (out.indexOf(w) < 0) out.push(w);
-    }
-    var range = line.match(/(\d{1,2})\s*[-~—至]\s*(\d{1,2})/);
-    if (range) {
-      var a = +range[1], b = +range[2];
-      for (var w = a; w <= b && w <= 60; w++) push(w);
-      if (out.length) return out;
-    }
-    var re = /\d{1,2}/g, m;
-    while ((m = re.exec(line))) push(+m[0]);
-    return out;
+    var out=[];
+    line.replace(/(?:第)?\d+\s*(?:[-~—至]\s*\d+)?\s*节/g,'').replace(/[（(]?\s*(?:周次|节次|时间)\s*[:：]/g,'').replace(/(\d周(?:[（(][单双][）)])?)\s+(?=\d)/g,'$1,').split(/[,，、;；]/).forEach(function(segment){
+      var m=segment.match(/(\d{1,2})\s*(?:[-~–—至]\s*(\d{1,2}))?/);
+      if(!m)return;
+      for(var w=+m[1];w<=+(m[2]||m[1])&&w<=60;w++){
+        if(!w||(/单/.test(segment)&&w%2===0)||(/双/.test(segment)&&w%2===1))continue;
+        if(out.indexOf(w)<0)out.push(w);
+      }
+    });
+    return out.sort(function(a,b){return a-b;});
   }
   function isWeeksLine(line) {
     return /周/.test(line) || /^\s*[\(（]?\[\s*\d/.test(line) || /^\d{1,2}\s*[-~—至,，]\s*\d{1,2}/.test(line);
   }
   function cellLines(cell) {
     var html = (cell && cell.innerHTML) || '';
-    var parts = html.split(/<br\s*\/?>/i);
+    var parts = html.split(/<br\s*\/?>|<\/(?:div|p|li)>/i);
     var out = [];
     for (var i = 0; i < parts.length; i++) {
       var tmp = document.createElement('div');
@@ -68,21 +61,34 @@
   }
   function parseCourseCell(cell, weekday, start, end) {
     var lines = cellLines(cell);
+    if(cell.querySelector){
+      var title=cell.querySelector('.title,.kcmc');
+      if(title)lines.unshift(clean(title.textContent));
+      var fields=cell.querySelectorAll('[title]');
+      for(var k=0;k<fields.length;k++){
+        var label=fields[k].getAttribute('title')||'';
+        if(/周次|节次|教师|场地|地点/.test(label))lines.push(label+'：'+clean(fields[k].textContent));
+      }
+    }
     if (!lines.length) return null;
     var nameLines = [];
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
       if (!line || /^[\-—–\s]+$/.test(line)) continue;
-      if (nameLines.length === 0) { nameLines.push(line); continue; }
+      if (nameLines.length === 0) { nameLines.push(line); }
       var weeks = null, room = '', teacher = '';
       for (var j = 1; j < lines.length; j++) {
         var l = lines[j];
         if (!l || l === nameLines[0]) continue;
-        if (isWeeksLine(l) && /周|单|双/.test(l)) { weeks = parseWeeks(l); continue; }
+        if(/^(?:教师|老师|任课教师)[:：]/.test(l)){teacher=l.split(/[:：]/).pop().trim();continue;}
+        if(/^(?:场地|教室|上课地点|地点)[:：]/.test(l)){room=l.split(/[:：]/).pop().trim();continue;}
+        if (isWeeksLine(l) && /周|单|双/.test(l)) { var ws=parseWeeks(l); if(ws.length)weeks=ws;continue; }
         if (/\d/.test(l) || /(教室|楼|馆|室|场|中心|机房|阶梯|校区)/.test(l)) { room = room || l; continue; }
         if (/^[\u4e00-\u9fa5·]{2,8}$/.test(l)) teacher = teacher || l;
       }
       var name = nameLines[0];
+      if(!weeks && /\d\s*周/.test(name))weeks=parseWeeks(name);
+      if(!weeks && lines.some(function(l){return /周次|周数/.test(l)&&!/每周|全周/.test(l);}))throw Error('无法识别周次，请核对课表');
       if (/^\d+$/.test(name)) return null;
       return {
         name: name,
@@ -98,50 +104,126 @@
     }
     return null;
   }
-  var courses = [], exams = [], grades = [];
-  var tables = document.querySelectorAll('table');
+  // B7 修复：正方教务系统 V-9.0 的课表表格大量使用 rowspan（同一门课跨多节合并成一个
+  // 单元格），这意味着某一行的 row.cells 并不包含被上方 rowspan 占用的列——直接按列号
+  // cells[col] 去取会错位，取到的全是隔壁列的内容，parseCourseCell 解析失败、
+  // courses.length 变成 0，最终报 no-data。这里用标准的「网格归一化」算法重建一个
+  // grid[行][列] = 实际单元格 的映射（同时处理 rowspan 与 colspan），下面的日期列识别、
+  // 课程单元格读取都改成查 grid，不再直接查 row.cells。
+  function buildGrid(table) {
+    var rows = table.rows;
+    var grid = [];
+    var occupancy = {}; // occupancy[col] = {remaining, cell, anchorRow, rowSpan}
+    for (var r = 0; r < rows.length; r++) {
+      var row = rows[r];
+      var gridRow = [];
+      var col = 0, cellIdx = 0;
+      var guard = 0;
+      while (cellIdx < row.cells.length || (occupancy[col] && occupancy[col].remaining > 0)) {
+        if (++guard > 200) break; // 防御：异常表格不要死循环
+        var occ = occupancy[col];
+        if (occ && occ.remaining > 0) {
+          gridRow[col] = { el: occ.cell, anchorRow: occ.anchorRow, rowSpan: occ.rowSpan };
+          occ.remaining--;
+          col++;
+          continue;
+        }
+        if (cellIdx >= row.cells.length) break;
+        var cell = row.cells[cellIdx];
+        var colSpan = cell.colSpan || 1;
+        var rowSpan = cell.rowSpan || 1;
+        for (var k = 0; k < colSpan; k++) {
+          gridRow[col] = { el: cell, anchorRow: r, rowSpan: rowSpan };
+          if (rowSpan > 1) {
+            occupancy[col] = { remaining: rowSpan - 1, cell: cell, anchorRow: r, rowSpan: rowSpan };
+          }
+          col++;
+        }
+        cellIdx++;
+      }
+      grid.push(gridRow);
+    }
+    return grid;
+  }
+  var courses = [], exams = [], grades = [], practices=[];
+  // 教务系统常把实际课表放在同源的内层页面。
+  var tables = [];
+  function collectTables(doc, depth) {
+    if (!doc || depth > 6) return;
+    Array.prototype.push.apply(tables, doc.querySelectorAll('table'));
+    var frames = doc.querySelectorAll('iframe,frame');
+    for (var fi = 0; fi < frames.length; fi++) {
+      try { collectTables(frames[fi].contentDocument, depth + 1); } catch (_) {}
+    }
+  }
+  collectTables(document, 0);
   var dayNames = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 7, '天': 7 };
   for (var ti = 0; ti < tables.length; ti++) {
     var table = tables[ti];
     var rows = table.rows;
     if (!rows || rows.length < 2) continue;
-    // —— 课表 ——
+    var grid = buildGrid(table);
+    // —— 课表（grid 归一化后按列识别星期几）——
     var dayCols = null, headerRow = -1;
-    for (var ri = 0; ri < Math.min(rows.length, 4) && !dayCols; ri++) {
-      var cells = rows[ri].cells;
+    for (var ri = 0; ri < Math.min(grid.length, 4) && !dayCols; ri++) {
+      var hRow = grid[ri] || [];
       var map = {};
-      for (var ci = 0; ci < cells.length; ci++) {
-        var t = clean(cells[ci].textContent).replace(/\s+/g, '');
+      for (var ci = 0; ci < hRow.length; ci++) {
+        var hDesc = hRow[ci];
+        if (!hDesc) continue;
+        var t = clean(hDesc.el.textContent).replace(/\s+/g, '');
         var dm = /(?:星期|周)([一二三四五六日天])/.exec(t);
         if (dm) map[ci] = dayNames[dm[1]];
       }
       if (Object.keys(map).length >= 5) { dayCols = map; headerRow = ri; }
     }
     if (dayCols) {
-      for (var r = headerRow + 1; r < rows.length; r++) {
-        var row = rows[r];
-        var rc = row.cells;
-        if (!rc || !rc.length) continue;
+      // 先算每一行的节次/时间范围（取该行里不属于星期列的文字，例如最左边的「节次」列）。
+      var rowRanges = {};
+      for (var rr2 = headerRow + 1; rr2 < grid.length; rr2++) {
+        var gRow = grid[rr2] || [];
+        if (!gRow.length) continue;
         var headerText = '';
-        for (var c0 = 0; c0 < rc.length; c0++) {
-          if (dayCols[c0] == null) { headerText += ' ' + clean(rc[c0].textContent); }
+        for (var c0 = 0; c0 < gRow.length; c0++) {
+          if (dayCols[c0] == null && gRow[c0]) { headerText += ' ' + clean(gRow[c0].el.textContent); }
         }
-        var range = sectionRange(headerText);
-        var cols = Object.keys(dayCols);
+        rowRanges[rr2] = sectionRange(headerText);
+      }
+      var cols = Object.keys(dayCols);
+      for (var r = headerRow + 1; r < grid.length; r++) {
+        var gridRow = grid[r] || [];
         for (var k = 0; k < cols.length; k++) {
           var col = +cols[k];
-          if (col >= rc.length) continue;
-          var cell = rc[col];
+          var desc = gridRow[col];
+          if (!desc) continue;
+          // 这个单元格如果是靠 rowspan 从上面一行「借」过来的（anchorRow !== 当前行），
+          // 说明在它真正所在的那一行已经处理过一次，这里跳过，避免同一门课重复三四次。
+          if (desc.anchorRow !== r) continue;
+          var cell = desc.el;
           if (!clean(cell.textContent)) continue;
-          var parsed = parseCourseCell(cell, dayCols[col], range[0], range[1]);
-          if (!parsed) continue;
-          if (parsed.start >= parsed.end) parsed.end = parsed.start + 100;
-          courses.push(parsed);
+          var startRange = rowRanges[r];
+          if(!startRange || cell.colSpan>1){
+            var practice=clean(cell.textContent);
+            if(/实践|实习|实训/.test(practice)&&/周/.test(practice)&&practices.indexOf(practice)<0)practices.push(practice);
+            continue;
+          }
+          var endRowIdx = r + (desc.rowSpan || 1) - 1;
+          var endRange = rowRanges[endRowIdx] || startRange;
+          var start = startRange[0];
+          var end = endRange[1] > start ? endRange[1] : start + 100;
+          var blocks=cell.querySelectorAll?cell.querySelectorAll('.timetable_con'):null;
+          if(!blocks||!blocks.length)blocks=[cell];
+          for(var bi=0;bi<blocks.length;bi++){
+            var node=blocks[bi], explicit=clean(node.textContent).match(/(?:第|\()?\d{1,2}\s*[-—~至]\s*\d{1,2}\s*节/);
+            var range=explicit&&sectionRange(explicit[0]);
+            var parsed=parseCourseCell(node,dayCols[col],range?range[0]:start,range?range[1]:end);
+            if(parsed) courses.push(parsed);
+          }
         }
       }
       continue;
     }
-    // —— 考试 / 成绩 ——
+    // —— 考试 / 成绩（结构一般不带 rowspan，维持原逻辑按 rows[].cells 读取）——
     var headerFound = null;
     for (var rr = 0; rr < Math.min(rows.length, 3) && !headerFound; rr++) {
       var texts = [];
@@ -219,11 +301,20 @@
   var seen = {}, uniqueCourses = [];
   for (var i = 0; i < courses.length; i++) {
     var c = courses[i];
-    var key = c.name + '|' + c.weekday + '|' + c.start + '|' + c.end + '|' + c.room;
+var key=JSON.stringify(c);
     if (seen[key]) continue; seen[key] = true; uniqueCourses.push(c);
   }
   if (!uniqueCourses.length && !exams.length && !grades.length) {
     return JSON.stringify({ error: 'no-data' });
   }
-  return JSON.stringify({ source: 'yuanchuan-edu-webview', courses: uniqueCourses, exams: exams, grades: grades });
+  var result={source:'yuanchuan-edu-webview',courses:uniqueCourses};
+  if(practices.length)result.practices=practices;
+  if(exams.length)result.exams=exams;
+  if(grades.length)result.grades=grades;
+  var current=clean(document.body && document.body.innerText).match(/(?:当前|现在|本周|教学周)[^0-9]{0,6}(\d{1,2})\s*周/);
+  if(current&&+current[1]>=1&&+current[1]<=60){
+    var d=new Date();d.setDate(d.getDate()-(d.getDay()+6)%7-7*(+current[1]-1));
+    result.semester={name:'当前学期',startMonday:[d.getFullYear(),('0'+(d.getMonth()+1)).slice(-2),('0'+d.getDate()).slice(-2)].join('-'),totalWeeks:Math.max(20,+current[1])};
+  }
+  return JSON.stringify(result);
 })()

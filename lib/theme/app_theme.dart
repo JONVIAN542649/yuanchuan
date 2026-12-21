@@ -51,10 +51,10 @@ class _Palette {
 
   static const claudeLight = _Palette(
     ink: Color(0xFF2B2A27),
-    subtle: Color(0xFF7A776F),
-    canvas: Color(0xFFF5F4EE),
+    subtle: Color(0xFF65625D),
+    canvas: Color(0xFFFFFFFF),
     surface: Color(0xFFFFFFFF),
-    line: Color(0xFFE4E1D8),
+    line: Color(0xFFE8E8E8),
     chip: Color(0xFFEBE8DF),
     chipHover: Color(0xFFE3DFD4),
     accent: Color(0xFFC96442),
@@ -62,18 +62,18 @@ class _Palette {
   static const claudeDark = _Palette(
     ink: Color(0xFFECE9E1),
     subtle: Color(0xFF9E9A90),
-    canvas: Color(0xFF262624),
-    surface: Color(0xFF30302E),
-    line: Color(0xFF3D3D3A),
+    canvas: Color(0xFF191919),
+    surface: Color(0xFF1F1F1F),
+    line: Color(0xFF333333),
     chip: Color(0xFF393937),
     chipHover: Color(0xFF434340),
     accent: Color(0xFFD97757),
   );
   static const grokLight = _Palette(
     ink: Color(0xFF0D0D0D),
-    subtle: Color(0xFF6E6E73),
-    canvas: Color(0xFFFFFFFF),
-    surface: Color(0xFFF4F4F4),
+    subtle: Color(0xFF63636A),
+    canvas: Color(0xFFF8F8F5),
+    surface: Color(0xFFFEFEFD),
     line: Color(0xFFE8E8E8),
     chip: Color(0xFFF0F0F0),
     chipHover: Color(0xFFE6E6E6),
@@ -82,8 +82,8 @@ class _Palette {
   static const grokDark = _Palette(
     ink: Color(0xFFF5F5F5),
     subtle: Color(0xFF8E8E93),
-    canvas: Color(0xFF000000),
-    surface: Color(0xFF141414),
+    canvas: Color(0xFF181817),
+    surface: Color(0xFF242423),
     line: Color(0xFF262626),
     chip: Color(0xFF1C1C1E),
     chipHover: Color(0xFF2A2A2C),
@@ -521,7 +521,7 @@ class _EntranceState extends State<Entrance>
     final fade =
         CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic);
     final spring =
-        CurvedAnimation(parent: _controller, curve: Curves.easeOutBack);
+        CurvedAnimation(parent: _controller, curve: _isDesktop ? Curves.easeOutBack : Curves.easeOutCubic);
     return FadeTransition(
       opacity: fade,
       child: SlideTransition(

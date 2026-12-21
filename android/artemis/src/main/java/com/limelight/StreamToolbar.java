@@ -228,7 +228,8 @@ final class StreamToolbar extends LinearLayout {
         content.setPadding(dp(8), dp(8), dp(8), dp(8));
 
         for (Action action : actions.get()) {
-            if (!editing && "disconnect".equals(action.id)) {
+            if (!editing && ("disconnect".equals(action.id)||"quit".equals(action.id)||"shortcuts".equals(action.id))) continue;
+            if (!editing && ("ime".equals(action.id)||"quality".equals(action.id))) {
                 View divider = StreamDialogs.makeDivider(game, p);
                 LayoutParams divLp = new LayoutParams(LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
                 divLp.setMargins(dp(10), dp(6), dp(10), dp(6));
@@ -268,29 +269,17 @@ final class StreamToolbar extends LinearLayout {
                     show(page);
                 });
             } else {
-                StreamDialogs.VectorIconView iconView = StreamDialogs.makeVectorIcon(game, iconPath(action.id), p.ink);
-                LayoutParams iconLp = new LayoutParams(dp(18), dp(18));
-                iconLp.rightMargin = dp(12);
-                row.addView(iconView, iconLp);
-
                 TextView label = new TextView(game);
-                String title = action.id.equals("hud")
-                        ? (game.isHudVisible() ? "隐藏性能信息" : "显示性能信息") : action.label;
-                label.setText(title);
+                label.setText(action.label);
                 label.setTextColor(p.ink);
                 label.setTextSize(15);
-                row.addView(label, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-
+                row.addView(label);
                 row.setOnClickListener(v -> {
                     if (dialog != null) dialog.dismiss();
                     post(() -> run(action));
                 });
             }
 
-            if (action.help != null) {
-                View info = StreamDialogs.makeHelpBadge(game, p, action.label + "说明", v -> help(action));
-                row.addView(info, new LayoutParams(dp(40), dp(40)));
-            }
             content.addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, dp(46)));
         }
 

@@ -87,6 +87,7 @@ class TransferManager extends ChangeNotifier {
     this.readFavorites,
     this.applyFavorites,
     this.readSchedule,
+    this.onAnyTask,
     this.applySchedule,
     this.readMemory,
     this.applyMemory,
@@ -107,6 +108,7 @@ class TransferManager extends ChangeNotifier {
   final _syncing = <String>{};
 
   /// 课表插件：读本机课表载荷 / 合并对端载荷。两者都为 null 表示本端没装课表。
+  final Future<void> Function(SecureChannel,Map<String,dynamic>)? onAnyTask;
   final Map<String, dynamic> Function(String peer)? readSchedule;
   final Future<void> Function(String peer, Map<String, dynamic> data)?
       applySchedule;
@@ -220,6 +222,14 @@ class TransferManager extends ChangeNotifier {
   Future<void> sendItems(
       List<TransferItem> items, DiscoveredDevice device) async {
     final queue = <String>[];
+    final sources=items.map((item)=>item.path).whereType<String>().map(p.canonicalize).toSet();
+    for (var i=0;i<_records.length;i++) {
+      final r=_records[i];
+      if(r.direction==TransferDirection.receiving && r.savePath!=null &&
+          sources.contains(p.canonicalize(r.savePath!))) {
+        _records[i]=r.revised(usedAsSource:true);
+      }
+    }
     for (final item in items) {
       final safePath = safeRelativePath(item.relativePath);
       final now = DateTime.now();
@@ -914,6 +924,10 @@ class TransferManager extends ChangeNotifier {
               _syncing.remove(id);
             }
             return;
+          case 'anyTask':
+            if(!privatePeer||onAnyTask==null)return;
+            await onAnyTask!(channel,message.header);
+            return;
           case 'scheduleV1':
             // 课表插件：与收藏同一套「先对摘要、不同则互换整份」的握手，
             // 但载荷只含课表，不碰凭据、保险箱、收藏。
@@ -932,6 +946,7 @@ class TransferManager extends ChangeNotifier {
               'digest': message.header['digest'],
               'cleared': message.header['cleared'] == true,
               'courses': remoteCourses is List ? remoteCourses : const [],
+              for(final key in ['semester','practices','exams','grades']) if(message.header.containsKey(key))key:message.header[key],
             };
             if (message.header['digest'] == localSchedule['digest']) {
               // 内容相同：让课表存储记下该对端已同步（不触发任何覆盖提示）。
@@ -1123,6 +1138,23 @@ class TransferManager extends ChangeNotifier {
     }
   }
 
+  /// Only the selected, authenticated Windows peer on the LAN can receive a task.
+  Future<SecureChannel?> openAnyChannel(String id) async {
+    final trusted = deviceStore.byId(id);
+    if (trusted == null || trusted.platform.toLowerCase() != 'windows') {
+      return null;
+    }
+    final channel = await _openSenderChannel(id, directOnly: true);
+    if (channel == null) return null;
+    if (channel.peerId == id &&
+        trusted.publicKey == base64Encode(channel.peerPublicKey) &&
+        isPrivateLan(channel.socket.remoteAddress)) {
+      return channel;
+    }
+    await _closeChannel(channel);
+    return null;
+  }
+
   /// 课表同步（发起端）：把本机课表推给对端，并接收对端更晚的一份。
   ///
   /// 与收藏同步同构：先给 revision + digest，对端若已有同一份就直接回
@@ -1151,6 +1183,7 @@ class TransferManager extends ChangeNotifier {
         'digest': local['digest'],
         'cleared': local['cleared'] == true,
         'courses': local['courses'],
+        for(final key in ['semester','practices','exams','grades']) if(local.containsKey(key))key:local[key],
       });
       final reply = await channel.read(timeout: const Duration(seconds: 10));
       if (reply.type == 'scheduleEqual') return true;
@@ -1885,6 +1918,7 @@ extension TransferRecordRevision on TransferRecord {
     String? error,
     bool clearError = false,
     String? savePath,
+    bool? usedAsSource,
     bool? isText,
     String? textContent,
     DateTime? updatedAt,
@@ -1902,6 +1936,7 @@ extension TransferRecordRevision on TransferRecord {
         status: status ?? this.status,
         error: clearError ? null : error ?? this.error,
         savePath: savePath ?? this.savePath,
+        usedAsSource: usedAsSource ?? this.usedAsSource,
         createdAt: createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
         item: item ?? this.item,

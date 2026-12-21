@@ -29,6 +29,8 @@ void main() {
     await tester.tap(find.byTooltip('切到工作模式'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('切到助理模式'), findsOneWidget);
+    expect(find.textContaining('这次要处理什么'), findsOneWidget);
+    expect(find.byTooltip('复制'), findsNothing);
 
     expect(find.byTooltip('工作对话列表'), findsOneWidget);
     expect(find.byTooltip('新建对话'), findsOneWidget);

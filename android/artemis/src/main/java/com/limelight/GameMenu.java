@@ -232,36 +232,19 @@ public class GameMenu implements Game.GameMenuCallbacks {
 
     private List<StreamToolbar.Action> actions() {
         List<StreamToolbar.Action> items = new ArrayList<>();
-        items.add(new StreamToolbar.Action("ime", "手机键盘", "在手机上选字后发送到电脑。建议在输入法设置里开启悬浮模式。", game::toggleKeyboard));
-        items.add(new StreamToolbar.Action("zoom", game.isZoomModeEnabled() ? "返回操控" : "屏幕缩放",
-                "开启后双指缩放、单指平移画面。点返回操控可继续移动鼠标。", game::toggleZoomMode));
-        if (dialogScreenContext == game) {
-            items.add(new StreamToolbar.Action("rotate", "旋转屏幕", null, game::rotateScreen));
-        }
-        items.add(new StreamToolbar.Action("keyboard", "全键盘", "显示电脑键盘，可组合使用 Ctrl、Alt、Shift 等按键。", game::toggleFullKeyboard));
-        items.add(new StreamToolbar.Action("copy", "复制", "Ctrl + C，复制电脑上选中的内容。",
-                () -> sendKeys(new short[]{KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_C})));
-        items.add(new StreamToolbar.Action("paste", "粘贴", "Ctrl + V，粘贴电脑剪贴板的内容。",
-                () -> sendKeys(new short[]{KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_V})));
-        if (game.allowChangeMouseMode) {
-            items.add(new StreamToolbar.Action("mouse", "鼠标设置", "触控灵敏度、指针大小与颜色都在这里。", () -> game.showMouseSettings(dialogScreenContext)));
-        }
-        if (game.hasRemoteCursorAppearance()) {
-            items.add(new StreamToolbar.Action("cursor", "光标外观",
-                    "只改变手机串流画面里的指针，不会改变电脑本机光标。",
-                    () -> game.showRemoteCursorAppearance(dialogScreenContext)));
-        }
-        items.add(new StreamToolbar.Action("quality", "画质与帧率", "切换帧率上限（自动/120/90/60）和编码格式（H.264 极速 / HEVC 高画质），重新连接后生效。",
-                () -> game.selectStreamQuality(dialogScreenContext)));
-        // P2-3 修复：恢复性能信息开关。之前只是把它从这个菜单删了，但 StreamToolbar 里
-        // 图标状态、动态文案、长按说明（game.performanceHelp()）全都还在、也都没坏，
-        // 真正缺的只是这一个入口——重新接上，而不是把那些代码也当死代码删掉。
-        items.add(new StreamToolbar.Action("hud", game.isHudVisible() ? "隐藏性能信息" : "显示性能信息",
-                null, game::toggleHUD));
-        items.add(new StreamToolbar.Action("keys", "特殊按键", "在画面上显示或隐藏常用的电脑按键。", game::toggleKeyboardController));
-        items.add(new StreamToolbar.Action("shortcuts", "组合键", "选择一组快捷键发送给电脑，例如 Alt + F4。", this::showSpecialKeysMenu));
-        items.add(new StreamToolbar.Action("disconnect", "断开连接", "退出本次连接，电脑端会话可继续使用。", game::disconnect));
-        items.add(new StreamToolbar.Action("quit", "终止会话", "请求电脑结束当前串流会话，再次连接时重新启动。", game::quit));
+        items.add(new StreamToolbar.Action("copy", "复制内容", null, () -> sendKeys(new short[]{KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_C})));
+        items.add(new StreamToolbar.Action("paste", "粘贴内容", null, () -> sendKeys(new short[]{KeyboardTranslator.VK_LCONTROL, KeyboardTranslator.VK_V})));
+        items.add(new StreamToolbar.Action("ime", "手机键盘", null, game::toggleKeyboard));
+        items.add(new StreamToolbar.Action("keyboard", "电脑全键", null, game::toggleFullKeyboard));
+        items.add(new StreamToolbar.Action("keys", "特殊按键", null, game::toggleKeyboardController));
+        items.add(new StreamToolbar.Action("mouse", "鼠标设置", null, () -> game.showMouseSettings(dialogScreenContext)));
+        items.add(new StreamToolbar.Action("quality", "画质帧率", null, () -> game.selectStreamQuality(dialogScreenContext)));
+        items.add(new StreamToolbar.Action("zoom", game.isZoomModeEnabled() ? "返回操控" : "屏幕缩放", null, game::toggleZoomMode));
+        items.add(new StreamToolbar.Action("rotate", "旋转屏幕", null, game::rotateScreen));
+        // Keep session controls available for the pinned toolbar.
+        items.add(new StreamToolbar.Action("shortcuts", "组合按键", null, this::showSpecialKeysMenu));
+        items.add(new StreamToolbar.Action("disconnect", "断开连接", null, game::disconnect));
+        items.add(new StreamToolbar.Action("quit", "终止会话", null, game::quit));
         return items;
     }
 

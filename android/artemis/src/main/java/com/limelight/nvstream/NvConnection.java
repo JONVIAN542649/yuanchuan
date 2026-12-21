@@ -487,30 +487,43 @@ public class NvConnection {
         }
     }
     
-    public void sendMouseMove(final short deltaX, final short deltaY)
-    {
-        if (!isMonkey) {
-            MoonBridge.sendMouseMove(deltaX, deltaY);
-        }
+    public interface PointerObserver {
+        void update(float x, float y);
+        int referenceWidth();
+        int referenceHeight();
     }
-
-    public void sendMousePosition(short x, short y, short referenceWidth, short referenceHeight)
-    {
-        if (!isMonkey) {
-            MoonBridge.sendMousePosition(x, y, referenceWidth, referenceHeight);
+    public volatile PointerObserver pointerObserver;
+    private double pointerX=.5, pointerY=.5;
+    private synchronized void move(int a,int b,int w,int h,boolean relative) {
+        if (isMonkey) return;
+        PointerObserver listener=pointerObserver;
+        if (listener==null) {
+            if (!relative) MoonBridge.sendMousePosition((short)a,(short)b,(short)w,(short)h);
+            else if(w>0) MoonBridge.sendMouseMoveAsMousePosition((short)a,(short)b,(short)w,(short)h);
+            else MoonBridge.sendMouseMove((short)a,(short)b);
+            return;
         }
+        if(w<=0) w=listener.referenceWidth();
+        if(h<=0) h=listener.referenceHeight();
+        pointerX=Math.max(0,Math.min(1,(relative?pointerX:0)+a/(double)w));
+        pointerY=Math.max(0,Math.min(1,(relative?pointerY:0)+b/(double)h));
+        sendPointer(listener);
     }
-
-    public void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight)
-    {
-        if (!isMonkey) {
-            MoonBridge.sendMouseMoveAsMousePosition(deltaX, deltaY, referenceWidth, referenceHeight);
-        }
+    private synchronized void sendPointer(PointerObserver listener) {
+        final short ref=30000;
+        short x=(short)Math.round(pointerX*ref), y=(short)Math.round(pointerY*ref);
+        MoonBridge.sendMousePosition(x,y,ref,ref);
+        listener.update(x/(float)ref,y/(float)ref);
     }
+    public void sendMouseMove(short dx, short dy){move(dx,dy,0,0,true);}
+    public void sendMousePosition(short x,short y,short w,short h){move(x,y,w,h,false);}
+    public void sendMouseMoveAsMousePosition(short dx,short dy,short w,short h){move(dx,dy,w,h,true);}
 
     public void sendMouseButtonDown(final byte mouseButton)
     {
         if (!isMonkey) {
+            PointerObserver listener=pointerObserver;
+            if(listener!=null) sendPointer(listener);
             MoonBridge.sendMouseButton(MouseButtonPacket.PRESS_EVENT, mouseButton);
         }
     }

@@ -139,3 +139,20 @@ install(FILES
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../assets/sounds"
   DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
+
+# Goose ACP v1.64.0, from aaif-goose/goose. Pin the upstream release digest.
+set(GOOSE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/goose")
+set(GOOSE_ZIP "${GOOSE_ROOT}/goose-acp-x86_64-pc-windows-msvc.zip")
+file(SHA256 "${GOOSE_ZIP}" GOOSE_SHA)
+if(NOT GOOSE_SHA STREQUAL "733fa0d409c484d3cf74f16f2a565a93076a586e54587310b98396650f4488d1")
+  message(FATAL_ERROR "Goose ACP checksum mismatch")
+endif()
+set(GOOSE_STAGE "${CMAKE_CURRENT_BINARY_DIR}/goose-${GOOSE_SHA}")
+file(MAKE_DIRECTORY "${GOOSE_STAGE}")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf "${GOOSE_ZIP}"
+  WORKING_DIRECTORY "${GOOSE_STAGE}" RESULT_VARIABLE GOOSE_RESULT)
+if(NOT GOOSE_RESULT STREQUAL "0")
+  message(FATAL_ERROR "Goose ACP extraction failed")
+endif()
+install(FILES "${GOOSE_STAGE}/goose-acp.exe" "${GOOSE_ROOT}/LICENSE"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/goose" COMPONENT Runtime)

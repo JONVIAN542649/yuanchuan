@@ -10,15 +10,8 @@ import 'pdf_text_extractor.dart';
 class PdfTimetableParser {
   PdfTimetableParser._();
 
-  // 与学校作息一致：1-2节 08:00-09:50，3-4节 10:10-12:00 …
-  static const _starts = {
-    1: 480, 2: 480, 3: 610, 4: 610, 5: 810, 6: 810,
-    7: 940, 8: 940, 9: 1110, 10: 1110, 11: 1230, 12: 1230,
-  };
-  static const _ends = {
-    1: 590, 2: 590, 3: 720, 4: 720, 5: 920, 6: 920,
-    7: 1050, 8: 1050, 9: 1220, 10: 1220, 11: 1340, 12: 1340,
-  };
+static const _starts={1: 510, 2: 560, 3: 625, 4: 675, 5: 870, 6: 920, 7: 985, 8: 1035, 9: 1170, 10: 1225, 11: 1280};
+static const _ends={1: 555, 2: 605, 3: 670, 4: 720, 5: 915, 6: 965, 7: 1030, 8: 1080, 9: 1215, 10: 1270, 11: 1325};
 
   static int _weekdayNumber(String ch) {
     const map = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 7, '天': 7};
@@ -85,8 +78,7 @@ class PdfTimetableParser {
       if (direct == null) return null;
       final a = int.parse(direct.group(1)!);
       final b = direct.group(2) == null ? a : int.parse(direct.group(2)!);
-      if (a < 1 || b < a || a > 12) return null;
-      return (start: a.clamp(1, 12), end: b.clamp(1, 12));
+if(a<1||b<a||b>11)return null;return (start:a,end:b);
     }
 
     String? weeksText(String text) {
@@ -174,13 +166,13 @@ class PdfTimetableParser {
         if (teacher.isEmpty) {
           teacher = RegExp(r'教师[:：]\s*([^/]+)').firstMatch(metaText)?.group(1)?.trim() ?? '';
         }
-        final weekList = parseWeeks(weeks);
+        final weekList = parseWeeks(weeksText(metaText)??weeks);
+        if(weekList.isEmpty&&!weeks.contains('每周'))throw const ScheduleImportException('无法识别 PDF 周次，请检查后再导入');
         cells.add((
           course: ScheduleCourse(
             name: name,
             weekday: weekday,
-            start: _starts[range.start] ?? 480,
-            end: _ends[range.end] ?? 720,
+start:_starts[range.start]!,end:_ends[range.end]!,
             room: room,
             weeks: weekList,
             teacher: teacher,
@@ -234,7 +226,8 @@ class PdfTimetableParser {
       final year = term == 1 ? y : y + 1;
       final month = term == 1 ? 9 : 3;
       final first = DateTime(year, month, 1);
-      final start = first.add(Duration(days: (DateTime.monday - first.weekday) % 7));
+      // 教务对照图 2026-12-21 是第 17 周，本学期第一周跨月。
+      final start = year==2026&&term==1?DateTime(2026,8,31):first.add(Duration(days: (DateTime.monday - first.weekday) % 7));
       var maxWeek = 20;
       for (final c in courses) {
         for (final w in c.weeks) {

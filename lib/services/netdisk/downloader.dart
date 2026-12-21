@@ -111,6 +111,7 @@ class NetdiskDownloader extends ChangeNotifier {
 
   /// 系统默认：下载\YuanChuan\网盘
   static String get systemDir {
+    if (Platform.isAndroid) return '/storage/emulated/0/Download/YuanChuan/网盘';
     final home = Platform.environment['USERPROFILE'] ?? Directory.current.path;
     return p.join(home, 'Downloads', 'YuanChuan', '网盘');
   }

@@ -8,7 +8,7 @@ import '../services/any_memory.dart';
 import '../theme/app_theme.dart';
 import '../theme/smooth_scroll.dart';
 import 'any_memory_page.dart';
-import 'settings_page.dart' show HelpTip;
+import 'dart:io';
 
 /// Any 设置页：自定义助手名、多供应商/拉取模型、快慢双模型槽位、可选搜索 API 与记忆库入口。
 class AnySettingsPage extends StatefulWidget {
@@ -181,45 +181,83 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    _CardSection(
-                      title: '模型槽位',
-                      // T15 修复：快模型/思考模型这两个槽位已经删掉了，说明文字也要跟着改，
-                      // 不能继续说一个界面上根本不存在的东西。
-                      help: '助理默认 / 工作默认分别决定进入这两种模式时起步用哪个模型，可以随时改。',
-                      child: models.isEmpty
-                          ? Text(
-                              '先在下方添加供应商并拉取至少一个模型，即可分配槽位。',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: context.subtle,
+                    if (Platform.isWindows)
+                      _CardSection(
+                          title: '电脑操作',
+                          child: SwitchListTile(
+                              title: const Text('自动执行'),
+                              subtitle: const Text(
+                                  '工作模式使用内置 Goose。默认逐次确认。开启后允许模型读写、检索工作区文件并以当前用户权限运行 PowerShell。'),
+                              value: cfg.autoExecute,
+                              onChanged: (v) async {
+                                if (v &&
+                                    await showDialog<bool>(
+                                            context: context,
+                                            builder: (c) => AlertDialog(
+                                                    title:
+                                                        const Text('开启自动执行？'),
+                                                    content: const Text(
+                                                        '终端命令可访问工作区外的文件，也可能删除数据。只在信任模型和输入来源时开启。'),
+                                                    actions: [
+                                                      TextButton(
+                                                          onPressed: () =>
+                                                              Navigator.pop(
+                                                                  c, false),
+                                                          child:
+                                                              const Text('取消')),
+                                                      FilledButton(
+                                                          onPressed: () =>
+                                                              Navigator.pop(
+                                                                  c, true),
+                                                          child:
+                                                              const Text('开启'))
+                                                    ])) !=
+                                        true) {
+                                  return;
+                                }
+                                await cfg.setAutoExecute(v);
+                              }))
+                    else
+                      _CardSection(
+                        title: '模型槽位',
+                        // T15 修复：快模型/思考模型这两个槽位已经删掉了，说明文字也要跟着改，
+                        // 不能继续说一个界面上根本不存在的东西。
+                        help: '助理默认 / 工作默认分别决定进入这两种模式时起步用哪个模型，可以随时改。',
+                        child: models.isEmpty
+                            ? Text(
+                                '先在下方添加供应商并拉取至少一个模型，即可分配槽位。',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: context.subtle,
+                                ),
+                              )
+                            : Column(
+                                children: [
+                                  _ModelSlotRow(
+                                    label: '助理默认',
+                                    value: cfg.assistantDefaultModel,
+                                    options: models,
+                                    config: cfg,
+                                    onChanged: (ref) =>
+                                        unawaited(cfg.setModelSlots(
+                                      assistantDefault: ref,
+                                      updateAssistant: true,
+                                    )),
+                                  ),
+                                  _ModelSlotRow(
+                                    label: '工作默认',
+                                    value: cfg.workDefaultModel,
+                                    options: models,
+                                    config: cfg,
+                                    onChanged: (ref) =>
+                                        unawaited(cfg.setModelSlots(
+                                      workDefault: ref,
+                                      updateWork: true,
+                                    )),
+                                  ),
+                                ],
                               ),
-                            )
-                          : Column(
-                              children: [
-                                _ModelSlotRow(
-                                  label: '助理默认',
-                                  value: cfg.assistantDefaultModel,
-                                  options: models,
-                                  config: cfg,
-                                  onChanged: (ref) => unawaited(cfg.setModelSlots(
-                                    assistantDefault: ref,
-                                    updateAssistant: true,
-                                  )),
-                                ),
-                                _ModelSlotRow(
-                                  label: '工作默认',
-                                  value: cfg.workDefaultModel,
-                                  options: models,
-                                  config: cfg,
-                                  onChanged: (ref) => unawaited(cfg.setModelSlots(
-                                    workDefault: ref,
-                                    updateWork: true,
-                                  )),
-                                ),
-                              ],
-                            ),
-                    ),
-                    const SizedBox(height: 12),
+                      ),
                     const SizedBox(height: 12),
                     _CardSection(
                       title: '供应商',
@@ -243,7 +281,8 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                                   _ProviderTile(
                                     provider: p,
                                     config: cfg,
-                                    onEdit: () => _addOrEditProvider(existing: p),
+                                    onEdit: () =>
+                                        _addOrEditProvider(existing: p),
                                     onRename: () => _renameProvider(p),
                                   ),
                               ],
@@ -257,22 +296,27 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                         children: [
                           DropdownButtonFormField<String>(
                             initialValue: _searchProvider,
-                            decoration: const InputDecoration(labelText: '搜索服务'),
+                            decoration:
+                                const InputDecoration(labelText: '搜索服务'),
                             items: const [
-                              DropdownMenuItem(value: 'none', child: Text('不使用')),
+                              DropdownMenuItem(
+                                  value: 'none', child: Text('不使用')),
                               DropdownMenuItem(
                                   value: 'builtin',
                                   child: Text('内置免费（必应 / DuckDuckGo）')),
                               DropdownMenuItem(
                                   value: 'tavily', child: Text('Tavily')),
-                              DropdownMenuItem(value: 'exa', child: Text('Exa')),
+                              DropdownMenuItem(
+                                  value: 'exa', child: Text('Exa')),
                               DropdownMenuItem(
                                   value: 'bocha', child: Text('博查')),
                               DropdownMenuItem(
                                   value: 'searxng', child: Text('自建 SearXNG')),
                             ],
                             onChanged: (v) {
-                              if (v != null) setState(() => _searchProvider = v);
+                              if (v != null) {
+                                setState(() => _searchProvider = v);
+                              }
                             },
                           ),
                           if (_searchProvider == 'searxng') ...[
@@ -326,13 +370,12 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                       title: '长期记忆',
                       child: ListTile(
                         contentPadding: EdgeInsets.zero,
-                        leading: Icon(Icons.menu_book_outlined,
-                            color: context.ink),
+                        leading:
+                            Icon(Icons.menu_book_outlined, color: context.ink),
                         title: const Text('记忆库（CORE.md）'),
                         subtitle: Text(
                           '当前 ${widget.memoryStore.activeEntries.length} 条 · 可随时查看、编辑、删除与撤销',
-                          style:
-                              TextStyle(fontSize: 12, color: context.subtle),
+                          style: TextStyle(fontSize: 12, color: context.subtle),
                         ),
                         trailing: const Icon(Icons.chevron_right_rounded),
                         onTap: () => Navigator.of(context).push(
@@ -383,23 +426,26 @@ class _CardSection extends StatelessWidget {
         children: [
           Row(
             children: [
-              Flexible(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                    color: context.ink,
+              Expanded(
+                  child: Row(children: [
+                Flexible(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      color: context.ink,
+                    ),
                   ),
                 ),
-              ),
-              if (help != null) HelpTip(help!),
-              const Spacer(),
+              ])),
               if (trailing != null) trailing!,
             ],
           ),
+          if (help != null)
+            Text(help!, style: TextStyle(color: context.subtle, fontSize: 12)),
           const SizedBox(height: 10),
           child,
         ],
@@ -490,8 +536,8 @@ class _ProviderTile extends StatelessWidget {
           Switch(
             value: provider.enabled,
             materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            onChanged: (v) => unawaited(
-                config.upsertProvider(provider.copyWith(enabled: v))),
+            onChanged: (v) =>
+                unawaited(config.upsertProvider(provider.copyWith(enabled: v))),
           ),
         ],
       ),
@@ -594,7 +640,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   /// 给单个模型起别名：聊天界面显示别名，地址与模型 ID 不变。
   Future<void> _renameModel(String modelId) async {
     final controller = TextEditingController(
-        text: _modelLabels[modelId] ?? widget.configStore.modelDisplayName(modelId));
+        text: _modelLabels[modelId] ??
+            widget.configStore.modelDisplayName(modelId));
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -871,7 +918,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           value: _selectedModels.contains(m),
-                          title: Text(m, style: const TextStyle(fontSize: 12.5)),
+                          title:
+                              Text(m, style: const TextStyle(fontSize: 12.5)),
                           onChanged: (checked) {
                             setState(() {
                               if (checked == true) {
@@ -1014,8 +1062,8 @@ class _PresetPickerSheetState extends State<_PresetPickerSheet> {
                         leading: _ProviderAvatar(label: p.label),
                         title: Text(p.label,
                             maxLines: 1, overflow: TextOverflow.ellipsis),
-                        trailing: const Icon(Icons.chevron_right_rounded,
-                            size: 20),
+                        trailing:
+                            const Icon(Icons.chevron_right_rounded, size: 20),
                         onTap: () => Navigator.pop(ctx, p),
                       );
                     },

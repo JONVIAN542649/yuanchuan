@@ -26,6 +26,7 @@ class ChatStore extends ChangeNotifier {
 
   final TransferManager transferManager;
   final Map<String, List<ChatMessage>> _byDevice = {};
+  Iterable<ChatMessage> get allMessages => _byDevice.values.expand((items) => items);
   final Set<String> _seenTransferIds = {};
   Timer? _saveTimer;
   Future<void> _pendingSave = Future.value();
@@ -197,6 +198,14 @@ class ChatStore extends ChangeNotifier {
   }
 
   /// 写/改/删备注。空字符串 = 删除备注（同时移出收藏夹）。
+Future<void> favoriteReply(String id,String text)async{
+ final key='any-$id';
+ if(_byId(key)==null){
+ await _append(ChatMessage(id:key,deviceId:'any-local',direction:ChatDirection.receive,kind:ChatKind.text,timestamp:DateTime.now(),textContent:text,size:utf8.encode(text).length,status:ChatStatus.received));
+ }
+ setNote(key,'Any');
+ }
+
   void setNote(String messageId, String? note) {
     final message = _byId(messageId);
     if (message == null) return;

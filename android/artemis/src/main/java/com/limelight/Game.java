@@ -208,6 +208,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private boolean pointerSwiping = false;
     private boolean waitingForAllModifiersUp = false;
     private int specialKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+    private StreamPointer pointer;
     private StreamContainer streamContainer;
     private long synthTouchDownTime = 0;
 
@@ -808,6 +809,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 new ComputerDetails.AddressTuple(host, port),
                 httpsPort, uniqueId, config,
                 PlatformBinding.getCryptoProvider(this), serverCert);
+        pointer = new StreamPointer(streamContainer.getSurfaceView(), prefConfig.width, prefConfig.height);
+        conn.pointerObserver = pointer;
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
         keyboardTranslator = new KeyboardTranslator(prefConfig);
 
@@ -1606,10 +1609,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
-        if (remoteCursorAppearance != null) {
-            remoteCursorAppearance.close();
-            remoteCursorAppearance = null;
-        }
+        if (conn != null) conn.pointerObserver = null;
+        if (pointer != null) pointer.detach();
         super.onDestroy();
 
         instance = null;
@@ -3473,21 +3474,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         });
     }
 
-    private RemoteCursorAppearance remoteCursorAppearance;
-
-    boolean hasRemoteCursorAppearance() {
-        if (remoteCursorAppearance == null) return false;
-        if (!remoteCursorAppearance.isSupported()) {
-            remoteCursorAppearance.probeNow();
-            return false;
-        }
-        return true;
-    }
-
-    void showRemoteCursorAppearance(Context context) {
-        if (remoteCursorAppearance != null && connected) remoteCursorAppearance.show(context);
-    }
-
     @Override
     public void connectionStarted() {
         runOnUiThread(new Runnable() {
@@ -3500,12 +3486,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
                 connected = true;
                 connecting = false;
-                if (httpConn != null && !isInputOnly && !isFinishing()) {
-                    if (remoteCursorAppearance != null) remoteCursorAppearance.close();
-                    remoteCursorAppearance = new RemoteCursorAppearance(Game.this, httpConn,
-                            getIntent().getStringExtra(EXTRA_PC_UUID));
-                    remoteCursorAppearance.detect();
-                }
                 if (gameMenuCallbacks instanceof GameMenu && !isFinishing()) {
                     ((GameMenu) gameMenuCallbacks).attachToolbar((FrameLayout) rootView);
                 }
@@ -3916,7 +3896,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         }
     }
 
-    /// 鼠标设置：灵敏度 + 指针大小/颜色（后者依赖电脑端补丁版远控组件）。
     void showMouseSettings(Context context) {
         if (prefConfig == null) return;
         final StreamDialogs.Palette palette = StreamDialogs.Palette.of(context);
@@ -3952,39 +3931,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         });
         content.addView(speed);
 
-        if (hasRemoteCursorAppearance()) {
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(0, (int) (8 * getResources().getDisplayMetrics().density), 0, 0);
-            android.widget.Button appearance = new android.widget.Button(context);
-            appearance.setText("指针大小与颜色");
-            appearance.setOnClickListener(v -> showRemoteCursorAppearance(context));
-            row.addView(appearance);
-            content.addView(row);
-        } else {
-            // T32 修复：hasRemoteCursorAppearance() 为 false 时其实会顺带触发一次 probeNow()
-            // 异步探测，结果要晚一点才回来——这次打开对话框时拿到的「不支持」未必是最终结论，
-            // 也可能只是还没测完。原来的文案说得太死，用户看到就不会再试了；改成提示可以
-            // 重新打开这个设置页看看，而不是一句话判了死刑。
-            TextView note = new TextView(context);
-            note.setTextColor(palette.subtle);
-            note.setTextSize(12f);
-            note.setText("指针大小与颜色需要电脑端远控组件支持，当前暂未检测到——可能是电脑端" +
-                    "确实不支持，也可能刚连上还没检测完，过几秒重新打开这个设置看看。");
-            content.addView(note);
-        }
-
-        // T30 修复：之前这个对话框只有灵敏度和指针外观，没有任何地方能看到/切换鼠标模式，
-        // 用户只能卡在上次保存的模式里出不来。现在补一行，显式复用已有的 selectMouseMode()
-        // （目前只保留「触控板（自然）」一个选项），让用户随时能看到当前模式并一键纠正。
-        LinearLayout modeRow = new LinearLayout(context);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        modeRow.setPadding(0, (int) (8 * getResources().getDisplayMetrics().density), 0, 0);
-        android.widget.Button modeButton = new android.widget.Button(context);
-        modeButton.setText("鼠标模式：触控板（自然）");
-        modeButton.setOnClickListener(v -> selectMouseMode(context));
-        modeRow.addView(modeButton);
-        content.addView(modeRow);
+        if (pointer != null) pointer.controls(context, content, palette.ink);
 
         StreamDialogs.showCustom(context, "鼠标设置", "灵敏度即时生效；指针外观只影响手机画面。",
                 content, null, null, "完成", null, null);

@@ -56,6 +56,7 @@ class AutoSyncService with WidgetsBindingObserver {
   final List<DiscoveredDevice> Function() onlineDevices;
   final Future<int> Function(File file) waitForStableFile;
 
+  bool get desktopClipboardOptIn => _preferences?.getBool(_kClipboard) == true;
   bool clipboardEnabled = true;
   bool imagesEnabled = true;
   // 个人工具：下载的文件默认也同步（安装包、临时文件除外，见 [isExcludedDownload]）。
@@ -105,6 +106,7 @@ class AutoSyncService with WidgetsBindingObserver {
     _loaded = true;
     if (gateway.isAndroid) {
       _channel.setMethodCallHandler(_onNativeCall);
+      await _publishTarget();
     }
   }
 
@@ -112,7 +114,7 @@ class AutoSyncService with WidgetsBindingObserver {
   void start() {
     if (!gateway.isAndroid) return;
     WidgetsBinding.instance.addObserver(this);
-    _pollTimer = Timer.periodic(clipboardPollInterval, (_) => _pollClipboard());
+    _pollTimer = Timer.periodic(clipboardPollInterval, (_) => pollClipboard());
   }
 
   void stop() {
@@ -125,7 +127,7 @@ class AutoSyncService with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 只在前台轮询；回到前台立即查一次（把切走期间复制的文字带上）。
     if (state == AppLifecycleState.resumed) {
-      unawaited(_pollClipboard());
+      unawaited(pollClipboard());
     }
   }
 
@@ -148,6 +150,7 @@ class AutoSyncService with WidgetsBindingObserver {
   Future<void> setPreferredTargetId(String? deviceId) async {
     preferredTargetId =
         (deviceId == null || deviceId.isEmpty) ? null : deviceId;
+    if (gateway.isAndroid) await _publishTarget();
     if (preferredTargetId == null) {
       await _preferences?.remove(_kTargetDevice);
     } else {
@@ -155,11 +158,21 @@ class AutoSyncService with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _publishTarget() async {
+    try {
+      await _channel.invokeMethod<void>(
+          'captureTarget', preferredTargetId ?? '');
+    } on MissingPluginException {/* No native capture service. */}
+  }
+
   Future<void> _onNativeCall(MethodCall call) async {
     if (call.method == 'onCaptured' && call.arguments is Map) {
       final args = Map<String, dynamic>.from(call.arguments as Map);
       final path = args['path'] as String? ?? '';
-      if (path.isNotEmpty) await sendCapture(path);
+      if (path.isNotEmpty) {
+        await sendCapture(path,
+            capturedTarget: args['target'] as String? ?? '');
+      }
       return;
     }
     if (call.method == 'onDownloaded' && call.arguments is Map) {
@@ -198,6 +211,10 @@ class AutoSyncService with WidgetsBindingObserver {
   Future<void> handleNativeDownload(String path, int size) async {
     if (!_loaded) return;
     if (isExcludedDownload(path)) return;
+    final requested = preferredTargetId;
+    final screenshot =
+        p.split(path).any((part) => part.toLowerCase() == 'screenshots');
+    if (screenshot && requested == null) return;
     final file = File(path);
     int stableSize;
     try {
@@ -211,11 +228,16 @@ class AutoSyncService with WidgetsBindingObserver {
     final isImage = chatKindIsImage(path);
     if (isImage ? !imagesEnabled : !filesEnabled) return;
     await _seenMarked(key);
-    await _syncOrQueue(path: path, size: stableSize, isImage: isImage);
+    await _syncOrQueue(
+        path: path,
+        size: stableSize,
+        isImage: isImage,
+        targetId: requested,
+        source: screenshot ? '系统截屏' : '下载目录');
   }
 
   /// 剪贴板轮询：内容变化且不为空时按文字消息同步。
-  Future<void> _pollClipboard() async {
+  Future<void> pollClipboard() async {
     if (!_loaded || !clipboardEnabled) return;
     if (onlineDevices().isEmpty) return;
     try {
@@ -252,116 +274,125 @@ class AutoSyncService with WidgetsBindingObserver {
     return true;
   }
 
-  /// 发送或进积压队列；在线设备存在时按序补传积压。
   Future<void> _syncOrQueue({
     required String path,
     required int size,
     required bool isImage,
+    required String? targetId,
+    required String source,
   }) async {
+    final key = syncKeyFor(path, size);
+    if (_backlog.any((e) => e['key'] == key)) return;
     _backlog.add({
+      'id': randomId(),
       'path': path,
       'size': size,
       'isImage': isImage,
+      'target': targetId,
+      if (targetId != null)
+        'recipientKey': devices()
+            .where((d) => d.device.id == targetId)
+            .firstOrNull
+            ?.device
+            .publicKey,
+      'source': source,
+      'key': key,
       'at': DateTime.now().toIso8601String(),
     });
-    while (_backlog.length > maxBacklog) {
-      _backlog.removeAt(0);
+    // Never evict a capture to make room for an unrelated download.
+    while (_backlog.where((e) => e['source'] == '下载目录').length > maxBacklog) {
+      _backlog.removeAt(_backlog.indexWhere((e) => e['source'] == '下载目录'));
     }
     await _saveBacklog();
     await flushBacklog();
   }
 
-  /// 断连积压 → 重连后补传（由 AppState 在设备变化时触发）。
+  bool _again = false;
+  int get pausedCount => _backlog.where((e) => !e.containsKey('target')).length;
+
   Future<void> flushBacklog() async {
-    if (_flushing || !_loaded || _backlog.isEmpty) return;
-    final target = _targetDevice();
-    if (target == null) return;
+    if (!_loaded || _backlog.isEmpty) return;
+    if (_flushing) {
+      _again = true;
+      return;
+    }
     _flushing = true;
     try {
-      while (_backlog.isNotEmpty) {
-        if (_targetDevice() == null) return;
-        final entry = _backlog.first;
-        final path = entry['path'] as String;
-        final file = File(path);
-        if (!file.existsSync()) {
-          _backlog.removeAt(0);
-          await _saveBacklog();
+      for (final entry in _backlog.toList()) {
+        // Old entries have no reliable destination. Never infer one.
+        if (!entry.containsKey('target')) continue;
+        final id = entry['target'];
+        final source = entry['source'] as String?;
+        if (source == null || (id == null && source != '下载目录')) continue;
+        final target = id == null
+            ? _targetDevice()
+            : onlineDevices().where((d) => d.device.id == id).firstOrNull;
+        if (target == null ||
+            (id != null && target.device.publicKey != entry['recipientKey']) ||
+            !devices().any((d) =>
+                d.device.id == target.device.id &&
+                d.device.publicKey == target.device.publicKey)) {
           continue;
         }
-        await chatStore.sendFiles(
-          target,
-          [
-            TransferItem(
-              id: randomId(),
-              name: p.basename(path),
-              relativePath: p.basename(path),
-              size: file.lengthSync(),
-              path: path,
-            ),
-          ],
-          source: '下载目录',
-        );
-        _backlog.removeAt(0);
-        await _saveBacklog();
+        final path = entry['path'] as String;
+        final file = File(path);
+        try {
+          if (file.existsSync() &&
+              entry['key'] == syncKeyFor(path, file.lengthSync())) {
+            final transferId = entry['id'] as String;
+            final manager = chatStore.transferManager;
+            if (!manager.records.any(
+                (r) => r.id == transferId && r.deviceId == target.device.id)) {
+              await chatStore.sendFiles(
+                  target,
+                  [
+                    TransferItem(
+                        id: transferId,
+                        name: p.basename(path),
+                        relativePath: p.basename(path),
+                        size: file.lengthSync(),
+                        path: path)
+                  ],
+                  source: source);
+            }
+            // The persistent outbox owns retries after this handoff.
+            await manager.historyStore.flush();
+          }
+          _backlog.remove(entry);
+          await _saveBacklog();
+        } on Exception {
+          continue;
+        }
       }
     } finally {
       _flushing = false;
+      if (_again) {
+        _again = false;
+        unawaited(flushBacklog());
+      }
     }
   }
 
-  /// 悬浮球截屏 / 录屏：直接发给电脑。目标：默认同步目标 > 唯一在线电脑 >
-  /// 最近配对的电脑（离线也发，进发件箱，电脑上线后自动送达）。
-  Future<void> sendCapture(String path) async {
-    final file = File(path);
-    if (!file.existsSync()) return;
-    var target = _targetDevice();
-    if (target == null) {
-      // 截图必须发出去：先找在线设备（指定目标优先），都没有才退回已配对的第一台。
-      final online = onlineDevices();
-      final preferred = preferredTargetId;
-      for (final device in online) {
-        if (device.device.id == preferred) target = device;
-      }
-      target ??= online.isEmpty ? null : online.first;
-      if (target == null) {
-        for (final device in devices()) {
-          if (device.device.id == preferred) target = device;
-        }
-        target ??= devices().isEmpty ? null : devices().first;
-      }
-    }
-    if (target == null) return;
-    // 修复 CI 报错：target 是 var（不是 final），在 null 检查之后还隔着一次 await 才用它，
-    // 不依赖跨 await 的类型提升是否生效，直接固定成一个不可变的非空局部变量更稳妥。
-    final resolvedTarget = target;
-    // 截图/录屏都按“已同步”记一下，避免下载目录监听再发一遍。
-    final size = file.lengthSync();
-    await _seenMarked(syncKeyFor(path, size));
-    // P1-4 修复：目标设备离线，或发送过程中连接恰好断开时，不能直接丢——统一走 _syncOrQueue
-    // 积压重试，等设备重新上线后由 flushBacklog 自动补传，不是直接调 sendFiles 丢了就丢了。
-    final targetIsOnline =
-        onlineDevices().any((d) => d.device.id == resolvedTarget.device.id);
-    if (!targetIsOnline) {
-      await _syncOrQueue(path: path, size: size, isImage: chatKindIsImage(path));
+  Future<void> sendCapture(String path, {String? capturedTarget}) async {
+    final id = capturedTarget ?? preferredTargetId;
+    if (!_loaded ||
+        id == null ||
+        id.isEmpty ||
+        !devices().any((d) => d.device.id == id)) {
       return;
     }
-    try {
-      await chatStore.sendFiles(
-        resolvedTarget,
-        [
-          TransferItem(
-            id: randomId(),
-            name: p.basename(path),
-            relativePath: p.basename(path),
-            size: size,
-            path: path,
-          ),
-        ],
-        source: path.endsWith('.mp4') ? '悬浮球录屏' : '悬浮球截屏',
-      );
-    } catch (_) {
-      await _syncOrQueue(path: path, size: size, isImage: chatKindIsImage(path));
-    }
+    final file = File(path);
+    if (!file.existsSync()) return;
+    final size = file.lengthSync();
+    final key = syncKeyFor(path, size);
+    if (_seenKeys.contains(key)) return;
+    await _seenMarked(key);
+    await _syncOrQueue(
+        path: path,
+        size: size,
+        isImage: chatKindIsImage(path),
+        targetId: id,
+        source: path.toLowerCase().endsWith('.mp4') ? '悬浮球录屏' : '悬浮球截屏');
   }
 
   /// 测试/诊断用：当前积压长度。

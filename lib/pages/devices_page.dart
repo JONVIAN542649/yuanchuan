@@ -947,7 +947,6 @@ class _ChatScreen extends StatelessWidget {
         for (final item in appState.devices) {
           if (item.device.id == deviceId) device = item;
         }
-        final route = appState.transferManager.lastConnectionLabel(deviceId);
         return Scaffold(
           appBar: AppBar(
             toolbarHeight: 48,
@@ -961,23 +960,6 @@ class _ChatScreen extends StatelessWidget {
                       style: const TextStyle(
                           fontSize: 16.5, fontWeight: FontWeight.w600)),
                 ),
-                if (route != null) ...[
-                  const SizedBox(width: 6),
-                  Text(route, style: TextStyle(fontSize: 11, color: context.subtle)),
-                ],
-                if (device != null) ...[
-                  const SizedBox(width: 7),
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: device.online
-                          ? AppColors.success
-                          : context.subtle,
-                    ),
-                  ),
-                ],
               ],
             ),
             actions: [
@@ -985,7 +967,7 @@ class _ChatScreen extends StatelessWidget {
               // （查找聊天记录 / 缓存内容 / 设置当前聊天背景 / 清空聊天记录）；远程操控本身
               // 已经作为插件收进插件目录（plugin_registry.dart 的 remote 描述符），
               // 不再占用聊天页顶栏这个固定位置。
-              _ChatMoreButton(appState: appState, deviceId: deviceId),
+              ChatMoreButton(appState: appState, deviceId: deviceId),
             ],
           ),
           body: AnimatedBuilder(
@@ -1012,25 +994,18 @@ class _ChatScreen extends StatelessWidget {
 }
 
 /// T42 新功能：聊天页右上角"…"菜单——查找聊天记录 / 缓存内容 / 设置当前聊天背景 / 清空聊天记录。
-class _ChatMoreButton extends StatelessWidget {
-  const _ChatMoreButton({required this.appState, required this.deviceId});
+class ChatMoreButton extends StatelessWidget {
+  const ChatMoreButton({super.key,required this.appState, required this.deviceId});
 
   final AppState appState;
   final String deviceId;
 
   @override
   Widget build(BuildContext context) {
-    return PopupMenuButton<String>(
-      tooltip: '更多',
-      icon: const Icon(Icons.more_vert_rounded),
-      onSelected: (value) => unawaited(_onSelected(context, value)),
-      itemBuilder: (context) => const [
-        PopupMenuItem(value: 'search', child: Text('查找聊天记录')),
-        PopupMenuItem(value: 'cache', child: Text('缓存内容')),
-        PopupMenuItem(value: 'background', child: Text('设置当前聊天背景')),
-        PopupMenuItem(value: 'clear', child: Text('清空聊天记录')),
-      ],
-    );
+return IconButton(tooltip:'聊天设置',icon:const Icon(Icons.more_horiz),onPressed:()=>Navigator.push(context,MaterialPageRoute<void>(builder:(ctx)=>Scaffold(appBar:AppBar(title:const Text('聊天设置')),body:ListView(children:[
+ for(final item in const [('search','查找聊天记录'),('cache','缓存内容'),('background','设置当前聊天背景'),('clear','清空聊天记录')])
+ ListTile(title:Text(item.$2,style:TextStyle(color:item.$1=='clear'?Theme.of(ctx).colorScheme.error:null)),trailing:const Icon(Icons.chevron_right),onTap:()=>_onSelected(ctx,item.$1)),
+ ])))));
   }
 
   Future<void> _onSelected(BuildContext context, String value) async {

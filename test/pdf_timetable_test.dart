@@ -54,7 +54,7 @@ void main() {
     final physics = parsed.courses.first;
     expect(physics.name, '物理实验');
     expect(physics.weekday, 1);
-    expect(physics.start, 480);
+    expect(physics.start, 510);
     expect(physics.end, 720);
     expect(physics.weeks, [1, 2]);
     expect(physics.room, contains('莲34号实训楼34208'));
@@ -65,7 +65,7 @@ void main() {
     expect(english.weeks, hasLength(16));
     expect(parsed.semester?.name, '2026-2027-1');
     expect(parsed.semester?.startMonday.weekday, DateTime.monday);
-    expect(parsed.semester?.startMonday.month, 9);
+    expect(parsed.semester?.startMonday, DateTime(2026,8,31));
 
     final decoded = await decodeScheduleBytes(bytes);
     expect(decoded, contains('"source":"pdf-timetable"'));

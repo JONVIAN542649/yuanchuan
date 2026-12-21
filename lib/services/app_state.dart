@@ -14,9 +14,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
-import '../reminders/store.dart' show ReminderStore;
+import '../reminders/store.dart' show ReminderStore,reminderStore;
 import 'any_config.dart';
-import 'any_harness.dart' show AnyCompletionFn;
+import 'any_harness.dart' show AnyCompletionFn,AnyToolContext;
+import 'goose_acp.dart';
+import 'any_remote.dart';
 import 'any_memory.dart';
 import 'any_session_store.dart';
 import 'auto_sync.dart';
@@ -90,7 +92,9 @@ class PairingConfirmRequest {
   /// 短指纹，便于用户口头核对。
   String get fingerprint {
     final key = base64Encode(hello.publicKey);
-    return key.length <= 12 ? key : '${key.substring(0, 8)}…${key.substring(key.length - 4)}';
+    return key.length <= 12
+        ? key
+        : '${key.substring(0, 8)}…${key.substring(key.length - 4)}';
   }
 }
 
@@ -151,9 +155,12 @@ class AppState extends ChangeNotifier {
       : _startSilent = startSilent,
         pluginRegistry = PluginRegistry(catalog: pluginCatalog);
 
+  String get _scaleKey =>
+      Platform.isAndroid ? '$_fontScaleKey.v2' : _fontScaleKey;
   static const _fontScaleKey = 'local_file_drop.display.font_scale';
   static const _uiScaleKey = 'local_file_drop.display.ui_scale';
-  static const _autoZoomOnMaximizeKey = 'local_file_drop.display.auto_zoom_maximize';
+  static const _autoZoomOnMaximizeKey =
+      'local_file_drop.display.auto_zoom_maximize';
   static const _askReceiveKey = 'local_file_drop.receive.ask';
   static const _recentAlwaysAllowKey = 'local_file_drop.recent.always_allow';
   static const _recentAlwaysAllowAllKey =
@@ -163,6 +170,88 @@ class AppState extends ChangeNotifier {
   final PlatformGateway gateway = PlatformGateway();
   final DeviceStore deviceStore = DeviceStore();
   final DraftStore draftStore = DraftStore();
+  final goose = GooseAcp();
+  bool _remoteBusy = false;
+  Future<bool> confirmAny(String title, String details) async {
+    final context = navigatorKey.currentState?.overlay?.context;
+    if (context == null || _disposed) return false;
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(title),
+            content: SingleChildScrollView(child: SelectableText(details)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('拒绝'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('仅允许这次'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> _acceptAnyTask(
+    SecureChannel channel,
+    Map<String, dynamic> data,
+  ) async {
+    if (_remoteBusy) return;
+    _remoteBusy = true;
+    try {
+      await serveAnyTask(channel, data, (
+        prompt,
+        effort,
+        token,
+        delta,
+        tool,
+        ask,
+      ) async {
+        final peer = deviceStore.byId(channel.peerId);
+        final resolved = anyConfig.resolveModel(workMode: true);
+        if (peer == null || resolved == null) throw StateError('未配置电脑工作模型');
+        token.check();
+        final auto = anyConfig.autoExecute;
+        if (!await confirmAny(
+          '来自「${peer.name}」的工作请求',
+          '使用电脑模型，课表与待办可直接编辑。${auto ? "已开启自动执行，允许文件操作和 PowerShell。" : "文件操作和 PowerShell 仍需逐次确认。"}\n\n$prompt',
+        )) {
+          throw StateError('未授权');
+        }
+        token.check();
+        if (deviceStore.byId(channel.peerId)?.publicKey != peer.publicKey) {
+          throw StateError('配对已解除');
+        }
+        return goose.run(
+          provider: resolved.$1,
+          model: resolved.$2,
+          effort: anyReasoningEffortOptions.any((e) => e.$1 == effort)
+              ? effort
+              : 'auto',
+          prompt: prompt,
+          context: AnyToolContext(
+            reminderStore: aiReminderStore ?? reminderStore,
+            memoryStore: anyMemory,
+            searchConfig: anyConfig.search,
+            scheduleStore: scheduleStore,
+            workspaceDir: anyWorkspaceDir,
+          ),
+          token: token,
+          ask: (s) async =>
+              await ask(s) && !token.stopped && await confirmAny('允许远程操作？', s),
+          auto: auto,
+          delta: delta,
+          tool: tool,
+        );
+      });
+    } finally {
+      _remoteBusy = false;
+    }
+  }
+
   final AnyConfigStore anyConfig = AnyConfigStore();
   final AnySessionStore anySessions = AnySessionStore();
   AnyMemoryStore? _anyMemory;
@@ -178,6 +267,7 @@ class AppState extends ChangeNotifier {
   AutoSyncService? _autoSync;
   TransferManager get transferManager => _transferManager!;
   ChatStore get chatStore => _chatStore!;
+  bool get hasAutoSync => _autoSync != null;
   AutoSyncService get autoSync => _autoSync!;
 
   /// 插件注册表（哪些插件已添加、顺序、是否显示在首页 / 左栏）。
@@ -217,12 +307,14 @@ class AppState extends ChangeNotifier {
     _chatStore = chatStore;
     _scheduleStore = scheduleStore ?? _scheduleStore;
   }
+
   bool _disposed = false;
 
   /// 应用内字体缩放。独立于系统字体，避免系统超大字号把布局挤坏。
-  static double get defaultFontScale => Platform.isAndroid ? 0.9 : 1.0;
+  static double get defaultFontScale => 1.0;
   static String? get defaultFontFamily => Platform.isAndroid ? 'serif' : null;
-  final ValueNotifier<double> fontScaleNotifier = ValueNotifier(defaultFontScale);
+  final ValueNotifier<double> fontScaleNotifier =
+      ValueNotifier(defaultFontScale);
   double get fontScale => fontScaleNotifier.value;
 
   static const double defaultUiScale = 1.0;
@@ -292,7 +384,8 @@ class AppState extends ChangeNotifier {
   static const _avatarKey = 'local_file_drop.self.avatar';
 
   /// 界面字体；null 为默认。
-  final ValueNotifier<String?> fontFamilyNotifier = ValueNotifier(defaultFontFamily);
+  final ValueNotifier<String?> fontFamilyNotifier =
+      ValueNotifier(defaultFontFamily);
 
   /// 深浅色：跟随系统 / 浅色 / 深色。
   final ValueNotifier<ThemeMode> themeModeNotifier =
@@ -419,7 +512,8 @@ class AppState extends ChangeNotifier {
       return;
     }
     final raw = selfAvatar;
-    final bytes = raw == null ? Uint8List(0) : (selfAvatarBytes ?? Uint8List(0));
+    final bytes =
+        raw == null ? Uint8List(0) : (selfAvatarBytes ?? Uint8List(0));
     unawaited(transferManager.sendAvatar(deviceId, bytes).then((ok) {
       // 推送期间头像又改了，就不算推过，下次上线重推。
       if (ok && raw == selfAvatar) _avatarPushed.add(deviceId);
@@ -438,6 +532,7 @@ class AppState extends ChangeNotifier {
     if (avatar == null || avatar.isEmpty) return;
     unawaited(deviceStore.setAvatar(id, avatar));
   }
+
   bool _capturing = false;
 
   // ───── “已使用”自动判定 ─────
@@ -483,7 +578,8 @@ class AppState extends ChangeNotifier {
     final armed = _clipboardArmedAt;
     if (files.isEmpty || armed == null) return;
     Timer(const Duration(seconds: 3), () {
-      if (_clipboardArmedAt == armed && _leftAppSince(armed) &&
+      if (_clipboardArmedAt == armed &&
+          _leftAppSince(armed) &&
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
         chatStore.markUsedByPaths(files);
       }
@@ -545,8 +641,8 @@ class AppState extends ChangeNotifier {
       }
       if (gateway.isAndroid) {
         // 微信式横幅：应用不在前台时弹出（前台时聊天框里已经能看到）。
-        final foreground = WidgetsBinding.instance.lifecycleState ==
-            AppLifecycleState.resumed;
+        final foreground =
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
         if (!foreground) {
           final text = record.textContent ?? '';
           await gateway.showMessageNotification(
@@ -562,11 +658,14 @@ class AppState extends ChangeNotifier {
         final focused = await WindowPresenter.isFocused();
         if (!focused) unawaited(SoundService.play(messageSound));
       }
-      if (!autoCopyReceived) return;
+      if (!autoCopyReceived ||
+          (gateway.isAndroid && !autoSync.clipboardEnabled)) {
+        return;
+      }
       if (record.isTextRecord) {
         final text = record.textContent;
         if (text == null || text.isEmpty) return;
-        if (gateway.isAndroid) autoSync.markClipboardKnown(text);
+        autoSync.markClipboardKnown(text);
         await Clipboard.setData(ClipboardData(text: text));
         return;
       }
@@ -808,6 +907,9 @@ class AppState extends ChangeNotifier {
       await _loadFontScale();
       await draftStore.load();
       await anyConfig.load();
+      if (Platform.isWindows && !_disposed) {
+        unawaited(goose.start().catchError((Object _)=>goose.close()));
+      }
       await anySessions.load();
       if (_disposed) return;
       anyConfig.addListener(notifyListeners);
@@ -828,6 +930,14 @@ class AppState extends ChangeNotifier {
       // 插件：注册表与课表数据都在传输引擎之前就绪，
       // 这样握手回调一建立就能读到正确的课表。
       await pluginRegistry.load();
+      if (Platform.isAndroid) {
+        final prefs = await SharedPreferences.getInstance();
+        const key = 'local_file_drop.mobile.builtin_plugins.v1';
+        if (prefs.getBool(key) != true) {
+          await pluginRegistry.ensureAdded(const ['remote', 'downloads']);
+          await prefs.setBool(key, true);
+        }
+      }
       if (Platform.isWindows) {
         // 网盘下载 / 远程桌面在电脑端是内置入口，升级后要保持可见。
         await pluginRegistry.ensureAdded(const ['downloads', 'remote']);
@@ -850,7 +960,8 @@ class AppState extends ChangeNotifier {
         favoriteMessage: (peer, id) => chatStore.favoriteMessage(peer, id),
         attachFavorite: (peer, id, record) =>
             chatStore.attachFavorite(peer, id, record),
-        applyFavorites: (peer,data) => chatStore.mergeFavorites(peer,data),
+        applyFavorites: (peer, data) => chatStore.mergeFavorites(peer, data),
+        onAnyTask: Platform.isWindows ? _acceptAnyTask : null,
         readSchedule: (peer) => scheduleStore.payload(),
         applySchedule: (peer, data) => scheduleStore.merge(peer, data),
         readMemory: (_) => anyMemory.payload(),
@@ -871,10 +982,13 @@ class AppState extends ChangeNotifier {
               }
             : null,
         allowRecent: gateway.isAndroid ? _allowRecent : null,
-        sendRecent: gateway.isAndroid ? (peer, items) async {
-          await chatStore.sendFiles(peer, items);
-        } : null,
-        onPeerAvatar: (id, avatar) => unawaited(deviceStore.setAvatar(id, avatar)),
+        sendRecent: gateway.isAndroid
+            ? (peer, items) async {
+                await chatStore.sendFiles(peer, items);
+              }
+            : null,
+        onPeerAvatar: (id, avatar) =>
+            unawaited(deviceStore.setAvatar(id, avatar)),
         // 只给本次授权的手机签发远控口令。
         onRemoteOtp: Platform.isWindows
             ? RemoteDesktopService.instance.requestOtp
@@ -905,9 +1019,17 @@ class AppState extends ChangeNotifier {
         onlineDevices: () => onlineDevices,
       );
       await autoSync.load();
+      if (gateway.isAndroid) {
+        await autoSync
+            .setClipboardEnabled(autoCopyReceived && autoSync.clipboardEnabled);
+        await autoSync
+            .setFilesEnabled(autoSync.filesEnabled && autoSync.imagesEnabled);
+        await autoSync.setImagesEnabled(autoSync.filesEnabled);
+      }
       if (_disposed) return;
       autoSync.start();
       addListener(_onAutoSyncTick);
+      _onAutoSyncTick();
       _discovery = DiscoveryService(
         identity: identity,
         port: transferManager.serverPort!,
@@ -949,8 +1071,10 @@ class AppState extends ChangeNotifier {
         }
         if (timer.tick % 5 == 0) {
           for (final endpoint in _discovered.values.toList()) {
-            if (!endpoint.online && endpoint.host.isNotEmpty &&
-                DateTime.now().difference(endpoint.lastSeen) < const Duration(minutes: 10) &&
+            if (!endpoint.online &&
+                endpoint.host.isNotEmpty &&
+                DateTime.now().difference(endpoint.lastSeen) <
+                    const Duration(minutes: 10) &&
                 deviceStore.byId(endpoint.device.id) != null) {
               unawaited(transferManager.probeLan(endpoint));
             }
@@ -985,6 +1109,7 @@ class AppState extends ChangeNotifier {
         // 远程桌面只设置主机名，保持手动开启。
         RemoteDesktopService.instance.hostName = identity.name;
         await RemoteDesktopService.instance.loadPrefs();
+        if (!_disposed) unawaited(RemoteDesktopService.instance.warmUp());
         if (_startSilent) {
           // 开机静默启动：只留托盘图标，不显示窗口。
           await WindowPresenter.hideToTray();
@@ -1021,11 +1146,15 @@ class AppState extends ChangeNotifier {
 
   void _onAutoSyncTick() {
     // 设备/在线状态变化时补传断连积压（空队列时是廉价 no-op）。
+    if (deviceStore.devices.length == 1 && autoSync.preferredTargetId == null) {
+      unawaited(autoSync.setPreferredTargetId(deviceStore.devices.single.id));
+    }
     if (gateway.isAndroid) unawaited(autoSync.flushBacklog());
   }
 
   Future<void> setSyncClipboard(bool value) async {
     await autoSync.setClipboardEnabled(value);
+    await setAutoCopyReceived(value);
     notifyListeners();
   }
 
@@ -1035,6 +1164,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setSyncFiles(bool value) async {
+    await autoSync.setImagesEnabled(value);
     await autoSync.setFilesEnabled(value);
     notifyListeners();
   }
@@ -1086,15 +1216,21 @@ class AppState extends ChangeNotifier {
     };
     selfAvatar = preferences.getString(_avatarKey);
     SecureChannel.localAvatar = selfAvatar;
-    final saved = preferences.getDouble(_fontScaleKey) ?? defaultFontScale;
-    fontScaleNotifier.value = saved.clamp(0.85, 1.4).toDouble();
+    final saved = preferences.getDouble(_scaleKey);
+    final value = saved ??
+        (Platform.isAndroid
+            ? (preferences.getDouble(_fontScaleKey) ?? 0.9) / 0.9
+            : defaultFontScale);
+    fontScaleNotifier.value = value.clamp(0.85, Platform.isAndroid ? 1.6 : 1.4);
+    if (saved == null && Platform.isAndroid) {
+      await preferences.setDouble(_scaleKey, fontScale);
+    }
     final savedUiScale = preferences.getDouble(_uiScaleKey) ?? defaultUiScale;
     uiScaleNotifier.value = savedUiScale.clamp(0.85, 1.5).toDouble();
     autoZoomOnMaximizeNotifier.value =
         preferences.getBool(_autoZoomOnMaximizeKey) ?? true;
     _askBeforeReceive = preferences.getBool(_askReceiveKey) ?? false;
-    messageSound =
-        normalizeSoundId(preferences.getString(_messageSoundKey));
+    messageSound = normalizeSoundId(preferences.getString(_messageSoundKey));
     todoSound = normalizeSoundId(preferences.getString(_todoSoundKey));
     SoundService.todoSoundId = todoSound;
     if (gateway.isAndroid) {
@@ -1212,8 +1348,7 @@ class AppState extends ChangeNotifier {
     });
     try {
       final choice = await navigator.push(route);
-      if (_disposed ||
-          deviceStore.byId(peer.id)?.publicKey != peer.publicKey) {
+      if (_disposed || deviceStore.byId(peer.id)?.publicKey != peer.publicKey) {
         return false;
       }
       if (choice == 'always') {
@@ -1292,10 +1427,11 @@ class AppState extends ChangeNotifier {
 
   /// 调整原传界面字体大小，立即生效并记住。
   Future<void> setFontScale(double value) async {
-    final clamped = value.clamp(0.85, 1.4).toDouble();
+    final clamped =
+        value.clamp(0.85, Platform.isAndroid ? 1.6 : 1.4).toDouble();
     fontScaleNotifier.value = clamped;
     final preferences = await SharedPreferences.getInstance();
-    await preferences.setDouble(_fontScaleKey, clamped);
+    await preferences.setDouble(_scaleKey, clamped);
   }
 
   /// 调整桌面端整体界面与弹窗缩放比例，立即生效并记住。
@@ -1390,6 +1526,9 @@ class AppState extends ChangeNotifier {
         break;
       case 'clipboard':
         _onClipboardChanged();
+        if (Platform.isWindows && hasAutoSync && autoSync.desktopClipboardOptIn) {
+          unawaited(autoSync.pollClipboard());
+        }
         break;
       case 'theme':
         unawaited(_refreshTrayThemeIcon(force: true));
@@ -1435,7 +1574,9 @@ class AppState extends ChangeNotifier {
     // 保底：无论退出链路卡在哪一步，3 秒后强制结束进程；原生端再兜一层。
     TrayService.instance.armExitFallback();
     Timer(const Duration(seconds: 3), () => exit(0));
-    await flushPending().timeout(const Duration(milliseconds: 1600), onTimeout: () {});
+    await goose.close();
+    await flushPending()
+        .timeout(const Duration(milliseconds: 1600), onTimeout: () {});
     try {
       if (isDesktop) {
         unawaited(TrayService.instance.stop());
@@ -1999,7 +2140,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> renameDevice(String name) async {
     await identityService.rename(name);
-    if (isDesktop) RemoteDesktopService.instance.hostName = identityService.identity.name;
+    if (isDesktop) {
+      RemoteDesktopService.instance.hostName = identityService.identity.name;
+    }
     await _discovery?.announce();
     notifyListeners();
   }
@@ -2013,6 +2156,7 @@ class AppState extends ChangeNotifier {
     _transferManager?.removeListener(notifyListeners);
     _onlineTimer?.cancel();
     _favoritesSyncTimer?.cancel();
+    unawaited(goose.close());
     _lifecycle?.dispose();
     _copyTimer?.cancel();
     _transferManager?.removeListener(_onTransfersForAutoCopy);

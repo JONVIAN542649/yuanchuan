@@ -40,15 +40,23 @@ class _SettingsPageState extends State<SettingsPage>
   bool? _autostartEnabled;
   StartupMode _startupMode = StartupMode.silent;
   bool _checkingUpdate = false;
-  bool _floatingEnabled = false;
+  final _nicknameFocus = FocusNode();
+  void _saveNickname() {
+    if (nameController.text != widget.appState.identityService.identity.name) {
+      unawaited(widget.appState.renameDevice(nameController.text));
+    }
+  }
+
   bool _bootAutostart = false;
   bool _hideRecents = false;
   final _scroll = SmoothScrollController();
-  bool _awaitingOverlayPermission = false;
 
   @override
   void initState() {
     super.initState();
+    _nicknameFocus.addListener(() {
+      if (!_nicknameFocus.hasFocus) _saveNickname();
+    });
     nameController = TextEditingController(
         text: widget.appState.identityService.identity.name);
     repoController = TextEditingController();
@@ -61,51 +69,14 @@ class _SettingsPageState extends State<SettingsPage>
   Future<void> _loadMobileOptions() async {
     if (!widget.appState.gateway.isAndroid) return;
     final results = await Future.wait([
-      widget.appState.gateway.isFloatingWindowEnabled(),
       widget.appState.gateway.isBootAutostartEnabled(),
       widget.appState.gateway.isHideFromRecents(),
     ]);
-    var floating = results[0];
-    if (_awaitingOverlayPermission &&
-        await widget.appState.gateway.hasOverlayPermission()) {
-      await widget.appState.gateway.setFloatingWindow(true);
-      floating = true;
-      _awaitingOverlayPermission = false;
-    }
     if (mounted) {
       setState(() {
-        _floatingEnabled = floating;
-        _bootAutostart = results[1];
-        _hideRecents = results[2];
+        _bootAutostart = results[0];
+        _hideRecents = results[1];
       });
-    }
-  }
-
-  Future<void> _toggleFloatingWindow(bool value) async {
-    final gateway = widget.appState.gateway;
-    try {
-      if (value) {
-        final granted = await gateway.hasOverlayPermission();
-        if (!granted) {
-          _awaitingOverlayPermission = true;
-          await gateway.requestOverlayPermission();
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('请在系统页面允许“显示在其他应用上层”，返回后再打开开关'),
-            ));
-          }
-          return;
-        }
-        await gateway.setFloatingWindow(true);
-      } else {
-        await gateway.setFloatingWindow(false);
-      }
-      if (mounted) setState(() => _floatingEnabled = value);
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$error')));
-      }
     }
   }
 
@@ -143,7 +114,8 @@ class _SettingsPageState extends State<SettingsPage>
       } else {
         await showDialog<bool>(
           context: context,
-          builder: (_) => UpdateDialog(release: release, beforeInstall: widget.appState.flushPending),
+          builder: (_) => UpdateDialog(
+              release: release, beforeInstall: widget.appState.flushPending),
         );
       }
     } catch (error) {
@@ -215,6 +187,7 @@ class _SettingsPageState extends State<SettingsPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _nicknameFocus.dispose();
     nameController.dispose();
     repoController.dispose();
     _scroll.dispose();
@@ -237,8 +210,7 @@ class _SettingsPageState extends State<SettingsPage>
       builder: (_) => const _HotkeyRecorder(),
     );
     if (result == null || !mounted) return;
-    final ok =
-        await widget.appState.setScreenshotHotkey(result.$1, result.$2);
+    final ok = await widget.appState.setScreenshotHotkey(result.$1, result.$2);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(ok
@@ -251,7 +223,7 @@ class _SettingsPageState extends State<SettingsPage>
   Widget build(BuildContext context) {
     final state = widget.appState;
     final android = state.gateway.isAndroid;
-    final sections = <Widget>[
+    final parts = <_Section>[
       // ── 本机资料 ──
       _Section(
         title: '本机资料',
@@ -266,7 +238,7 @@ class _SettingsPageState extends State<SettingsPage>
                 child: MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: DeviceAvatar(
-                    size: 52,
+                    size: android ? 36 : 52,
                     icon: android ? Icons.smartphone : Icons.computer,
                     bytes: state.selfAvatarBytes,
                   ),
@@ -277,23 +249,32 @@ class _SettingsPageState extends State<SettingsPage>
             Expanded(
               child: TextField(
                 controller: nameController,
+                focusNode: _nicknameFocus,
+                onSubmitted: (_) => _nicknameFocus.unfocus(),
                 decoration: InputDecoration(
-                    labelText: '昵称',
                     hintText: state.defaultDeviceName,
-                    suffixIcon: const HelpTip('对方看到的名字。留空时显示机型')),
+                    isDense: true,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    filled: false,
+                    contentPadding: EdgeInsets.zero),
               ),
             ),
-            const SizedBox(width: 12),
-            FilledButton(
-              onPressed: () async {
-                await state.renameDevice(nameController.text);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已保存')));
-                }
-              },
-              child: const Text('保存'),
-            ),
+            if (android)
+              for (final scan in [true, false])
+                Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 9),
+                            minimumSize: const Size(0, 34),
+                            shape: const StadiumBorder()),
+                        onPressed: () => scan
+                            ? openScanner(context, state)
+                            : showPairingDialog(context, state),
+                        child: Text(scan ? '扫码' : '配对码',
+                            style: const TextStyle(fontSize: 12)))),
           ],
         ),
       ),
@@ -303,29 +284,11 @@ class _SettingsPageState extends State<SettingsPage>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                if (android) ...[
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: () => unawaited(openScanner(context, state)),
-                      icon: const Icon(Icons.qr_code_scanner, size: 18),
-                      label: const Text('扫码配对'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                ],
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: () => unawaited(showPairingDialog(context, state)),
-                    icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                    label: const Text('本机配对码',
-                        maxLines: 1, overflow: TextOverflow.ellipsis),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
+            if (!android)
+              OutlinedButton.icon(
+                  onPressed: () => showPairingDialog(context, state),
+                  icon: const Icon(Icons.qr_code_2_rounded),
+                  label: const Text('本机配对码')),
             if (state.deviceStore.devices.isEmpty)
               Text('暂无已配对设备', style: TextStyle(color: context.subtle))
             else
@@ -360,8 +323,8 @@ class _SettingsPageState extends State<SettingsPage>
                   title: '主题',
                   trailing: SegmentedButton<ThemeMode>(
                     showSelectedIcon: false,
-                    style: const ButtonStyle(
-                        visualDensity: VisualDensity.compact),
+                    style:
+                        const ButtonStyle(visualDensity: VisualDensity.compact),
                     segments: const [
                       ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
                       ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
@@ -379,23 +342,41 @@ class _SettingsPageState extends State<SettingsPage>
                 builder: (context, family, _) => _Row(
                   icon: Icons.font_download_outlined,
                   title: '字体',
-                  trailing: DropdownButton<String?>(
-                    value: fontChoices.any((c) => c.family == family)
-                        ? family
-                        : null,
-                    underline: const SizedBox.shrink(),
-                    borderRadius: BorderRadius.circular(14),
-                    items: [
-                      for (final choice in fontChoices)
-                        DropdownMenuItem<String?>(
-                          value: choice.family,
-                          child: Text(choice.label,
-                              style: TextStyle(fontFamily: choice.family)),
-                        ),
-                    ],
-                    onChanged: (value) =>
-                        unawaited(state.setFontFamily(value)),
-                  ),
+                  trailing: Padding(
+                      padding: EdgeInsets.only(right: android ? 48 : 0),
+                      child: DropdownButton<String?>(
+                        alignment: AlignmentDirectional.centerEnd,
+                        selectedItemBuilder: (_) => [
+                          for (final choice in fontChoices)
+                            SizedBox(
+                                width: 90,
+                                child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: Text(
+                                        choice.label
+                                            .replaceAll('（默认）', '')
+                                            .trim(),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontFamily: choice.family)))),
+                        ],
+                        value: fontChoices.any((c) => c.family == family)
+                            ? family
+                            : null,
+                        underline: const SizedBox.shrink(),
+                        borderRadius: BorderRadius.circular(14),
+                        items: [
+                          for (final choice in fontChoices)
+                            DropdownMenuItem<String?>(
+                              value: choice.family,
+                              child: Text(choice.label,
+                                  style: TextStyle(fontFamily: choice.family)),
+                            ),
+                        ],
+                        onChanged: (value) =>
+                            unawaited(state.setFontFamily(value)),
+                      )),
                 ),
               ),
               _Row(
@@ -410,8 +391,8 @@ class _SettingsPageState extends State<SettingsPage>
                             visualDensity: VisualDensity.compact),
                         onPressed: () => unawaited(
                             state.setFontScale(AppState.defaultFontScale)),
-                        child: const Text('恢复默认',
-                            style: TextStyle(fontSize: 12)),
+                        child:
+                            const Text('恢复默认', style: TextStyle(fontSize: 12)),
                       ),
                     Text('${(scale * 100).round()}%',
                         style: TextStyle(
@@ -424,8 +405,8 @@ class _SettingsPageState extends State<SettingsPage>
               Slider(
                 value: scale,
                 min: 0.85,
-                max: 1.4,
-                divisions: 11,
+                max: android ? 1.6 : 1.4,
+                divisions: android ? 15 : 11,
                 label: '${(scale * 100).round()}%',
                 onChanged: (value) => unawaited(state.setFontScale(value)),
               ),
@@ -482,7 +463,8 @@ class _SettingsPageState extends State<SettingsPage>
                         max: 1.5,
                         divisions: 13,
                         label: '${(uiScale * 100).round()}%',
-                        onChanged: (value) => unawaited(state.setUiScale(value)),
+                        onChanged: (value) =>
+                            unawaited(state.setUiScale(value)),
                       ),
                     ],
                   ),
@@ -548,15 +530,12 @@ class _SettingsPageState extends State<SettingsPage>
               value: !state.askBeforeReceive,
               onChanged: (value) => state.setAskBeforeReceive(!value),
             ),
-            _SwitchRow(
-              icon: Icons.content_paste_go_rounded,
-              title: '自动复制',
-              value: state.autoCopyReceived,
-              onChanged: (value) async {
-                await state.setAutoCopyReceived(value);
-                if (mounted) setState(() {});
-              },
-            ),
+            if (!android)
+              _SwitchRow(
+                  icon: Icons.content_paste_go_rounded,
+                  title: "自动复制",
+                  value: state.autoCopyReceived,
+                  onChanged: state.setAutoCopyReceived),
           ],
         ),
       ),
@@ -584,6 +563,7 @@ class _SettingsPageState extends State<SettingsPage>
                     onChanged: (value) {
                       if (value != null) {
                         unawaited(state.setMessageSound(value));
+                        setState(() {});
                       }
                     },
                   ),
@@ -592,7 +572,8 @@ class _SettingsPageState extends State<SettingsPage>
                     icon: const Icon(Icons.volume_up_rounded, size: 19),
                     onPressed: state.messageSound == 'mute'
                         ? null
-                        : () => unawaited(SoundService.play(state.messageSound)),
+                        : () =>
+                            unawaited(SoundService.play(state.messageSound)),
                   ),
                 ],
               ),
@@ -615,6 +596,7 @@ class _SettingsPageState extends State<SettingsPage>
                     onChanged: (value) {
                       if (value != null) {
                         unawaited(state.setTodoSound(value));
+                        setState(() {});
                       }
                     },
                   ),
@@ -683,71 +665,71 @@ class _SettingsPageState extends State<SettingsPage>
             ],
           ),
         ),
-      // ── 自动同步（手机） ──
-      if (android)
+      if (state.hasAutoSync)
+        // ── 自动同步（手机） ──
         _Section(
           title: '自动同步',
           child: Column(
             children: [
-              _Row(
-                icon: Icons.computer_outlined,
-                title: '同步目标',
-                help: '多台电脑同时在线时必须指定，避免发错设备',
-                trailing: DropdownButton<String>(
-                  value: () {
-                    final preferred = state.autoSync.preferredTargetId;
-                    final ids = {
-                      for (final device in state.deviceStore.devices) device.id,
-                    };
-                    return preferred != null && ids.contains(preferred)
-                        ? preferred
-                        : '';
-                  }(),
-                  underline: const SizedBox.shrink(),
-                  borderRadius: BorderRadius.circular(14),
-                  items: [
-                    const DropdownMenuItem(value: '', child: Text('自动')),
-                    for (final device in state.deviceStore.devices)
-                      DropdownMenuItem(
-                          value: device.id,
-                          child: Text(device.name,
-                              overflow: TextOverflow.ellipsis)),
-                  ],
-                  onChanged: (value) async {
-                    await state.setSyncTargetDevice(
-                        (value == null || value.isEmpty) ? null : value);
-                    if (context.mounted) setState(() {});
-                  },
+              if (state.deviceStore.devices.length >= 2)
+                _Row(
+                  icon: Icons.computer_outlined,
+                  title: '同步目标',
+                  help: state.autoSync.pausedCount > 0
+                      ? '旧队列有 ${state.autoSync.pausedCount} 项无法确认目标，已暂停。请手动选择文件发送。'
+                      : '系统截屏、悬浮球截屏和录屏必须指定设备，离线时等待该设备上线',
+                  trailing: DropdownButton<String>(
+                    value: () {
+                      final preferred = state.autoSync.preferredTargetId;
+                      final ids = {
+                        for (final device in state.deviceStore.devices)
+                          device.id,
+                      };
+                      return preferred != null && ids.contains(preferred)
+                          ? preferred
+                          : '';
+                    }(),
+                    underline: const SizedBox.shrink(),
+                    borderRadius: BorderRadius.circular(14),
+                    items: [
+                      const DropdownMenuItem(value: '', child: Text('自动')),
+                      for (final device in state.deviceStore.devices)
+                        DropdownMenuItem(
+                            value: device.id,
+                            child: Text(device.name,
+                                overflow: TextOverflow.ellipsis)),
+                    ],
+                    onChanged: (value) async {
+                      await state.setSyncTargetDevice(
+                          (value == null || value.isEmpty) ? null : value);
+                      if (context.mounted) setState(() {});
+                    },
+                  ),
                 ),
-              ),
               _SwitchRow(
                 icon: Icons.content_paste_rounded,
-                title: '同步文本',
-                value: state.autoSync.clipboardEnabled,
+                title: '剪切互通',
+                help: '在配对设备间同步剪贴板文字',
+                value: android
+                    ? state.autoSync.clipboardEnabled
+                    : state.autoSync.desktopClipboardOptIn,
                 onChanged: (value) async {
                   await state.setSyncClipboard(value);
                   if (context.mounted) setState(() {});
                 },
               ),
-              _SwitchRow(
-                icon: Icons.image_outlined,
-                title: '同步图片',
-                value: state.autoSync.imagesEnabled,
-                onChanged: (value) async {
-                  await state.setSyncImages(value);
-                  if (context.mounted) setState(() {});
-                },
-              ),
-              _SwitchRow(
-                icon: Icons.download_rounded,
-                title: '同步文件',
-                help: '连接期间，下载目录及其子文件夹（微信、QQ、浏览器等）新下载的文件自动发到电脑；安装包和下载中的临时文件除外',
-                value: state.autoSync.filesEnabled,
-                onChanged: (value) async {
-                  await state.setSyncFiles(value);
-                  if (context.mounted) setState(() {});
-                },
-              ),
+              if (android)
+                _SwitchRow(
+                  icon: Icons.download_rounded,
+                  title: '同步文件',
+                  help:
+                      '连接期间，下载目录及其子文件夹（微信、QQ、浏览器等）新下载的文件自动发到电脑；安装包和下载中的临时文件除外',
+                  value: state.autoSync.filesEnabled,
+                  onChanged: (value) async {
+                    await state.setSyncFiles(value);
+                    if (context.mounted) setState(() {});
+                  },
+                ),
             ],
           ),
         ),
@@ -757,13 +739,6 @@ class _SettingsPageState extends State<SettingsPage>
           title: '悬浮与后台',
           child: Column(
             children: [
-              _SwitchRow(
-                icon: Icons.bubble_chart_outlined,
-                title: '悬浮球',
-                help: '单击截屏发给电脑。首次请允许共享整个屏幕，同一次共享中可连续截屏。关闭悬浮球、系统停止共享或改为录屏后需要重新授权。双击打开原传，长按开始或结束录屏，拖动可移位置。',
-                value: _floatingEnabled,
-                onChanged: _toggleFloatingWindow,
-              ),
               _SwitchRow(
                 icon: Icons.power_settings_new_rounded,
                 title: '开机自启',
@@ -853,6 +828,22 @@ class _SettingsPageState extends State<SettingsPage>
         ),
       ),
     ];
+    final byTitle = {for (final part in parts) part.title: part.child};
+    _Section group(String title, List<String> keys) => _Section(
+        title: title,
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (final key in keys)
+            if (byTitle[key] != null) byTitle[key]!
+        ]));
+    final sections = android
+        ? [
+            group('账号与设备', ['本机资料', '配对设备']),
+            group('外观与声音', ['外观', '提示音']),
+            group('传输与同步', ['接收', '自动同步']),
+            group('后台与关于', ['悬浮与后台', '关于原传']),
+          ]
+        : parts;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 780),
@@ -885,8 +876,8 @@ class _ProfileDialog extends StatefulWidget {
 }
 
 class _ProfileDialogState extends State<_ProfileDialog> {
-  late final _name =
-      TextEditingController(text: widget.appState.identityService.identity.name);
+  late final _name = TextEditingController(
+      text: widget.appState.identityService.identity.name);
   bool _busy = false;
 
   @override
@@ -998,8 +989,8 @@ class _ProfileDialogState extends State<_ProfileDialog> {
 /// 选一张图，裁成正方形缩到 96×96 PNG 保存为本机头像。失败返回原因。
 Future<String?> pickAndSetAvatar(AppState appState) async {
   try {
-    final picked =
-        await FilePicker.platform.pickFiles(type: FileType.image, withData: true);
+    final picked = await FilePicker.platform
+        .pickFiles(type: FileType.image, withData: true);
     final file = picked?.files.single;
     if (file == null) return null;
     final bytes = file.bytes ??
@@ -1078,10 +1069,14 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
       if (code == 0) {
         await app.exitApp();
       } else if (code != 1223 && mounted) {
-        messenger.showSnackBar(const SnackBar(content: Text('管理员重启失败，请退出原传后右键选择以管理员身份运行')));
+        messenger.showSnackBar(
+            const SnackBar(content: Text('管理员重启失败，请退出原传后右键选择以管理员身份运行')));
       }
     } on PlatformException catch (error) {
-      if (mounted) messenger.showSnackBar(SnackBar(content: Text(error.message ?? '重启失败')));
+      if (mounted) {
+        messenger
+            .showSnackBar(SnackBar(content: Text(error.message ?? '重启失败')));
+      }
     } finally {
       if (mounted) setState(() => _restarting = false);
     }
@@ -1095,9 +1090,7 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
     if (!mounted) return;
     setState(() => _cursorRestoreFailed = !restored);
     messenger.showSnackBar(SnackBar(
-      content: Text(restored
-          ? '已按 Windows 当前设置恢复系统光标'
-          : '恢复未成功，旧版标记已保留，可稍后重试'),
+      content: Text(restored ? '已按 Windows 当前设置恢复系统光标' : '恢复未成功，旧版标记已保留，可稍后重试'),
     ));
   }
 
@@ -1112,9 +1105,11 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('如果没有旧版本远控留下的标记，原传不能确认光标异常是它造成的，不会自动改动或重置系统指针。请在 Windows 里手动恢复：'),
+              Text(
+                  '如果没有旧版本远控留下的标记，原传不能确认光标异常是它造成的，不会自动改动或重置系统指针。请在 Windows 里手动恢复：'),
               SizedBox(height: 12),
-              Text('1. 打开 设置 → 辅助功能 → 鼠标指针和触控：把“指针大小”滑杆改到相邻值，再拖回你原来的大小，Windows 会按当前设置重新加载指针。'),
+              Text(
+                  '1. 打开 设置 → 辅助功能 → 鼠标指针和触控：把“指针大小”滑杆改到相邻值，再拖回你原来的大小，Windows 会按当前设置重新加载指针。'),
               SizedBox(height: 8),
               Text('2. 或打开 控制面板 → 鼠标 → 指针：在“方案”里选回原来的方案（或点“使用默认值”），再点“应用”。'),
               SizedBox(height: 12),
@@ -1266,10 +1261,7 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
                 ],
                 const SizedBox(height: 12),
                 Text(
-                  host.cursorAppearanceSupported == true
-                      ? '光标外观：当前组件支持（远控菜单「鼠标设置」里可调指针大小与颜色）'
-                      : '光标外观：${host.cursorAppearanceSupported == false ? '当前组件不支持' : '尚未启动'}'
-                          '${host.cursorAppearanceReason == null ? '' : '（${host.cursorAppearanceReason}）'}',
+                  '指针大小与颜色可在手机远控的鼠标设置中调整。',
                   style: TextStyle(fontSize: 12.5, color: context.subtle),
                 ),
                 const SizedBox(height: 6),
@@ -1305,17 +1297,17 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
                   onPressed: host.busy || _restarting
                       ? null
                       : host.running
-                      ? host.stop
-                      : current == null
-                      ? null
-                      : () => host.start(current),
+                          ? host.stop
+                          : current == null
+                              ? null
+                              : () => host.start(current),
                   icon: Icon(host.running ? Icons.stop : Icons.desktop_windows),
                   label: Text(
                     host.busy
                         ? '启动中…'
                         : host.running
-                        ? '关闭远程桌面'
-                        : '开启远程桌面',
+                            ? '关闭远程桌面'
+                            : '开启远程桌面',
                   ),
                 ),
                 if (host.error != null)
@@ -1357,38 +1349,39 @@ class _Row extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            // 每行同样高、右侧控件统一贴右：开关、下拉、按钮上下对齐。
-            height: 48,
-            child: Row(
-            children: [
-              Icon(icon, size: 20, color: context.subtle),
-              const SizedBox(width: 12),
-              // 标题 + ? 占满左边剩余空间，右侧控件就会贴着卡片右边。
-              // （以前 Flexible 和 Spacer 平分剩余宽度，控件被推到中间偏右。）
-              Expanded(
-                child: Row(
-                  children: [
-                    Flexible(
+          LayoutBuilder(builder: (context, box) {
+            final maxControl = (box.maxWidth - 112).clamp(80.0, 380.0);
+            return ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Row(children: [
+                  Icon(icon, size: 20, color: context.subtle),
+                  const SizedBox(width: 12),
+                  Expanded(
                       child: Text(title,
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                               fontSize: 14.5,
                               fontWeight: FontWeight.w600,
-                              color: context.ink)),
-                    ),
-                    if (help != null) HelpTip(help!),
+                              color: context.ink))),
+                  if (trailing != null) ...[
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: maxControl),
+                        child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: trailing!)),
                   ],
-                ),
-              ),
-              if (trailing != null) ...[
-                const SizedBox(width: 16),
-                Align(alignment: Alignment.centerRight, child: trailing!),
-              ],
-            ],
-          ),
-          ),
+                ]));
+          }),
+          if (help != null)
+            Padding(
+                padding: const EdgeInsets.only(left: 32),
+                child: Text(help!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: context.subtle))),
           if (below != null)
             Padding(
               padding: const EdgeInsets.only(left: 32, top: 4),
@@ -1421,11 +1414,13 @@ class _SwitchRow extends StatelessWidget {
         title: title,
         help: help,
         // 去掉 Switch 自带的外边距，和下拉框、按钮右边缘对齐。
-        trailing: Switch(
-          value: value,
-          onChanged: onChanged,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
+        trailing: Transform.scale(
+            scale: 0.82,
+            child: Switch(
+              value: value,
+              onChanged: onChanged,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            )),
       );
 }
 
@@ -1458,7 +1453,10 @@ class _Section extends StatelessWidget {
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
                         color: context.ink)),
-                if (help != null) HelpTip(help!),
+                if (help != null)
+                  Expanded(
+                      child: Text(help!,
+                          maxLines: 1, overflow: TextOverflow.ellipsis)),
               ],
             ),
             if (!empty) ...[const SizedBox(height: 10), child],
@@ -1484,7 +1482,10 @@ class HelpTip extends StatelessWidget {
       margin: const EdgeInsets.symmetric(horizontal: 24),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       textStyle: DefaultTextStyle.of(context).style.copyWith(
-          fontSize: 12.5, height: 1.45, color: Colors.white, fontWeight: FontWeight.w400),
+          fontSize: 12.5,
+          height: 1.45,
+          color: Colors.white,
+          fontWeight: FontWeight.w400),
       triggerMode: TooltipTriggerMode.tap,
       waitDuration: const Duration(milliseconds: 200),
       showDuration: const Duration(seconds: 6),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_file_drop/reminders/store.dart';
@@ -11,6 +12,7 @@ import 'package:local_file_drop/models/chat_models.dart';
 import 'package:local_file_drop/models/schedule_models.dart';
 import 'package:local_file_drop/models/transfer_models.dart';
 import 'package:local_file_drop/pages/mobile_home.dart';
+import 'package:local_file_drop/pages/settings_page.dart';
 import 'package:local_file_drop/pages/schedule_page.dart';
 import 'package:local_file_drop/services/any_config.dart';
 import 'package:local_file_drop/services/any_harness.dart';
@@ -82,6 +84,83 @@ void _phoneViewport(WidgetTester tester) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('提示音在设置页选中后立即更新并写入偏好', (tester) async {
+    tester.view.physicalSize = const Size(760, 3600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final h = await _createHarness();
+    addTearDown(h.appState.dispose);
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: SettingsPage(appState: h.appState))));
+    await tester.pumpAndSettle();
+    for (final label in ['微风', '静音']) {
+      await tester.tap(find.text('晨露').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    expect(h.appState.messageSound, 'breeze');
+    expect(h.appState.todoSound, 'mute');
+    expect(prefs.getString('local_file_drop.sound.todo'), 'mute');
+  });
+
+  testWidgets('Any 停止生成保留已输出文字，迟到响应不会覆盖，回退恢复草稿', (tester) async {
+    _phoneViewport(tester);
+    FlutterSecureStorage.setMockInitialValues({});
+    final reply = Completer<Map<String, dynamic>>();
+    final h = await _createHarness(
+        reminderBackend: AndroidReminders(),
+        anyCompletion: (p, m, r, {onDelta}) {
+          onDelta?.call('已收到的正文');
+          return reply.future;
+        });
+    addTearDown(h.appState.dispose);
+    await h.appState.anyConfig.load();
+    await h.appState.anyConfig.upsertProvider(const AnyProvider(
+        id: 'p',
+        presetId: 'openai',
+        name: 'Mock',
+        baseUrl: 'https://example.invalid/v1',
+        apiKey: 'fake',
+        models: ['demo']));
+    await tester
+        .pumpWidget(MaterialApp(home: MobileHome(appState: h.appState)));
+    await tester.tap(find.byKey(const ValueKey('nav-ai')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '模拟长回复');
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(find.byTooltip('停止'));
+    await tester.pumpAndSettle();
+    reply.complete({'role': 'assistant', 'content': '迟到的正文'});
+    await tester.pumpAndSettle();
+    expect(h.appState.anySessions.assistantSession.messages.last.content,
+        '已收到的正文');
+    await tester.tap(find.byTooltip('加入收藏夹'));
+    await tester.pump();
+    expect(h.appState.chatStore.notedMessages.single.textContent, '已收到的正文');
+    await tester.tap(find.byTooltip('回退'));
+    await tester.pumpAndSettle();
+    expect(h.appState.anySessions.assistantSession.messages, isEmpty);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '模拟长回复');
+  });
+  testWidgets('360 宽度设置项标题可见，尾部控件不溢出', (tester) async {
+    _phoneViewport(tester);
+    tester.view.physicalSize = const Size(360, 1200);
+    final h = await _createHarness();
+    addTearDown(h.appState.dispose);
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: SettingsPage(appState: h.appState))));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.text('主题')).width, greaterThan(10));
+    expect(tester.getSize(find.text('字体')).width, greaterThan(10));
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('底栏 Any 入口支持多轮工具调用创建待办，改名同步底栏与顶部', (tester) async {
     _phoneViewport(tester);
     FlutterSecureStorage.setMockInitialValues({});
@@ -138,7 +217,8 @@ void main() {
       apiKey: 'fake',
       models: ['demo-model'],
     ));
-    await tester.pumpWidget(MaterialApp(home: MobileHome(appState: h.appState)));
+    await tester
+        .pumpWidget(MaterialApp(home: MobileHome(appState: h.appState)));
     await tester.pumpAndSettle();
 
     // 改名联动底栏与顶部。
@@ -155,10 +235,14 @@ void main() {
     await tester.tap(find.byTooltip('发送'));
     await tester.pumpAndSettle();
     expect(rows.single['title'], '交实验报告');
-    expect(find.textContaining('已创建待办', findRichText: true), findsWidgets);
+    expect(
+        find.textContaining('已经记下交实验报告', findRichText: true), findsOneWidget);
+    expect(find.textContaining('已创建待办', findRichText: true), findsNothing);
     expect(find.textContaining('未执行操作', findRichText: true), findsNothing);
 
     // 切到「插件」添加「待办」，点击卡片打开即可看到已创建的待办。
+    await tester.tap(find.byKey(const ValueKey('nav-home')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('nav-plugins')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('待办'));
@@ -180,7 +264,7 @@ void main() {
     textContent: '晚上把课表发我一下',
   );
 
-  testWidgets('首页：会话紧接在线状态，旧快捷入口与「会话」「锁头」不再出现', (tester) async {
+  testWidgets('首页：移除在线状态文字，旧快捷入口与「会话」「锁头」不再出现', (tester) async {
     _phoneViewport(tester);
     final h = await _createHarness(devices: [pc], messages: [message]);
     addTearDown(h.appState.dispose);
@@ -208,17 +292,14 @@ void main() {
 
     // 在线状态下方很快就是会话（没有快捷按钮那一排挡在中间）。
     final status = find.text('设备都不在线，消息会在上线后送达');
-    expect(status, findsOneWidget);
-    final statusY = tester.getBottomLeft(status).dy;
-    final conversationY = tester.getTopLeft(find.text('书房电脑')).dy;
-    expect(conversationY, greaterThan(statusY));
-    expect(conversationY - statusY, lessThan(70));
+    expect(status, findsNothing);
+    expect(find.text('书房电脑'), findsOneWidget);
 
     // 没添加任何插件：首页不出现「插件」分隔标题，也没有课表行或空白占位。
     expect(find.text('课表'), findsNothing);
     expect(find.byIcon(Icons.calendar_today_outlined), findsNothing);
     // 可见的「插件」文字只有底栏那一个入口。
-    expect(find.text('插件'), findsOneWidget);
+    expect(find.text('设置'), findsOneWidget);
 
     // 底栏固定三项：首页 / Any / 插件。
     final bar = find.byKey(const ValueKey('mobile-bottom-bar'));
@@ -226,11 +307,12 @@ void main() {
     expect(find.descendant(of: bar, matching: find.byType(Icon)),
         findsNWidgets(3));
     expect(find.descendant(of: bar, matching: find.text('首页')), findsOneWidget);
-    expect(find.descendant(of: bar, matching: find.text('Any')), findsOneWidget);
-    expect(find.descendant(of: bar, matching: find.text('插件')), findsOneWidget);
+    expect(
+        find.descendant(of: bar, matching: find.text('Any')), findsOneWidget);
+    expect(find.descendant(of: bar, matching: find.text('设置')), findsOneWidget);
   });
 
-  testWidgets('首页插件区按用户顺序竖排显示全部可见插件，底栏固定三项', (tester) async {
+  testWidgets('首页插件区按用户顺序横排显示全部可见插件，底栏固定三项', (tester) async {
     _phoneViewport(tester);
     const catalog = [
       PluginDescriptor(id: 'downloads', name: '网盘下载'),
@@ -255,15 +337,10 @@ void main() {
     expect(find.text('计时'), findsOneWidget);
     expect(find.text('网盘下载'), findsOneWidget);
     expect(find.text('笔记'), findsNothing);
-    final timerY = tester.getTopLeft(find.text('计时')).dy;
-    final downloadsY = tester.getTopLeft(find.text('网盘下载')).dy;
-    expect(downloadsY, greaterThan(timerY));
-
-    // 网盘下载这行只显示名字，不放副标题或说明。
-    final downloadsRow = find.ancestor(
-        of: find.text('网盘下载'), matching: find.byType(InkWell));
-    expect(find.descendant(of: downloadsRow, matching: find.byType(Text)),
-        findsOneWidget);
+    expect(tester.getTopLeft(find.text('网盘下载')).dy,
+        closeTo(tester.getTopLeft(find.text('计时')).dy, 1));
+    expect(tester.getTopLeft(find.text('计时')).dx,
+        lessThan(tester.getTopLeft(find.text('网盘下载')).dx));
 
     // 插件区在会话列表之后、底栏之上。
     final bar = find.byKey(const ValueKey('mobile-bottom-bar'));
@@ -273,7 +350,7 @@ void main() {
         lessThan(tester.getTopLeft(bar).dy));
   });
 
-  testWidgets('插件标签页：添加课表后首页出现课表行，单击一次进入今天与明天', (tester) async {
+  testWidgets('插件标签页：添加课表后首页出现课表行，单击一次进入周课表', (tester) async {
     _phoneViewport(tester);
     final h = await _createHarness();
     addTearDown(h.appState.dispose);
@@ -287,12 +364,13 @@ void main() {
     // 底栏选中态会把图标换成实心版（_BarItem 的无障碍/视觉修复），
     // 所以这里要按当前选中的是第几项来判断该找描边还是实心图标。
     void checkBar({int selected = 0}) {
-      final decoration = tester.widget<Container>(bar).decoration as BoxDecoration;
+      final decoration =
+          tester.widget<Container>(bar).decoration as BoxDecoration;
       expect(decoration.color, Colors.transparent);
       const pairs = [
         (Icons.home_outlined, Icons.home_rounded),
         (Icons.auto_awesome_outlined, Icons.auto_awesome_rounded),
-        (Icons.grid_view_outlined, Icons.grid_view_rounded),
+        (Icons.tune_outlined, Icons.tune_rounded),
       ];
       for (var i = 0; i < pairs.length; i++) {
         final expectedIcon = i == selected ? pairs[i].$2 : pairs[i].$1;
@@ -302,11 +380,14 @@ void main() {
     }
 
     checkBar();
-    // 底栏「插件」打开管理页。
-    await tester.tap(find.byKey(const ValueKey('nav-plugins')));
+    await tester.tap(find.byKey(const ValueKey('nav-settings')));
     await tester.pumpAndSettle();
     checkBar(selected: 2);
-    // 审查反馈11已把这句文案改成不依赖已删除的"插件"标题，这里跟着改成现在真实的文案。
+    await tester.tap(find.byKey(const ValueKey('nav-home')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('nav-plugins')));
+    await tester.pumpAndSettle();
+    expect(bar, findsNothing);
     expect(find.textContaining('还没有添加插件'), findsOneWidget);
     expect(find.text('可添加'), findsOneWidget);
     expect(find.text('课表'), findsOneWidget);
@@ -317,15 +398,10 @@ void main() {
     expect(h.appState.pluginRegistry.isAdded('schedule'), isTrue);
     expect(h.appState.pluginRegistry.isShown('schedule'), isTrue);
     expect(find.text('显示在首页'), findsOneWidget);
-    // 底栏始终三项——插件多了、切了标签页也不变。
-    expect(find.descendant(of: bar, matching: find.byType(Icon)),
-        findsNWidgets(3));
-
-    // 回首页：插件分隔标题 + 课表一行。
-    await tester.tap(find.byKey(const ValueKey('nav-home')));
+    await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('课表'), findsOneWidget);
-    expect(find.text('插件'), findsOneWidget); // T41 已去掉分隔标题文字，只剩底栏入口
+    expect(find.text('设置'), findsOneWidget); // T41 已去掉分隔标题文字，只剩底栏入口
 
     // 单击一次课表 → 直接是整周网格视图；T46 已把"今明"切换删掉，没有课时给空状态。
     await tester.tap(find.text('课表'));
@@ -372,16 +448,26 @@ void main() {
     expect(find.text('今明'), findsNothing);
 
     // 三门课都直接以课程名显示在网格里；今天两门按开始时间纵向排好。
-    expect(find.text('今日早课'), findsOneWidget);
-    expect(find.text('今日下午课'), findsOneWidget);
-    expect(find.text('明日课程'), findsOneWidget);
-    expect(tester.getTopLeft(find.text('今日早课')).dy,
-        lessThan(tester.getTopLeft(find.text('今日下午课')).dy));
+    expect(find.textContaining('今日早课'), findsOneWidget);
+    expect(find.textContaining('今日下午课'), findsOneWidget);
+    expect(find.textContaining('明日课程'), findsOneWidget);
+    expect(tester.getTopLeft(find.textContaining('今日早课')).dy,
+        lessThan(tester.getTopLeft(find.textContaining('今日下午课')).dy));
 
-    // 课程块本身只放课程名；时间、教室要点开详情面板才看到。
-    expect(find.text('早课教室'), findsNothing);
+    final grid = find.byType(CustomScrollView);
+    expect(
+        tester
+            .state<ScrollableState>(find
+                .descendant(of: grid, matching: find.byType(Scrollable))
+                .first)
+            .position
+            .maxScrollExtent,
+        0);
+    expect(find.byType(SingleChildScrollView), findsNothing);
+    // 课程卡展示教室，详细时间在详情面板里。
+    expect(find.textContaining('早课教室'), findsOneWidget);
     expect(find.text('08:00'), findsNothing);
-    await tester.tap(find.text('今日早课'));
+    await tester.tap(find.textContaining('今日早课'));
     await tester.pumpAndSettle();
     expect(find.textContaining('08:00'), findsOneWidget);
     expect(find.textContaining('09:40'), findsOneWidget);

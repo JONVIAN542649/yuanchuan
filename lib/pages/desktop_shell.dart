@@ -24,7 +24,7 @@ import '../services/tray_service.dart';
 import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
 import 'ai_assistant_page.dart';
-import 'devices_page.dart' show showPairingDialog, firewallBanner;
+import 'devices_page.dart' show ChatMoreButton, showPairingDialog, firewallBanner;
 import 'image_viewer.dart';
 import 'media_util.dart';
 import 'phone_recent_dialog.dart';
@@ -360,7 +360,7 @@ class _DesktopShellState extends State<DesktopShell> {
                     margin: const EdgeInsets.fromLTRB(0, 0, 8, 8),
                     clipBehavior: Clip.antiAlias,
                     decoration: BoxDecoration(
-                      color: context.surface,
+color:context.canvas,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
                           color: context.line.withValues(alpha: 0.6)),
@@ -702,7 +702,7 @@ class _RailState extends State<_Rail> {
     if (saved == null || !mounted) return;
     final next = <String>[
       for (final id in saved)
-        if (_defaultOrder.contains(id)) id,
+        if (_defaultOrder.contains(id) || id.startsWith('plugin:')) id,
       for (final id in _defaultOrder)
         if (!saved.contains(id)) id,
     ];
@@ -716,32 +716,22 @@ class _RailState extends State<_Rail> {
 
   void _onReorderRail(String dragged, String target) {
     if (dragged == target) return;
-    if (dragged.startsWith('plugin:') && target.startsWith('plugin:')) {
-      final fromId = dragged.substring(7);
-      final toId = target.substring(7);
-      final added = widget.appState.pluginRegistry.addedIds;
-      final fromIdx = added.indexOf(fromId);
-      final toIdx = added.indexOf(toId);
-      if (fromIdx >= 0 && toIdx >= 0) {
-        unawaited(widget.appState.pluginRegistry.reorder(fromIdx, toIdx));
-      }
-      return;
+    for (final plugin in widget.appState.pluginRegistry.visiblePlugins) {
+      final key = 'plugin:${plugin.id}';
+      if (!_order.contains(key)) _order.add(key);
     }
-    if (!dragged.startsWith('plugin:') && !target.startsWith('plugin:')) {
-      final from = _order.indexOf(dragged);
-      final to = _order.indexOf(target);
-      if (from >= 0 && to >= 0) {
-        setState(() => _order.insert(to, _order.removeAt(from)));
-        unawaited(_saveOrder());
-      }
+    final from = _order.indexOf(dragged);
+    final to = _order.indexOf(target);
+    if (from >= 0 && to >= 0) {
+      setState(() => _order.insert(to, _order.removeAt(from)));
+      unawaited(_saveOrder());
     }
   }
 
   Widget _wrapDraggable(String dragKey, Widget child) {
     return DragTarget<String>(
       onWillAcceptWithDetails: (d) =>
-          d.data != dragKey &&
-          d.data.startsWith('plugin:') == dragKey.startsWith('plugin:'),
+          d.data != dragKey && (_order.contains(d.data) || d.data.startsWith('plugin:')),
       onAcceptWithDetails: (d) => _onReorderRail(d.data, dragKey),
       builder: (context, candidateData, _) {
         final hovered = candidateData.isNotEmpty;
@@ -754,9 +744,8 @@ class _RailState extends State<_Rail> {
                   ),
                 )
               : null,
-          child: LongPressDraggable<String>(
+          child: Draggable<String>(
             data: dragKey,
-            delay: const Duration(milliseconds: 220),
             axis: Axis.vertical,
             feedback: Material(
               color: Colors.transparent,
@@ -821,16 +810,17 @@ class _RailState extends State<_Rail> {
     final registry = widget.appState.pluginRegistry;
     final visiblePlugins = registry.visiblePlugins;
     final hiddenPlugins = registry.hiddenPlugins;
-    final navIds = _order
-        .where((id) =>
-            id != 'downloads' &&
-            id != 'remote' &&
-            (isWin || (id == 'chats' || id == 'favorites' || id == 'ai')))
-        .toList();
+    final plugins = {if(isWin) for(final p in visiblePlugins) 'plugin:${p.id}':p};
+    final navIds = <String>{
+      for(final id in _order)
+        if (id.startsWith('plugin:') ? plugins.containsKey(id) :
+            (id != 'downloads' && id != 'remote' && (isWin || ['chats','favorites','ai'].contains(id)))) id,
+      ...plugins.keys
+    };
     return Container(
       width: 64,
       // Claude 的侧栏比内容区稍深一点，靠底色区分层次，不用重边框。
-      color: context.canvas,
+color:context.isDark?const Color(0xff1f1f1f):const Color(0xfffafafa),
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
         children: [
@@ -841,23 +831,15 @@ class _RailState extends State<_Rail> {
                 children: [
                   for (final id in navIds) ...[
                     const SizedBox(height: 4),
-                    _wrapDraggable(id, _buildNavButton(context, id)),
-                  ],
-                  if (isWin) ...[
-                    for (final plugin in visiblePlugins) ...[
-                      const SizedBox(height: 4),
-                      _wrapDraggable(
-                        'plugin:${plugin.id}',
-                        _RailButton(
-                          icon: _pluginRailIcon(plugin.id),
-                          activeIcon: _pluginRailIcon(plugin.id, active: true),
-                          tooltip: plugin.name,
-                          selected: widget.pane == _Pane.plugins &&
-                              widget.activePluginId == plugin.id,
-                          onTap: () => widget.onOpenPlugin(plugin.id),
-                        ),
-                      ),
-                    ],
+                    if (plugins[id] case final plugin?)
+                      _wrapDraggable(id, _RailButton(
+                        icon: _pluginRailIcon(plugin.id),
+                        activeIcon: _pluginRailIcon(plugin.id, active:true),
+                        tooltip:plugin.name,
+                        selected:widget.pane==_Pane.plugins && widget.activePluginId==plugin.id,
+                        onTap:()=>widget.onOpenPlugin(plugin.id),
+                      ))
+                    else _wrapDraggable(id,_buildNavButton(context,id)),
                   ],
                   if (widget.collapsedChats != null) ...[
                     Padding(
@@ -1805,19 +1787,21 @@ class _DesktopChatState extends State<DesktopChat> {
     app.draftStore.clear(_draftKey);
     setState(() {});
     try {
-      await app.chatStore.sendText(widget.device, text);
+      final sending=app.chatStore.sendText(widget.device, text);
+      WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_toBottom();});
+      await sending;
     } catch (error) {
       _toast('$error');
     }
-    _toBottom();
   }
 
   Future<void> _sendItems(Future<List<TransferItem>> Function() pick) async {
     try {
       final items = await pick();
       if (items.isEmpty) return;
-      await app.chatStore.sendFiles(widget.device, items);
-      _toBottom();
+      final sending=app.chatStore.sendFiles(widget.device, items);
+      WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_toBottom();});
+      await sending;
     } catch (error) {
       _toast('$error');
     }
@@ -2514,16 +2498,6 @@ class _ChatHeader extends StatelessWidget {
           const SizedBox(width: 7),
           Text(route, style: TextStyle(fontSize: 11, color: context.subtle)),
         ],
-        const SizedBox(width: 7),
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 320),
-          width: 7,
-          height: 7,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: device.online ? AppColors.success : const Color(0xFF8B98A5),
-          ),
-        ),
       ],
     );
     if (original != null && original != name) {
@@ -2555,18 +2529,7 @@ class _ChatHeader extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _UnusedButton(appState: appState, device: device),
-                Builder(
-              builder: (buttonContext) => _IconAction(
-                icon: Icons.more_horiz_rounded,
-                tooltip: '更多',
-                onTap: () {
-                  final box = buttonContext.findRenderObject();
-                  if (box is! RenderBox) return;
-                  unawaited(_deviceMenu(buttonContext, appState, device,
-                      box.localToGlobal(Offset(0, box.size.height))));
-                },
-              ),
-            ),
+                ChatMoreButton(appState:appState,deviceId:device.device.id),
               ],
             ),
           ),

@@ -33,6 +33,12 @@ import kotlin.math.abs
 
 class TransferService : Service() {
     companion object {
+        private var running: TransferService? = null
+        private var avoiding = false
+        fun avoidOverlay(value: Boolean) {
+            avoiding = value
+            running?.updateFloatingVisibility()
+        }
         const val actionStart = "local_file_drop.START"
         const val actionUpdate = "local_file_drop.UPDATE"
         const val actionOverlayShow = "local_file_drop.OVERLAY_SHOW"
@@ -173,7 +179,7 @@ class TransferService : Service() {
     }
 
     private fun updateFloatingVisibility() {
-        floatingView?.visibility = if (hidingForScreenshot || YuanStream.isVisible()) {
+        floatingView?.visibility = if (avoiding || hidingForScreenshot || YuanStream.isVisible()) {
             View.INVISIBLE
         } else {
             View.VISIBLE
@@ -187,6 +193,7 @@ class TransferService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        running = this
         YuanStream.setVisibilityListener { updateFloatingVisibility() }
         createChannel()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -486,8 +493,9 @@ class TransferService : Service() {
         val singleTap = Runnable { takeQuickScreenshot() }
         val longPress = Runnable {
             if (!moved && !captureActive) {
-                ensureCaptureCallbacks()
                 longPressed = true
+                if (!bindCaptureRecipient()) return@Runnable
+                ensureCaptureCallbacks()
                 bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 ScreenCapture.request(this, ScreenCapture.MODE_RECORD)
             }
@@ -497,6 +505,7 @@ class TransferService : Service() {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
+                    frame.alpha = 1f
                     startX = params.x
                     startY = params.y
                     moved = false
@@ -526,6 +535,11 @@ class TransferService : Service() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     handler.removeCallbacks(longPress)
+                    frame.alpha = 0.64f
+                    val screen = resources.displayMetrics
+                    params.x = if (params.x < screen.widthPixels / 2) 0 else screen.widthPixels - size
+                    params.y = params.y.coerceIn(dp(88), maxOf(dp(88),screen.heightPixels-size-dp(96)))
+                    runCatching { manager.updateViewLayout(frame, params) }
                     bubble.animate().scaleX(1f).scaleY(1f).setDuration(220)
                         .setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
                     if (event.actionMasked == MotionEvent.ACTION_UP && !moved && !longPressed) {
@@ -551,12 +565,21 @@ class TransferService : Service() {
         }
 
         try {
+            frame.alpha = 0.64f
             manager.addView(frame, params)
             floatingView = frame
             updateFloatingVisibility()
         } catch (error: Throwable) {
             removeFloating()
         }
+    }
+
+    private var captureRecipient = ""
+    private fun bindCaptureRecipient(): Boolean {
+        captureRecipient = MainActivity.captureTarget
+        if (captureRecipient.isNotBlank()) return true
+        android.widget.Toast.makeText(this, "请先在原传设置中指定同步目标", android.widget.Toast.LENGTH_LONG).show()
+        return false
     }
 
     private fun ensureCaptureCallbacks() {
@@ -572,9 +595,9 @@ class TransferService : Service() {
                 )
             } catch (_: Throwable) {}
             if (path != null) {
-                MainActivity.notifyCaptured(path, video)
+                MainActivity.notifyCaptured(path, video, captureRecipient)
                 android.widget.Toast.makeText(
-                    this, if (video) "录屏已发送到电脑" else "截屏已发送到电脑",
+                    this, if (video) "录屏已保存" else "截屏已保存",
                     android.widget.Toast.LENGTH_SHORT,
                 ).show()
             } else if (error != null) {
@@ -588,6 +611,7 @@ class TransferService : Service() {
 
     private fun takeQuickScreenshot() {
         if (captureActive || ScreenCapture.recording || floatingView == null) return
+        if (!bindCaptureRecipient()) return
         ensureCaptureCallbacks()
         if (!ScreenCapture.hasShotSession()) {
             ScreenCapture.request(this, ScreenCapture.MODE_SHOT)
@@ -720,6 +744,7 @@ class TransferService : Service() {
         wifiLock = null
         stopDownloadObserver()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        running = null
         super.onDestroy()
     }
 }
