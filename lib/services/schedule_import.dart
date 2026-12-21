@@ -89,6 +89,7 @@ Future<String> decodeScheduleBytes(
     }
     return jsonEncode({
       'source': 'pdf-timetable',
+      'practices': parsed.practices,
       'courses': [for (final course in parsed.courses) course.toJson()],
       if (parsed.semester != null) 'semester': parsed.semester!.toJson(),
     });

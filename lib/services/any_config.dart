@@ -820,10 +820,10 @@ class AnyConfigStore extends ChangeNotifier {
   String get reasoningLabel {
     for (final option in anyReasoningEffortOptions) {
       if (option.$1 == _reasoningEffort) {
-        return option.$1 == 'auto' ? '思考强度 跟随' : '思考强度 ${option.$2}';
+        return option.$2;
       }
     }
-    return '思考强度 跟随';
+    return '自动';
   }
 
   /// 给单个模型起别名（空字符串表示恢复默认短名）。

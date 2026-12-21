@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -184,6 +185,7 @@ class AnySession {
   const AnySession({
     required this.id,
     required this.title,
+    this.pinned = false,
     required this.createdAt,
     required this.updatedAt,
     this.messages = const [],
@@ -191,6 +193,7 @@ class AnySession {
 
   final String id;
   final String title;
+  final bool pinned;
   final DateTime createdAt;
   final DateTime updatedAt;
   final List<AnyChatMessage> messages;
@@ -199,12 +202,14 @@ class AnySession {
 
   AnySession copyWith({
     String? title,
+    bool? pinned,
     DateTime? updatedAt,
     List<AnyChatMessage>? messages,
   }) =>
       AnySession(
         id: id,
         title: title ?? this.title,
+        pinned: pinned ?? this.pinned,
         createdAt: createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
         messages: messages ?? this.messages,
@@ -213,6 +218,7 @@ class AnySession {
   Map<String, dynamic> toJson() => {
         'id': id,
         'title': title,
+        'pinned': pinned,
         'createdAt': createdAt.millisecondsSinceEpoch,
         'updatedAt': updatedAt.millisecondsSinceEpoch,
         'messages': [for (final m in messages) m.toJson()],
@@ -233,6 +239,7 @@ class AnySession {
     return AnySession(
       id: id,
       title: title,
+      pinned: raw['pinned'] == true,
       createdAt: DateTime.fromMillisecondsSinceEpoch(createdAt),
       updatedAt: DateTime.fromMillisecondsSinceEpoch(updatedAt),
       messages: [
@@ -270,6 +277,74 @@ class AnySessionStore extends ChangeNotifier {
   final Map<String, AnySession> _sessions = {};
   int _seq = 0;
 
+  // Rewind markers travel with assistant history, never with local work threads.
+  final _removed = <String>{};
+  String? _digest;
+  bool get hasHistory =>
+      _removed.isNotEmpty || assistantSession.messages.isNotEmpty;
+  Map<String, dynamic> historyPayload() => {
+        'removed': _removed.toList()..sort(),
+        'messages': [
+          for (final m in assistantSession.messages)
+            m.copyWith(pendingActions: const [], evidence: const []).toJson()
+        ],
+      };
+  String get historyDigest => _digest ??=
+      sha256.convert(utf8.encode(jsonEncode(historyPayload()))).toString();
+  Future<void> mergeHistory(Map<String, dynamic> payload) async {
+    final incoming = payload['messages'] as List;
+    final removed = (payload['removed'] as List).cast<String>().toSet();
+    final byId = {for (final m in assistantSession.messages) m.id: m};
+    var changed = !_removed.containsAll(removed);
+    for (final item in incoming) {
+      final m = AnyChatMessage.fromJson(item);
+      if (m == null || !['user', 'assistant'].contains(m.role) || m.id.isEmpty) {
+        throw const FormatException('无效助手消息');
+      }
+      if (_removed.contains(m.id) ||
+          removed.contains(m.id) ||
+          byId.containsKey(m.id)) {
+        continue;
+      }
+      // A synchronized transcript is display data, not authorization to run a tool.
+      byId[m.id] = m.copyWith(pendingActions: const [], evidence: const []);
+      changed = true;
+    }
+    if (!changed) return;
+    _removed.addAll(removed);
+    byId.removeWhere((id, _) => _removed.contains(id));
+    final messages = byId.values.toList()
+      ..sort((a, b) {
+        final byTime = a.timestamp.millisecondsSinceEpoch
+            .compareTo(b.timestamp.millisecondsSinceEpoch);
+        if (byTime != 0) return byTime;
+        if (a.role != b.role) return a.role == 'user' ? -1 : 1;
+        return a.id.compareTo(b.id);
+      });
+    _sessions[assistantId] = assistantSession.copyWith(
+        messages: messages,
+        updatedAt: messages.lastOrNull?.timestamp ?? DateTime.now());
+    await _save();
+    notifyListeners();
+  }
+
+  bool _expanded = true;
+  bool get expanded => _expanded;
+  Future<void> setExpanded(bool value) async {
+    _expanded = value;
+    notifyListeners();
+    await (_prefs ?? await SharedPreferences.getInstance())
+        .setBool('$_storageKey.expanded', value);
+  }
+
+  Future<void> togglePin(String id) async {
+    final s = _sessions[id];
+    if (s == null || s.isAssistant) return;
+    _sessions[id] = s.copyWith(pinned: !s.pinned);
+    await _save();
+    notifyListeners();
+  }
+
   AnySession get assistantSession =>
       _sessions[assistantId] ??
       (_sessions[assistantId] = AnySession(
@@ -281,7 +356,11 @@ class AnySessionStore extends ChangeNotifier {
 
   List<AnySession> get workSessions {
     final list = _sessions.values.where((s) => !s.isAssistant).toList()
-      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      ..sort((a, b) => a.pinned == b.pinned
+          ? b.updatedAt.compareTo(a.updatedAt)
+          : a.pinned
+              ? -1
+              : 1);
     return list;
   }
 
@@ -290,6 +369,11 @@ class AnySessionStore extends ChangeNotifier {
 
   Future<void> load() async {
     _prefs = await SharedPreferences.getInstance();
+    _expanded = _prefs?.getBool('$_storageKey.expanded') ?? true;
+    _digest = null;
+    _removed
+      ..clear()
+      ..addAll(_prefs?.getStringList('$_storageKey.removed') ?? []);
     _sessions.clear();
     final raw = _prefs?.getString(_storageKey);
     if (raw != null && raw.isNotEmpty) {
@@ -301,12 +385,21 @@ class AnySessionStore extends ChangeNotifier {
         }
       } catch (_) {}
     }
-    assistantSession;
+    final current = assistantSession;
+    if (_removed.isNotEmpty) {
+      _sessions[assistantId] = current.copyWith(
+          messages:
+              current.messages.where((m) => !_removed.contains(m.id)).toList());
+    }
     notifyListeners();
   }
 
   Future<void> _save() async {
+    _digest = null;
     final prefs = _prefs ?? await SharedPreferences.getInstance();
+    if (_removed.isNotEmpty) {
+      await prefs.setStringList('$_storageKey.removed', _removed.toList());
+    }
     await prefs.setString(
       _storageKey,
       jsonEncode([for (final s in _sessions.values) s.toJson()]),
@@ -340,7 +433,9 @@ class AnySessionStore extends ChangeNotifier {
         message.role == 'user' &&
         message.content.trim().isNotEmpty) {
       final clean = message.content.trim().replaceAll('\n', ' ');
-      title = clean.length <= 18 ? clean : '${clean.substring(0, 18)}…';
+      title = clean.runes.length <= 18
+          ? clean
+          : '${String.fromCharCodes(clean.runes.take(18))}…';
     }
     _sessions[sessionId] = existing.copyWith(
       title: title,
@@ -357,6 +452,9 @@ class AnySessionStore extends ChangeNotifier {
     final i =
         s.messages.indexWhere((m) => m.id == messageId && m.role == 'user');
     if (i < 0) return;
+    if (sessionId == assistantId) {
+      _removed.addAll(s.messages.skip(i).map((m) => m.id));
+    }
     _sessions[sessionId] = s.copyWith(
         messages: s.messages.take(i).toList(), updatedAt: DateTime.now());
     await _save();

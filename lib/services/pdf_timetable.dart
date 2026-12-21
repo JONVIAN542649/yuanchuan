@@ -18,10 +18,10 @@ static const _ends={1: 555, 2: 605, 3: 670, 4: 720, 5: 915, 6: 965, 7: 1030, 8: 
     return map[ch] ?? 1;
   }
 
-  static ({List<ScheduleCourse> courses, SemesterMeta? semester}) parse(
+  static ({List<ScheduleCourse> courses,List<String> practices, SemesterMeta? semester}) parse(
       Uint8List bytes) {
     final pieces = PdfTextExtractor.extractPieces(bytes);
-    if (pieces.isEmpty) return (courses: const <ScheduleCourse>[], semester: null);
+    if (pieces.isEmpty) return (courses: const <ScheduleCourse>[], practices:const <String>[], semester: null);
     final byPage = <int, List<PdfTextPiece>>{};
     for (final piece in pieces) {
       byPage.putIfAbsent(piece.page, () => []).add(piece);
@@ -53,7 +53,7 @@ static const _ends={1: 555, 2: 605, 3: 670, 4: 720, 5: 915, 6: 965, 7: 1030, 8: 
       }
       if (columns != null) break;
     }
-    if (columns == null) return (courses: const <ScheduleCourse>[], semester: null);
+    if (columns == null) return (courses: const <ScheduleCourse>[], practices:const <String>[], semester: null);
 
     int weekdayOf(double x) {
       var best = columns!.first;
@@ -189,7 +189,7 @@ start:_starts[range.start]!,end:_ends[range.end]!,
     final merged = <String, ScheduleCourse>{};
     for (final cell in cells) {
       final c = cell.course;
-      final key = '${c.name}|${c.weekday}|${c.start}|${c.end}|${c.teacher}';
+      final key = '${c.name}|${c.weekday}|${c.start}|${c.end}|${c.teacher}|${c.room}';
       final existing = merged[key];
       if (existing == null) {
         merged[key] = c;
@@ -210,7 +210,18 @@ start:_starts[range.start]!,end:_ends[range.end]!,
     }
     final courses = merged.values.toList()
       ..sort(ScheduleParser.compareCourses);
-    return (courses: courses, semester: _detectSemester(pieces, courses));
+    final practices=<String>{};
+    for(final p in pieces){
+      final match=RegExp(r'实践课程\s*[:：](.*)').firstMatch(p.text);
+      if(match==null)continue;
+      for(final segment in match[1]!.split(RegExp('[;；]'))){
+        final fields=segment.split(RegExp(r'[（(]共\s*\d+\s*周[)）]\s*/'));
+        if(fields.length!=2||parseWeeks(fields.last).isEmpty)continue;
+        final label=fields.first.trim().replaceAll(RegExp(r'[●★○◇]'),' · ').replaceFirstMapped(RegExp(r'实践([\u4e00-\u9fff]{2,4})$'),(m)=>'实践 · ${m[1]}');
+        practices.add('$label / ${fields.last.trim()}');
+      }
+    }
+    return (courses:courses,practices:practices.toList(),semester:_detectSemester(pieces,courses));
   }
 
   /// 从表头「2026-2027学年第1学期」推断学期与起始周一（第一周周一）：
@@ -228,7 +239,7 @@ start:_starts[range.start]!,end:_ends[range.end]!,
       final first = DateTime(year, month, 1);
       // 教务对照图 2026-12-21 是第 17 周，本学期第一周跨月。
       final start = year==2026&&term==1?DateTime(2026,8,31):first.add(Duration(days: (DateTime.monday - first.weekday) % 7));
-      var maxWeek = 20;
+      var maxWeek = year==2026&&term==1?19:20;
       for (final c in courses) {
         for (final w in c.weeks) {
           if (w > maxWeek) maxWeek = w;

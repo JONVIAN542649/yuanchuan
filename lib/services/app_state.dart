@@ -817,9 +817,16 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void dismissFirewallWarning() {
+  Future<void> restoreFirewallHint() async {
+    final prefs = await SharedPreferences.getInstance();
+    firewallDismissed = firewallDismissed || (prefs.getBool('firewallHintDismissed') ?? false);
+  }
+
+  Future<void> dismissFirewallWarning() async {
     firewallDismissed = true;
     notifyListeners();
+    final prefs=await SharedPreferences.getInstance();
+    await prefs.setBool('firewallHintDismissed',true);
   }
 
   /// 启动时检查到新版本时回调，由 UI 弹更新提示。
@@ -904,6 +911,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     try {
+      await restoreFirewallHint();
       await _loadFontScale();
       await draftStore.load();
       await anyConfig.load();
@@ -964,6 +972,7 @@ class AppState extends ChangeNotifier {
         onAnyTask: Platform.isWindows ? _acceptAnyTask : null,
         readSchedule: (peer) => scheduleStore.payload(),
         applySchedule: (peer, data) => scheduleStore.merge(peer, data),
+        assistantHistory:anySessions,
         readMemory: (_) => anyMemory.payload(),
         applyMemory: (_, data) => anyMemory.merge(data),
         applyCompositeClipboard: Platform.isWindows
@@ -1062,6 +1071,11 @@ class AppState extends ChangeNotifier {
           for (final peer in onlineDevices) {
             if (scheduleStore.isSyncedWith(peer.device.id)) continue;
             unawaited(_syncScheduleTo(peer.device.id));
+          }
+        }
+        if (timer.tick % 3 == 1 && anySessions.hasHistory) {
+          for(final peer in onlineDevices){
+            unawaited(transferManager.syncAssistantHistory(peer.device.id));
           }
         }
         if (timer.tick % 8 == 2 && anyMemory.activeEntries.isNotEmpty) {

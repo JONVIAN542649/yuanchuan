@@ -106,7 +106,7 @@ class _TextComposeDialogState extends State<_TextComposeDialog> {
             onPressed: value.text.isEmpty
                 ? null
                 : () => Navigator.pop(context, value.text),
-            icon: const Icon(Icons.send, size: 17),
+            icon: const Icon(Icons.send_outlined, size: 17),
             label: const Text('发送'),
           ),
         ),

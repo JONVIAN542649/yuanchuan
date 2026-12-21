@@ -1,3 +1,4 @@
+import 'package:local_file_drop/services/any_session_store.dart';
 import 'package:local_file_drop/services/any_remote.dart';
 import 'package:local_file_drop/services/any_harness.dart';
 import 'dart:convert';
@@ -119,7 +120,9 @@ void main() {
     DiscoveredDevice? endpointForB; // B → A
     DiscoveredDevice? endpointForC; // C → A
 
+    final chatA = AnySessionStore(), chatB = AnySessionStore();
     final managerA = TransferManager(
+      assistantHistory: chatA,
       onAnyTask: (channel, data) => serveAnyTask(channel, data,
           (prompt, effort, token, delta, tool, ask) async {
         token.onThought?.call('处理中');
@@ -140,6 +143,7 @@ void main() {
     );
     await managerA.start(port: 0);
     final managerB = TransferManager(
+      assistantHistory: chatB,
       identity: idB,
       gateway: _SyncGateway(Directory(p.join(temp.path, 'b'))),
       deviceStore: deviceStoreB,
@@ -213,6 +217,40 @@ void main() {
     expect(answer, '已拒绝');
     expect(events, ['处理中', 'file_read', '读取示例？', '已拒绝']);
     expect(await managerA.openAnyChannel(idB.id), isNull);
+    final work = await chatA.createWorkSession();
+    final sentAt = DateTime.now();
+    await chatA.appendMessage(
+        work.id,
+        AnyChatMessage(
+            id: 'private',
+            role: 'user',
+            content: 'local only',
+            timestamp: sentAt));
+    await chatA.appendMessage(
+        AnySessionStore.assistantId,
+        AnyChatMessage(
+            id: 'request',
+            role: 'user',
+            content: 'a' * 300000,
+            timestamp: sentAt));
+    await chatB.appendMessage(
+        AnySessionStore.assistantId,
+        AnyChatMessage(
+            id: 'reply',
+            role: 'assistant',
+            content: 'ok',
+            timestamp: sentAt.add(const Duration(seconds: 1))));
+    expect(await managerA.syncAssistantHistory(idB.id), isTrue);
+    expect(
+        chatA.assistantSession.messages.map((m) => m.id), ['request', 'reply']);
+    expect(chatB.assistantSession.messages.first.content.length, 300000);
+    expect(chatB.workSessions, isEmpty);
+    expect(await managerB.syncAssistantHistory(idA.id), isTrue);
+    expect(chatB.assistantSession.messages, hasLength(2));
+    await chatB.rewind(AnySessionStore.assistantId, 'request');
+    expect(await managerB.syncAssistantHistory(idA.id), isTrue);
+    expect(chatA.assistantSession.messages, isEmpty);
+    expect(chatA.workSessions.single.messages.single.content, 'local only');
     // ── 1. Android（B）导入 → Windows（A）同步查看 ──
     await storeB.importText(_androidSample);
     expect(storeB.courses.map((c) => c.name).toList(), ['移动开发', '编译原理']);

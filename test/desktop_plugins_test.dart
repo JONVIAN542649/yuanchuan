@@ -59,7 +59,7 @@ void main() {
         home: DesktopShell(appState: app)));
     await tester.pumpAndSettle();
     final a = find.byTooltip('远程桌面');
-    final b = find.byTooltip('插件');
+    final b = find.byTooltip('Any');
     final start = tester.getCenter(a);
     final end = tester.getCenter(b);
     final gesture =
@@ -88,7 +88,7 @@ void main() {
     expect(find.text('去配置模型'), findsOneWidget);
   });
 
-  testWidgets('Windows 左栏：远程桌面下面有「插件」，添加后默认进左栏，支持点击卡片、双向小眼睛与更多打开',
+  testWidgets('Windows 左栏：「更多」承载插件面板，添加后默认进左栏，支持点击卡片、双向小眼睛与更多打开',
       (tester) async {
     _desktopViewport(tester);
     final appState = await _createAppState();
@@ -104,15 +104,15 @@ void main() {
     // 左栏入口：网盘下载与远程桌面作为插件出现在「插件」入口下面。
     expect(find.byTooltip('网盘下载'), findsOneWidget);
     expect(find.byTooltip('远程桌面'), findsOneWidget);
-    expect(find.byTooltip('插件'), findsOneWidget);
+    expect(find.byTooltip('插件'), findsNothing);
     expect(tester.getTopLeft(find.byTooltip('远程桌面')).dy,
-        greaterThan(tester.getTopLeft(find.byTooltip('插件')).dy));
-    // 还没添加课表：左栏没有课表图标、没有「更多」。
+        lessThan(tester.getTopLeft(find.byTooltip('更多')).dy));
+    // 还没添加课表：左栏没有课表图标、保留「更多」。
     expect(find.byTooltip('课表'), findsNothing);
-    expect(find.byTooltip('更多'), findsNothing);
+    expect(find.byTooltip('更多'), findsOneWidget);
 
-    // 点「插件」→ 管理面板；可添加里有课表。
-    await tester.tap(find.byTooltip('插件'));
+    // 点「更多」→ 管理面板；可添加里有课表。
+    await tester.tap(find.byTooltip('更多'));
     await tester.pumpAndSettle();
     expect(find.text('可添加'), findsOneWidget);
     // 网盘下载 / 远程桌面默认已在列表里，不再显示「还没有添加插件」。
@@ -159,16 +159,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(appState.pluginRegistry.isShown('schedule'), isTrue);
     expect(find.byTooltip('课表'), findsOneWidget);
-    expect(find.byTooltip('更多'), findsNothing);
+    expect(find.byTooltip('更多'), findsOneWidget);
 
     // 再移回「更多」后从「更多」菜单打开。
     await tester.tap(find.byKey(const ValueKey('plugin-eye-schedule')));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('更多'));
     await tester.pumpAndSettle();
-    final menuItem = find.widgetWithText(PopupMenuItem<String>, '课表');
-    expect(menuItem, findsOneWidget);
-    await tester.tap(menuItem);
+    expect(find.byType(PopupMenuItem<String>), findsNothing);
+    await tester.tap(find.text('课表').last);
     await tester.pumpAndSettle();
     expect(find.textContaining('还没有课表'), findsOneWidget);
   });
@@ -203,6 +202,6 @@ void main() {
 
     await tester.tap(find.byTooltip('更多'));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(PopupMenuItem<String>, '笔记'), findsOneWidget);
+    expect(find.text('笔记'), findsOneWidget);
   });
 }

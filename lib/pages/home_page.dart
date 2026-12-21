@@ -378,7 +378,7 @@ class _TopBar extends StatelessWidget {
               isSelected: appState.desktopPinned,
               icon: Icon(Icons.push_pin_outlined,
                   size: 20, color: context.subtle),
-              selectedIcon: Icon(Icons.push_pin_rounded,
+              selectedIcon: Icon(Icons.push_pin_outlined,
                   size: 20, color: context.ink),
             ),
             WindowModeButton(appState: appState, color: context.subtle),

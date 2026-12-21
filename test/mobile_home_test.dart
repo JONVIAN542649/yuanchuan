@@ -1,3 +1,4 @@
+import 'package:local_file_drop/services/any_session_store.dart';
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -107,6 +108,66 @@ void main() {
     expect(prefs.getString('local_file_drop.sound.todo'), 'mute');
   });
 
+  testWidgets('助手提交后贴底，阅读历史时停止追随，停止保留内容', (tester) async {
+    _phoneViewport(tester);
+    FlutterSecureStorage.setMockInitialValues({});
+    final response = Completer<Map<String, dynamic>>();
+    void Function(String)? stream;
+    final h = await _createHarness(
+        reminderBackend: AndroidReminders(),
+        anyCompletion: (p, m, r, {onDelta}) {
+          stream = onDelta;
+          return response.future;
+        });
+    addTearDown(h.appState.dispose);
+    final app = h.appState;
+    await app.anyConfig.load();
+    await app.anyConfig.upsertProvider(const AnyProvider(
+        id: 'mock',
+        presetId: 'openai',
+        name: 'Mock',
+        baseUrl: 'https://example.invalid/v1',
+        apiKey: 'fake',
+        models: ['demo']));
+    await app.anySessions.appendMessage(
+        AnySessionStore.assistantId,
+        AnyChatMessage(
+            id: 'old',
+            role: 'assistant',
+            content: 'ABCD\\n' * 90,
+            timestamp: DateTime.now()));
+    await tester.pumpWidget(MaterialApp(home: MobileHome(appState: app)));
+    await tester.tap(find.byKey(const ValueKey('nav-ai')));
+    await tester.pumpAndSettle();
+    final list = find.byKey(const ValueKey(AnySessionStore.assistantId));
+    final scroll = tester.widget<ListView>(list).controller!;
+    scroll.jumpTo(0);
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), '1234');
+    await tester.tap(find.byTooltip('发送'));
+    for (int i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(scroll.position.extentAfter, lessThan(1));
+    expect(find.text('思考中'), findsOneWidget);
+    stream!('正文\\n' * 64);
+    for (int i = 0; i < 34; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(scroll.position.extentAfter, lessThan(1));
+    scroll.jumpTo(scroll.offset - 260);
+    await tester.pump();
+    stream!('补充' * 50);
+    for (int i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(scroll.position.extentAfter, greaterThan(200));
+    await tester.tap(find.byTooltip('停止'));
+    response.complete({'content': '迟到的正文'});
+    await tester.pumpAndSettle();
+    expect(
+        app.anySessions.assistantSession.messages.last.content, contains('补充'));
+  });
   testWidgets('Any 停止生成保留已输出文字，迟到响应不会覆盖，回退恢复草稿', (tester) async {
     _phoneViewport(tester);
     FlutterSecureStorage.setMockInitialValues({});
@@ -368,9 +429,9 @@ void main() {
           tester.widget<Container>(bar).decoration as BoxDecoration;
       expect(decoration.color, Colors.transparent);
       const pairs = [
-        (Icons.home_outlined, Icons.home_rounded),
-        (Icons.auto_awesome_outlined, Icons.auto_awesome_rounded),
-        (Icons.tune_outlined, Icons.tune_rounded),
+        (Icons.home_outlined, Icons.home_outlined),
+        (Icons.auto_awesome_outlined, Icons.auto_awesome_outlined),
+        (Icons.tune_outlined, Icons.tune_outlined),
       ];
       for (var i = 0; i < pairs.length; i++) {
         final expectedIcon = i == selected ? pairs[i].$2 : pairs[i].$1;
@@ -471,7 +532,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('08:00'), findsOneWidget);
     expect(find.textContaining('09:40'), findsOneWidget);
-    expect(find.text('早课教室'), findsOneWidget);
+    expect(find.text('早课教室'), findsNWidgets(2));
 
     // T45 已把整条同步状态栏删掉：离线也不再有"待同步"/"已同步到"这类提示。
     expect(find.textContaining('待同步'), findsNothing);

@@ -878,28 +878,28 @@ class _FirewallBanner extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(Icons.shield_outlined, color: Color(0xFFB26A00)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      status.message,
-                      style: const TextStyle(fontSize: 13, height: 1.4),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
+              const Row(children:[
+                Icon(Icons.shield_outlined,size:19),SizedBox(width:8),
+                Expanded(child:Text('防火墙端口未放行',style:TextStyle(fontSize:14,fontWeight:FontWeight.w600))),
+              ]),
+              const SizedBox(height:10),
+              Wrap(spacing:5,runSpacing:6,children:[
+                for(final port in [
+                  if(!status.hasTcpRule)'TCP 47654',
+                  if(!status.hasUdpRule)'UDP 47653',
+                  if(!status.hasRemoteTcpRule)...['TCP 47984','TCP 47989','TCP 47990','TCP 48010'],
+                  if(!status.hasRemoteUdpRule)'UDP 47998–48000'
+                ]) DecoratedBox(decoration:BoxDecoration(color:context.surface,borderRadius:BorderRadius.circular(16)),child:Padding(padding:const EdgeInsets.symmetric(horizontal:9,vertical:4),child:Text(port,style:TextStyle(fontSize:11,color:context.ink)))),
+              ]),
+              const SizedBox(height:10),
+              const Text('如果远程连接可以正常使用，点击忽略即可',style:TextStyle(fontSize:12)),
+              const SizedBox(height:6),
+              Align(alignment:Alignment.centerRight,child:Wrap(alignment:WrapAlignment.end,crossAxisAlignment:WrapCrossAlignment.center,children:[
                   TextButton(
                     onPressed: appState.dismissFirewallWarning,
                     child: const Text('忽略'),
                   ),
-                  FilledButton.icon(
+                  OutlinedButton(
                     onPressed: appState.firewallFixing
                         ? null
                         : () async {
@@ -911,16 +911,10 @@ class _FirewallBanner extends StatelessWidget {
                                   : '未完成放行（可能在系统授权窗口点了“否”），可稍后重试'),
                             ));
                           },
-                    icon: appState.firewallFixing
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.build_outlined, size: 16),
-                    label: const Text('一键放行（需管理员授权）'),
+                    child:Text(appState.firewallFixing?'正在放行…':'一键放行（需管理员授权）',style:const TextStyle(fontSize:12)),
                   ),
                 ],
-              ),
+              )),
             ],
           ),
         ),

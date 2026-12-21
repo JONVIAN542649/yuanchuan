@@ -728,9 +728,7 @@ class _ChatPageState extends State<ChatPage> {
             _metaButton(Icons.download_rounded, '下载',
                 () => unawaited(_download(message))),
           _metaButton(
-              note.isEmpty
-                  ? Icons.bookmark_border_rounded
-                  : Icons.bookmark_rounded,
+              Icons.bookmark_border_rounded,
               note.isEmpty ? '收藏' : '编辑收藏',
               () => note.isEmpty
                   ? widget.appState.chatStore.setNote(message.id, '已收藏')
@@ -804,7 +802,7 @@ class _ChatPageState extends State<ChatPage> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.bookmark_rounded,
+                            Icon(Icons.bookmark_border_rounded,
                                 size: 13, color: context.ink),
                             const SizedBox(width: 5),
                             Flexible(

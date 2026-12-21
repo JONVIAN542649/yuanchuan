@@ -433,7 +433,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
                             ),
                             Icon(
                                 file.isDir
-                                    ? Icons.folder_rounded
+                                    ? Icons.folder_outlined
                                     : Icons.insert_drive_file_outlined,
                                 size: 20,
                                 color: file.isDir ? context.accent : context.subtle),
@@ -531,7 +531,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
         children: [
           Icon(
               done
-                  ? Icons.check_circle_rounded
+                  ? Icons.check_circle_outline
                   : (failed
                       ? Icons.error_outline_rounded
                       : Icons.downloading_rounded),
@@ -591,7 +591,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
           if (task.state == NdTaskState.paused || failed)
             IconButton(
               tooltip: failed ? '重试' : '继续',
-              icon: Icon(failed ? Icons.refresh_rounded : Icons.play_arrow_rounded,
+              icon: Icon(failed ? Icons.refresh_rounded : Icons.play_arrow_outlined,
                   size: 20),
               onPressed: () => _dl.resume(task),
             ),
@@ -1077,7 +1077,7 @@ class _TempCleanDialogState extends State<_TempCleanDialog> {
                                       children: [
                                         Icon(
                                             file.isDir
-                                                ? Icons.folder_rounded
+                                                ? Icons.folder_outlined
                                                 : Icons
                                                     .insert_drive_file_outlined,
                                             size: 19,

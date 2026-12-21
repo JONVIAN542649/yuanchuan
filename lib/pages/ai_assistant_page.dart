@@ -54,6 +54,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
 
   // 修复 CI 报错：_workMode 字段声明丢了，但全文件一直在用（_draftKey、_newWorkSession 等）。
   // 助理模式是默认进入的模式，所以默认 false。
+  final _drawerKey = GlobalKey<ScaffoldState>();
   bool _workMode = false;
   String _activeSessionId = AnySessionStore.assistantId;
   AnyModelRef? _overrideModel;
@@ -116,9 +117,12 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
           key: ValueKey(id ?? "active-thought"),
           initiallyExpanded: active,
           tilePadding: EdgeInsets.zero,
-          leading: _InfinityMark(animated: active),
-          title: Text(active ? '思考中' : '思考过程',
-              style: const TextStyle(fontSize: 13)),
+          minTileHeight: 42,
+          title: Row(children: [
+            _InfinityMark(animated: active),
+            const SizedBox(width: 8),
+            Text(active ? '思考中' : '思考过程', style: const TextStyle(fontSize: 13))
+          ]),
           children: [
             Align(
                 alignment: Alignment.centerLeft,
@@ -214,7 +218,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                   padding: const EdgeInsets.all(16),
                   children: [
                     Row(children: [
-                      const Icon(Icons.bolt_outlined),
+                      const SizedBox(width: 48),
                       Expanded(
                           child: TextButton(
                               onPressed: () =>
@@ -223,11 +227,18 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                 Text(_config.reasoningEffort == "auto"
                                     ? "跟随模型"
                                     : options[index].$2),
-                                Text(
-                                    model == null
-                                        ? '选择模型 ›'
-                                        : '${_config.modelDisplayName(model.$2)} ›',
-                                    overflow: TextOverflow.ellipsis)
+                                Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Flexible(
+                                          child: Text(
+                                              model == null
+                                                  ? '选择模型'
+                                                  : _config.modelDisplayName(
+                                                      model.$2),
+                                              overflow: TextOverflow.ellipsis)),
+                                      const Icon(Icons.chevron_right, size: 16)
+                                    ])
                               ]))),
                       IconButton(
                           tooltip: '重置',
@@ -309,8 +320,21 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   @override
   void initState() {
     super.initState();
+    _chatScroll.addListener(_trackPosition);
     _restoreDraft();
-    if (_config.workMode) unawaited(_newWorkSession());
+    if (_config.workMode) {
+      final last = _sessions.workSessions.firstOrNull;
+      if (last == null) {
+        unawaited(_newWorkSession());
+      } else {
+        _activeSessionId = last.id;
+        _workMode = true;
+        _restoreDraft();
+        _follow();
+      }
+    } else {
+      _follow();
+    }
   }
 
   @override
@@ -321,6 +345,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     _input.dispose();
     _inputFocus.dispose();
     _paint.dispose();
+    _chatScroll.removeListener(_trackPosition);
     _chatScroll.dispose();
     super.dispose();
   }
@@ -343,6 +368,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     setState(() {
       _workMode = true;
       _activeSessionId = created.id;
+      _attachments.clear();
       _overrideModel = null;
     });
     _restoreDraft();
@@ -461,8 +487,10 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     await _config.setWorkMode(workMode);
     if (!mounted) return;
     _overrideModel = null;
+    _attachments.clear();
     if (workMode) {
-      final created = await _sessions.createWorkSession();
+      final created = _sessions.workSessions.firstOrNull ??
+          await _sessions.createWorkSession();
       if (!mounted) return;
       setState(() {
         _workMode = true;
@@ -475,27 +503,66 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       });
     }
     _restoreDraft();
+    _following = true;
+    _lastOffset = null;
+    _follow();
   }
 
-  Future<void> _openWorkSessions() async {
-    final selected = await showDialog<String>(
-      context: context,
-      builder: (_) => _WorkSessionsDialog(sessions: _sessions),
-    );
-    if (selected == null || !mounted) return;
-    if (selected == '__new__') {
-      final created = await _sessions.createWorkSession();
-      setState(() {
-        _workMode = true;
-        _activeSessionId = created.id;
-      });
+  void _openWorkSessions() {
+    if (_desktopLayout) {
+      unawaited(_sessions.setExpanded(!_sessions.expanded));
     } else {
-      setState(() {
-        _workMode = true;
-        _activeSessionId = selected;
-      });
+      _drawerKey.currentState?.openDrawer();
     }
+  }
+
+  Future<void> _selectWork(String? id) async {
+    if (_busy) return;
+    _drawerKey.currentState?.closeDrawer();
+    if (id == null) {
+      await _newWorkSession();
+      return;
+    }
+    await widget.appState.draftStore.flush();
+    if (!mounted || _sessions.sessionById(id) == null) return;
+    setState(() {
+      _activeSessionId = id;
+      _overrideModel = null;
+      _attachments.clear();
+      _following = true;
+      _lastOffset = null;
+    });
     _restoreDraft();
+    _follow();
+  }
+
+  Future<void> _deleteWork(AnySession item) async {
+    final list = _sessions.workSessions;
+    final index = list.indexWhere((e) => e.id == item.id);
+    if (index < 0 || _busy) return;
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: const Text('删除对话？'),
+                content: Text(item.title),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('取消')),
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('删除')),
+                ]));
+    if (!mounted || ok != true || _busy) return;
+    final active = item.id == _activeSessionId;
+    await _sessions.deleteSession(item.id);
+    if (!mounted) return;
+    widget.appState.draftStore.clear('any:work:${item.id}');
+    if (active) {
+      final left = _sessions.workSessions;
+      await _selectWork(
+          left.isEmpty ? null : left[index.clamp(0, left.length - 1)].id);
+    }
   }
 
   void _openSettings() {
@@ -554,6 +621,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       _drawNext();
     };
     _following = true;
+    _lastOffset = null;
     setState(() {
       _toolEvents.clear();
       _attachments.clear();
@@ -766,19 +834,35 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     }
   }
 
+  double? _lastOffset;
+  void _trackPosition() {
+    if (!_chatScroll.hasClients) return;
+    final p = _chatScroll.position;
+    final previous = _lastOffset;
+    _lastOffset = p.pixels;
+    if (previous == null) return;
+    if (p.pixels < previous && p.extentAfter > 0) {
+      _following = false;
+    }
+    if (p.pixels > previous && p.extentAfter <= 40) {
+      _following = true;
+    }
+  }
+
+  bool _queuedFollow = false;
   void _follow() {
+    if (!_following || _queuedFollow) return;
+    _queuedFollow = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _chatScroll.hasClients && _following) {
-        final p = _chatScroll.position;
-        if (p.extentAfter > 60) {
-          unawaited(_chatScroll.animateTo(p.maxScrollExtent,
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut));
-        } else if (p.extentAfter > 0) {
-          _chatScroll.jumpTo(p.maxScrollExtent);
-        }
+      _queuedFollow = false;
+      if (!mounted || !_chatScroll.hasClients || !_following) return;
+      final p = _chatScroll.position;
+      if (p.extentAfter > .5) {
+        p.jumpTo(p.maxScrollExtent);
+        _follow();
       }
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
@@ -803,19 +887,20 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
             child: Stack(
               alignment: Alignment.center,
               children: [
-                IgnorePointer(
-                  child: Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: context.titleFont,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
-                      color: context.ink,
+                if (MediaQuery.sizeOf(context).width > 560)
+                  IgnorePointer(
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: context.titleFont,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                        color: context.ink,
+                      ),
                     ),
                   ),
-                ),
                 Row(
                   children: [
                     if (_workMode) ...[
@@ -839,8 +924,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                       CheckedPopupMenuItem(
                                           value: d.device.id,
                                           checked: _computer == d.device.id,
-                                          child:
-                                              Text('Goose · ${d.device.name}'))
+                                          child: Text(d.device.name))
                                 ]),
                       IconButton(
                         tooltip: '工作对话列表',
@@ -855,9 +939,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                       ),
                     ],
                     const Spacer(),
-                    // 点一下直接切换模式：只有助理 / 工作两种，不再弹菜单。
                     Tooltip(
-                      message: _workMode ? '切到助理模式' : '切到工作模式',
+                      message: _workMode ? '切到助手模式' : '切到工作模式',
                       child: InkWell(
                         borderRadius: BorderRadius.circular(999),
                         onTap: _busy
@@ -874,16 +957,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(
-                                _workMode
-                                    ? Icons.work_outline_rounded
-                                    : Icons.auto_awesome_outlined,
-                                size: 14,
-                                color: context.ink,
-                              ),
-                              const SizedBox(width: 5),
                               Text(
-                                _workMode ? '工作' : '助理',
+                                _workMode ? '工作模式' : '助手模式',
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w600,
@@ -918,21 +993,22 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                   header,
                   Divider(height: 1, color: context.line),
                   Expanded(
-                    child: messages.isEmpty && _streamingText.isEmpty
+                    child: messages.isEmpty && !_busy
                         ? Center(
                             child: Padding(
                               padding: const EdgeInsets.all(24),
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const _InfinityMark(),
+                                  _InfinityMark(large: _desktopLayout),
                                   const SizedBox(height: 12),
                                   Text(
                                     _workMode
                                         ? anyWorkGreeting(DateTime.now())
                                         : '你好，我是$name',
                                     style: TextStyle(
-                                      fontSize: 16,
+                                      fontSize: _desktopLayout ? 28 : 16,
+                                      fontFamily: context.titleFont,
                                       fontWeight: FontWeight.w600,
                                       color: context.ink,
                                     ),
@@ -948,79 +1024,95 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                               ),
                             ),
                           )
-                        : NotificationListener<UserScrollNotification>(
+                        : NotificationListener<ScrollMetricsNotification>(
                             onNotification: (n) {
-                              if (n.depth == 0) {
-                                if (n.direction == ScrollDirection.forward) {
-                                  _following = false;
-                                } else if (n.metrics.extentAfter < 24) {
-                                  _following = true;
-                                }
-                              }
+                              if (n.depth == 0) _follow();
                               return false;
                             },
-                            child: ListView(
-                              controller: _chatScroll,
-                              padding:
-                                  const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                              children: [
-                                for (final m in messages) ...[
-                                  for (final event
-                                      in _toolHistory[m.id] ?? const <String>[])
-                                    _toolCard(event),
-                                  if (_thoughts.containsKey(m.id))
-                                    _reasoning(_thoughts[m.id]!, false, m.id),
-                                  _MessageBubble(
-                                    key: ValueKey(m.id),
-                                    onAction: _busy
-                                        ? null
-                                        : () async {
-                                            if (m.role == 'user') {
-                                              await _rewind(m);
-                                              return;
-                                            }
-                                            await widget.appState.chatStore
-                                                .favoriteReply(m.id, m.content);
-                                            if (context.mounted) {
-                                              ScaffoldMessenger.of(context)
-                                                  .showSnackBar(const SnackBar(
-                                                      content: Text('已加入收藏夹')));
-                                            }
-                                          },
-                                    mine: m.role == 'user',
-                                    content: m.content,
-                                    pendingActions: m.pendingActions,
-                                    onQuote: _quoteSelection,
-                                    onConfirmAction: (action, execute) =>
-                                        unawaited(_confirmAction(
-                                            sessionId, m.id, action, execute)),
-                                  ),
-                                ],
-                                if (_busy)
-                                  ValueListenableBuilder<int>(
-                                      valueListenable: _paint,
-                                      builder: (context, _, child) => Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                for (final event in _toolEvents)
-                                                  _toolCard(event),
-                                                if (_thought.isNotEmpty)
-                                                  _reasoning(_thought, true)
-                                                else if (_shown.isEmpty)
-                                                  const Row(children: [
-                                                    _InfinityMark(
-                                                        animated: true),
-                                                    SizedBox(width: 6),
-                                                    Text('思考中')
-                                                  ]),
-                                                if (_shown.isNotEmpty)
-                                                  Text(_shown,
-                                                      style: const TextStyle(
-                                                          height: 1.5)),
-                                              ])),
-                              ],
-                            )),
+                            child: NotificationListener<UserScrollNotification>(
+                                onNotification: (n) {
+                                  if (n.depth == 0) {
+                                    if (n.direction ==
+                                        ScrollDirection.forward) {
+                                      _following = false;
+                                    } else if (n.direction ==
+                                            ScrollDirection.reverse ||
+                                        n.metrics.extentAfter <= 40) {
+                                      _following = n.metrics.extentAfter <= 40;
+                                    }
+                                  }
+                                  return false;
+                                },
+                                child: ListView(
+                                  key: ValueKey(sessionId),
+                                  controller: _chatScroll,
+                                  padding:
+                                      const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                                  children: [
+                                    for (final m in messages) ...[
+                                      for (final event in _toolHistory[m.id] ??
+                                          const <String>[])
+                                        _toolCard(event),
+                                      if (_thoughts.containsKey(m.id))
+                                        _reasoning(
+                                            _thoughts[m.id]!, false, m.id),
+                                      _MessageBubble(
+                                        key: ValueKey(m.id),
+                                        onAction: _busy
+                                            ? null
+                                            : () async {
+                                                if (m.role == 'user') {
+                                                  await _rewind(m);
+                                                  return;
+                                                }
+                                                await widget.appState.chatStore
+                                                    .favoriteReply(
+                                                        m.id, m.content);
+                                                if (context.mounted) {
+                                                  ScaffoldMessenger.of(context)
+                                                      .showSnackBar(
+                                                          const SnackBar(
+                                                              content: Text(
+                                                                  '已加入收藏夹')));
+                                                }
+                                              },
+                                        mine: m.role == 'user',
+                                        content: m.content,
+                                        pendingActions: m.pendingActions,
+                                        onQuote: _quoteSelection,
+                                        onConfirmAction: (action, execute) =>
+                                            unawaited(_confirmAction(sessionId,
+                                                m.id, action, execute)),
+                                      ),
+                                    ],
+                                    if (_busy)
+                                      ValueListenableBuilder<int>(
+                                          valueListenable: _paint,
+                                          builder: (context, _, child) =>
+                                              Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    for (final event
+                                                        in _toolEvents)
+                                                      _toolCard(event),
+                                                    if (_thought.isNotEmpty)
+                                                      _reasoning(_thought, true)
+                                                    else if (_shown.isEmpty)
+                                                      const Row(children: [
+                                                        _InfinityMark(
+                                                            animated: true),
+                                                        SizedBox(width: 8),
+                                                        Text('思考中')
+                                                      ]),
+                                                    if (_shown.isNotEmpty)
+                                                      Text(_shown,
+                                                          style:
+                                                              const TextStyle(
+                                                                  height: 1.5)),
+                                                  ])),
+                                  ],
+                                ))),
                   ),
                   Container(
                     margin: const EdgeInsets.fromLTRB(12, 6, 12, 10),
@@ -1100,44 +1192,30 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                       PopupMenuItem(
                                           value: false, child: Text('发送文件'))
                                     ]),
-                            if (_desktopLayout) ...[
-                              const Spacer(),
-                              Builder(
-                                  builder: (anchor) => TextButton(
-                                      style: TextButton.styleFrom(
-                                          backgroundColor: context.chip,
-                                          shape: const StadiumBorder()),
-                                      onPressed: _busy
-                                          ? null
-                                          : () => _chooseModel(anchor),
-                                      child: Text(
-                                          _config.reasoningEffort == 'auto'
-                                              ? '选择推理强度'
-                                              : _config.reasoningLabel)))
-                            ] else
-                              Expanded(
-                                  child: Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: Builder(
-                                          builder: (anchor) => TextButton(
-                                              style: TextButton.styleFrom(
-                                                  foregroundColor: context.ink,
-                                                  backgroundColor: context.chip,
-                                                  minimumSize:
-                                                      const Size(48, 38),
-                                                  shape: const StadiumBorder()),
-                                              onPressed: _busy
-                                                  ? null
-                                                  : () => _chooseModel(anchor),
-                                              child: Text(
-                                                  '${resolved == null ? '选择模型' : _config.modelDisplayName(resolved.$2)} · ${_config.reasoningLabel}',
-                                                  overflow: TextOverflow
-                                                      .ellipsis))))),
+                            Expanded(
+                                child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: Builder(
+                                        builder: (anchor) => TextButton(
+                                            style: TextButton.styleFrom(
+                                                foregroundColor: context.ink,
+                                                backgroundColor: context.chip,
+                                                minimumSize: const Size(48, 38),
+                                                shape: const StadiumBorder()),
+                                            onPressed: _busy
+                                                ? null
+                                                : () => _chooseModel(anchor),
+                                            child: Text(
+                                                '${resolved == null ? "选择模型" : _config.modelDisplayName(resolved.$2)} · ${_config.reasoningLabel}',
+                                                maxLines: 1,
+                                                overflow:
+                                                    TextOverflow.ellipsis))))),
+                            const SizedBox(width: 6),
                             IconButton.filled(
                                 tooltip: _busy ? '停止' : '发送',
                                 onPressed: _busy ? _stop : _send,
                                 icon: Icon(_busy
-                                    ? Icons.stop_rounded
+                                    ? Icons.stop_outlined
                                     : Icons.arrow_upward_rounded)),
                           ]),
                         ]),
@@ -1148,8 +1226,45 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
           ),
         );
 
-        if (widget.embedded) return body;
-        return Scaffold(backgroundColor: context.canvas, body: body);
+        final side = _WorkHistory(
+            sessions: _sessions,
+            active: sessionId,
+            busy: _busy,
+            select: _selectWork,
+            delete: _deleteWork);
+        if (_desktopLayout) {
+          final open = _workMode && _sessions.expanded;
+          final layout = LayoutBuilder(builder: (context, box) {
+            final width = (box.maxWidth * .31).clamp(194.0, 270.0);
+            return Row(children: [
+              AnimatedContainer(
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  width: open ? width : 0,
+                  child: ClipRect(
+                      child: OverflowBox(
+                          alignment: Alignment.centerLeft,
+                          minWidth: width,
+                          maxWidth: width,
+                          child: open ? side : const SizedBox.shrink()))),
+              Expanded(child: body)
+            ]);
+          });
+          if (widget.embedded) return layout;
+          return Scaffold(backgroundColor: context.canvas, body: layout);
+        }
+        return Scaffold(
+            key: _drawerKey,
+            backgroundColor: context.canvas,
+            body: body,
+            drawerEnableOpenDragGesture: !_busy,
+            drawer: _workMode
+                ? Drawer(
+                    width: MediaQuery.sizeOf(context).width * .8,
+                    child: SafeArea(child: side))
+                : null);
       },
     );
   }
@@ -1342,15 +1457,23 @@ class _MessageBubbleState extends State<_MessageBubble> {
   }
 }
 
-class _WorkSessionsDialog extends StatefulWidget {
-  const _WorkSessionsDialog({required this.sessions});
+class _WorkHistory extends StatefulWidget {
+  const _WorkHistory(
+      {required this.sessions,
+      required this.active,
+      required this.busy,
+      required this.select,
+      required this.delete});
   final AnySessionStore sessions;
-
+  final String active;
+  final bool busy;
+  final Future<void> Function(String?) select;
+  final Future<void> Function(AnySession) delete;
   @override
-  State<_WorkSessionsDialog> createState() => _WorkSessionsDialogState();
+  State<_WorkHistory> createState() => _WorkHistoryState();
 }
 
-class _WorkSessionsDialogState extends State<_WorkSessionsDialog> {
+class _WorkHistoryState extends State<_WorkHistory> {
   final _search = TextEditingController();
 
   @override
@@ -1360,12 +1483,16 @@ class _WorkSessionsDialogState extends State<_WorkSessionsDialog> {
   }
 
   Future<void> _rename(AnySession s) async {
-    final c = TextEditingController(text: s.title);
+    var draft = s.title;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('重命名对话'),
-        content: TextField(controller: c, autofocus: true, maxLength: 40),
+        content: TextFormField(
+            initialValue: s.title,
+            onChanged: (value) => draft = value,
+            autofocus: true,
+            maxLength: 40),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -1376,8 +1503,7 @@ class _WorkSessionsDialogState extends State<_WorkSessionsDialog> {
         ],
       ),
     );
-    final title = c.text.trim();
-    c.dispose();
+    final title = draft.trim();
     if (ok == true && title.isNotEmpty) {
       await widget.sessions.renameSession(s.id, title);
       if (mounted) setState(() {});
@@ -1386,90 +1512,98 @@ class _WorkSessionsDialogState extends State<_WorkSessionsDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final list = widget.sessions.searchWorkSessions(_search.text);
-    return AlertDialog(
-      title: const Text('工作对话'),
-      content: SizedBox(
-        width: 420,
-        height: 360,
-        child: Column(
-          children: [
-            TextField(
-              controller: _search,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search_rounded, size: 18),
-                hintText: '搜索历史对话',
-                isDense: true,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Expanded(
-              child: list.isEmpty
-                  ? Center(
-                      child: Text(
-                        '暂无历史对话',
-                        style: TextStyle(color: context.subtle),
-                      ),
-                    )
-                  : ListView.builder(
-                      itemCount: list.length,
-                      itemBuilder: (_, i) {
-                        final s = list[i];
-                        return ListTile(
-                          title: Text(
-                            s.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(
-                            s.updatedAt.toLocal().toString().substring(0, 16),
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          onTap: () => Navigator.pop(context, s.id),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: '重命名',
-                                icon: const Icon(Icons.edit_outlined, size: 18),
-                                onPressed: () => _rename(s),
-                              ),
-                              IconButton(
-                                tooltip: '删除',
-                                icon: const Icon(Icons.delete_outline_rounded,
-                                    size: 18),
-                                onPressed: () async {
-                                  await widget.sessions.deleteSession(s.id);
-                                  if (mounted) setState(() {});
-                                },
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('关闭'),
-        ),
-        FilledButton.icon(
-          onPressed: () => Navigator.pop(context, '__new__'),
-          icon: const Icon(Icons.add_rounded, size: 18),
-          label: const Text('新建对话'),
-        ),
-      ],
-    );
+    final today = DateTime.now();
+    final groups = <String, List<AnySession>>{};
+    for (final s in widget.sessions.searchWorkSessions(_search.text)) {
+      final d = s.updatedAt.toLocal();
+      final age = DateTime.utc(today.year, today.month, today.day)
+          .difference(DateTime.utc(d.year, d.month, d.day))
+          .inDays;
+      final group = s.pinned
+          ? '置顶'
+          : age <= 0
+              ? '今天'
+              : age == 1
+                  ? '昨天'
+                  : age < 7
+                      ? '7天内'
+                      : '更早';
+      (groups[group] ??= []).add(s);
+    }
+    return Material(
+        color: context.surface,
+        child: Column(children: [
+          Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(children: [
+                ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.add),
+                    title: const Text('新建对话'),
+                    onTap: widget.busy ? null : () => widget.select(null)),
+                TextField(
+                    controller: _search,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                        isDense: true,
+                        prefixIcon: Icon(Icons.search),
+                        hintText: '搜索对话')),
+              ])),
+          Expanded(
+              child: ListView(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  children: [
+                if (groups.isEmpty) const Center(child: Text('没有匹配的对话')),
+                for (final g in groups.entries) ...[
+                  Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 15, 4, 6),
+                      child: Text(g.key,
+                          style:
+                              TextStyle(color: context.subtle, fontSize: 12))),
+                  for (final s in g.value)
+                    ListTile(
+                        key: ValueKey('history-${s.id}'),
+                        dense: true,
+                        contentPadding: const EdgeInsets.only(left: 10),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        selected: s.id == widget.active,
+                        selectedTileColor: context.chip,
+                        title: Text(s.title,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        onTap: widget.busy ? null : () => widget.select(s.id),
+                        trailing: PopupMenuButton<String>(
+                            enabled: !widget.busy,
+                            icon: const Icon(Icons.more_horiz),
+                            onSelected: (v) async {
+                              if (v == 'pin') {
+                                await widget.sessions.togglePin(s.id);
+                              }
+                              if (v == 'name') {
+                                await _rename(s);
+                              }
+                              if (v == 'delete') {
+                                await widget.delete(s);
+                              }
+                            },
+                            itemBuilder: (_) => [
+                                  PopupMenuItem(
+                                      value: 'pin',
+                                      child: Text(s.pinned ? '取消置顶' : '置顶')),
+                                  const PopupMenuItem(
+                                      value: 'name', child: Text('重命名')),
+                                  const PopupMenuItem(
+                                      value: 'delete', child: Text('删除'))
+                                ]))
+                ]
+              ]))
+        ]));
   }
 }
 
 class _InfinityMark extends StatefulWidget {
-  const _InfinityMark({this.animated = false});
+  const _InfinityMark({this.animated = false, this.large = false});
+  final bool large;
   final bool animated;
   @override
   State<_InfinityMark> createState() => _InfinityMarkState();
@@ -1499,7 +1633,7 @@ class _InfinityMarkState extends State<_InfinityMark>
   Widget build(BuildContext context) => Semantics(
       label: widget.animated ? '思考中' : 'Any',
       child: CustomPaint(
-          size: const Size(32, 18),
+          size: widget.large ? const Size(112, 56) : const Size(28, 14),
           painter: _InfinityPainter(
               controller, context.ink, controller.isAnimating)));
 }
@@ -1511,6 +1645,8 @@ class _InfinityPainter extends CustomPainter {
   final bool moving;
   @override
   void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 62, size.height / 34);
     final path = Path()
       ..moveTo(31, 17)
       ..cubicTo(68, -30, 68, 64, 31, 17)
@@ -1519,10 +1655,13 @@ class _InfinityPainter extends CustomPainter {
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
-      ..strokeWidth = 1.8
+      ..strokeWidth = size.height > 20 ? 1.7 : 3.1
       ..color = color.withValues(alpha: moving ? 0.16 : 1);
     canvas.drawPath(path, paint);
-    if (!moving) return;
+    if (!moving) {
+      canvas.restore();
+      return;
+    }
     final m = path.computeMetrics().first;
     final d = clock.value * m.length;
     final end = d + .53 * m.length;
@@ -1531,6 +1670,7 @@ class _InfinityPainter extends CustomPainter {
     if (end > m.length) {
       canvas.drawPath(m.extractPath(0, end - m.length), paint);
     }
+    canvas.restore();
   }
 
   @override

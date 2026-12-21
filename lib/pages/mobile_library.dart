@@ -271,7 +271,7 @@ class _MobileFavoritesState extends State<MobileFavorites> {
               ),
               IconButton(
             tooltip: '移出收藏夹',
-            icon: const Icon(Icons.bookmark_rounded),
+            icon: const Icon(Icons.bookmark_border_rounded),
             onPressed: () async {
               final remove = await showDialog<bool>(
                   context: context,

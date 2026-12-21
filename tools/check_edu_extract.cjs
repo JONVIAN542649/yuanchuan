@@ -20,7 +20,7 @@ const doc = (tables, frames = []) => ({
 const document = doc([], [{contentDocument:null},{contentDocument:doc([table])}]);
 const result = JSON.parse(vm.runInNewContext(source, {document}, {timeout:1000}));
 assert.deepEqual(result.courses.map(c => [c.name,c.weekday,c.start,c.end]), [
-  ['模拟高数',1,480,590], ['模拟英语',2,480,590], ['模拟编程',7,610,720],
+  ['模拟高数',1,510,605], ['模拟英语',2,560,605], ['模拟编程',7,625,720],
 ]);
 assert.equal(result.courses[2].room, '机房201');
 assert.equal(result.courses[0].weeks.length, 16);

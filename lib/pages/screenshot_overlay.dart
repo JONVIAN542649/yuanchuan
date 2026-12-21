@@ -954,7 +954,7 @@ class _EditBar extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           _ToolButton(
-            icon: Icons.brush_rounded,
+            icon: Icons.brush_outlined,
             label: '画笔',
             active: tool == _EditTool.pen,
             onTap: () => onSelectTool(_EditTool.pen),

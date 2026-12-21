@@ -201,7 +201,7 @@ class TransferTile extends StatelessWidget {
                     TextButton.icon(
                       onPressed: () =>
                           appState.transferManager.resume(record.id),
-                      icon: const Icon(Icons.play_arrow, size: 16),
+                      icon: const Icon(Icons.play_arrow_outlined, size: 16),
                       label: const Text('继续', style: TextStyle(fontSize: 12)),
                     )
                   else

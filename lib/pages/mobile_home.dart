@@ -414,7 +414,6 @@ class _BottomBar extends StatelessWidget {
                 child: _BarItem(
                   key: const ValueKey('nav-home'),
                   icon: Icons.home_outlined,
-                  activeIcon: Icons.home_rounded,
                   label: '首页',
                   selected: index == 0,
                   onTap: () => onSelect(0),
@@ -424,7 +423,6 @@ class _BottomBar extends StatelessWidget {
                 child: _BarItem(
                   key: const ValueKey('nav-ai'),
                   icon: Icons.auto_awesome_outlined,
-                  activeIcon: Icons.auto_awesome_rounded,
                   label: aiLabel,
                   selected: index == 1,
                   onTap: () => onSelect(1),
@@ -434,7 +432,6 @@ class _BottomBar extends StatelessWidget {
                 child: _BarItem(
                   key: const ValueKey('nav-settings'),
                   icon: Icons.tune_outlined,
-                  activeIcon: Icons.tune_rounded,
                   label: '设置',
                   selected: index == 2,
                   onTap: () => onSelect(2),
@@ -452,14 +449,12 @@ class _BarItem extends StatelessWidget {
   const _BarItem({
     super.key,
     required this.icon,
-    this.activeIcon,
     required this.label,
     required this.selected,
     required this.onTap,
   });
 
   final IconData icon;
-  final IconData? activeIcon;
   final String label;
   final bool selected;
   final VoidCallback onTap;
@@ -480,7 +475,7 @@ class _BarItem extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(selected ? (activeIcon ?? icon) : icon,
+              Icon(icon,
                   size: 21, color: color),
               const SizedBox(height: 3),
               Text(label,

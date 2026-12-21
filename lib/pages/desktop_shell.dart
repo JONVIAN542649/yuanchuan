@@ -540,7 +540,7 @@ class _CaptionBarState extends State<_CaptionBar> {
             builder: (context, _) {
               final pinned = widget.appState.desktopPinned;
               return _CaptionButton(
-                icon: pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                icon: Icons.push_pin_outlined,
                 iconSize: 15,
                 active: pinned,
                 tooltip: pinned ? '取消置顶' : '窗口置顶',
@@ -678,6 +678,13 @@ class _Rail extends StatefulWidget {
 }
 
 class _RailState extends State<_Rail> {
+  final _railScroll=ScrollController();
+  @override
+  void dispose(){
+    _railScroll.dispose();
+    super.dispose();
+  }
+
   static const _orderKey = 'local_file_drop.desktop.rail_order.v1';
   static const _defaultOrder = <String>[
     'chats',
@@ -685,7 +692,6 @@ class _RailState extends State<_Rail> {
     'ai',
     'downloads',
     'remote',
-    'plugins',
   ];
 
   List<String> _order = List<String>.of(_defaultOrder);
@@ -763,7 +769,6 @@ class _RailState extends State<_Rail> {
     return switch (id) {
       'chats' => _RailButton(
           icon: Icons.chat_bubble_outline_rounded,
-          activeIcon: Icons.chat_bubble_rounded,
           tooltip: '消息',
           selected: widget.pane == _Pane.chats,
           badge: widget.unread,
@@ -771,27 +776,17 @@ class _RailState extends State<_Rail> {
         ),
       'favorites' => _RailButton(
           icon: Icons.bookmarks_outlined,
-          activeIcon: Icons.bookmarks_rounded,
           tooltip: '收藏夹',
           selected: widget.pane == _Pane.favorites,
           onTap: () => widget.onSelect(_Pane.favorites),
         ),
       'ai' => _RailButton(
           icon: Icons.auto_awesome_outlined,
-          activeIcon: Icons.auto_awesome,
           tooltip: widget.appState.anyConfig.assistantName,
           selected: widget.pane == _Pane.ai,
           onTap: () => widget.onSelect(_Pane.ai),
         ),
       // 网盘下载 / 远程桌面已改造成插件，由插件列表渲染，这里不再固定出现。
-      'plugins' => _RailButton(
-          icon: Icons.extension_outlined,
-          activeIcon: Icons.extension_rounded,
-          tooltip: '插件',
-          selected:
-              widget.pane == _Pane.plugins && widget.activePluginId == null,
-          onTap: () => widget.onSelect(_Pane.plugins),
-        ),
       _ => const SizedBox.shrink(),
     };
   }
@@ -809,7 +804,7 @@ class _RailState extends State<_Rail> {
     final isWin = Theme.of(context).platform == TargetPlatform.windows;
     final registry = widget.appState.pluginRegistry;
     final visiblePlugins = registry.visiblePlugins;
-    final hiddenPlugins = registry.hiddenPlugins;
+
     final plugins = {if(isWin) for(final p in visiblePlugins) 'plugin:${p.id}':p};
     final navIds = <String>{
       for(final id in _order)
@@ -826,7 +821,7 @@ color:context.isDark?const Color(0xff1f1f1f):const Color(0xfffafafa),
         children: [
           // 导航、插件、收起的会话列表统一放进可滚动区：条目再多也能滑。
           Expanded(
-            child: SingleChildScrollView(
+            child: RawScrollbar(controller:_railScroll,scrollbarOrientation:ScrollbarOrientation.right,thickness:3,radius:const Radius.circular(3),thumbColor:context.subtle.withValues(alpha:.32),child:ScrollConfiguration(behavior:ScrollConfiguration.of(context).copyWith(scrollbars:false),child:SingleChildScrollView(controller:_railScroll,
               child: Column(
                 children: [
                   for (final id in navIds) ...[
@@ -834,7 +829,6 @@ color:context.isDark?const Color(0xff1f1f1f):const Color(0xfffafafa),
                     if (plugins[id] case final plugin?)
                       _wrapDraggable(id, _RailButton(
                         icon: _pluginRailIcon(plugin.id),
-                        activeIcon: _pluginRailIcon(plugin.id, active:true),
                         tooltip:plugin.name,
                         selected:widget.pane==_Pane.plugins && widget.activePluginId==plugin.id,
                         onTap:()=>widget.onOpenPlugin(plugin.id),
@@ -856,19 +850,12 @@ color:context.isDark?const Color(0xff1f1f1f):const Color(0xfffafafa),
                   ],
                 ],
               ),
-            ),
+            ))),
           ),
-          if (isWin && hiddenPlugins.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            _RailMoreButton(
-              plugins: hiddenPlugins,
-              onOpen: widget.onOpenPlugin,
-            ),
-          ],
-          const SizedBox(height: 4),
+          if (isWin) _RailButton(icon:Icons.more_horiz,tooltip:'更多',selected:widget.pane==_Pane.plugins&&widget.activePluginId==null,onTap:()=>widget.onSelect(_Pane.plugins)),
+          const SizedBox(height:4),
           _RailButton(
             icon: Icons.tune_outlined,
-            activeIcon: Icons.tune_rounded,
             tooltip: '设置',
             selected: widget.pane == _Pane.settings,
             onTap: () => widget.onSelect(_Pane.settings),
@@ -899,13 +886,11 @@ class _RailButton extends StatefulWidget {
     required this.icon,
     required this.tooltip,
     required this.onTap,
-    this.activeIcon,
     this.selected = false,
     this.badge = false,
   });
 
   final IconData icon;
-  final IconData? activeIcon;
   final String tooltip;
   final VoidCallback onTap;
   final bool selected;
@@ -976,7 +961,7 @@ class _RailButtonState extends State<_RailButton> {
                       child: FadeTransition(opacity: animation, child: child),
                     ),
                     child: Icon(
-                      on ? (widget.activeIcon ?? widget.icon) : widget.icon,
+                      widget.icon,
                       key: ValueKey(on),
                       size: 21,
                       color: on || _hover ? context.ink : context.subtle,
@@ -1012,57 +997,13 @@ class _RailButtonState extends State<_RailButton> {
 
 // ───────────────────────── 插件（左栏入口 + 面板） ─────────────────────────
 
-IconData _pluginRailIcon(String id, {bool active = false}) => switch (id) {
-      'reminders' || 'ai_reminders' => Icons.notifications_active_outlined,
-      'schedule' => active
-          ? Icons.calendar_today_rounded
-          : Icons.calendar_today_outlined,
-      // T48 修复：downloads/remote 这两个插件加进目录时漏补了图标映射，落进了默认分支，
-      // 全都显示成同一个「四格方块」。改回这两个概念在别的地方（网盘下载页、远程控制按钮）
-      // 本来就在用的图标，跟全局保持一致，而不是另外发明新图标。
-      'downloads' => Icons.cloud_download_outlined,
-      'remote' => active
-          ? Icons.desktop_windows_rounded
-          : Icons.desktop_windows_outlined,
-      _ => active ? Icons.widgets_rounded : Icons.widgets_outlined,
-    };
-
-/// 左栏「更多」：被隐藏的插件收在这里，点开直接选择打开。
-class _RailMoreButton extends StatelessWidget {
-  const _RailMoreButton({required this.plugins, required this.onOpen});
-
-  final List<PluginDescriptor> plugins;
-  final ValueChanged<String> onOpen;
-
-  @override
-  Widget build(BuildContext context) {
-    // 用弹层而不是 PopupMenuButton：弹层不遮挡按钮，再点一次就能收起。
-    return PopupMenuButton<String>(
-      tooltip: '更多',
-      onSelected: onOpen,
-      position: PopupMenuPosition.over,
-      offset: const Offset(56, 0),
-      itemBuilder: (context) => [
-        for (final plugin in plugins)
-          PopupMenuItem<String>(
-            value: plugin.id,
-            child: Row(
-              children: [
-                Icon(_pluginRailIcon(plugin.id), size: 18, color: context.ink),
-                const SizedBox(width: 10),
-                Text(plugin.name),
-              ],
-            ),
-          ),
-      ],
-      child: SizedBox(
-        width: 64,
-        height: 48,
-        child: Icon(Icons.more_horiz_rounded, size: 21, color: context.subtle),
-      ),
-    );
-  }
-}
+IconData _pluginRailIcon(String id) => switch(id) {
+ 'reminders'||'ai_reminders'=>Icons.notifications_none_outlined,
+ 'schedule'=>Icons.calendar_today_outlined,
+ 'downloads'=>Icons.cloud_download_outlined,
+ 'remote'=>Icons.desktop_windows_outlined,
+ _=>Icons.widgets_outlined,
+};
 
 /// 左栏「插件」面板：插件管理列表（添加 / 排序 / 移进更多 / 移除）。
 class _PluginsPane extends StatelessWidget {
@@ -2573,7 +2514,7 @@ class _UnusedButton extends StatelessWidget {
               Icon(
                 count == 0
                     ? Icons.check_circle_outline_rounded
-                    : Icons.check_circle_rounded,
+                    : Icons.check_circle_outline,
                 size: 18,
                 color: count == 0 ? context.subtle : context.accent,
               ),
@@ -2898,9 +2839,7 @@ class _MessageViewState extends State<_MessageView>
               onTap: () => unawaited(_copy()),
             ),
           _MiniAction(
-            icon: (note ?? '').isEmpty
-                ? Icons.bookmark_border_rounded
-                : Icons.bookmark_rounded,
+            icon: Icons.bookmark_border_rounded,
             tooltip: (note ?? '').isEmpty ? '备注（加入收藏夹）' : '修改备注',
             active: (note ?? '').isNotEmpty,
             onTap: () =>
@@ -2937,7 +2876,7 @@ class _MessageViewState extends State<_MessageView>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.bookmark_rounded, size: 13, color: context.ink),
+                  Icon(Icons.bookmark_border_rounded, size: 13, color: context.ink),
                   const SizedBox(width: 5),
                   Flexible(
                     child: Text(note!,
@@ -3769,7 +3708,7 @@ class _FavoriteCardState extends State<_FavoriteCard> {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.bookmark_rounded, size: 16, color: context.ink),
+                Icon(Icons.bookmark_border_rounded, size: 16, color: context.ink),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(m.note ?? '',

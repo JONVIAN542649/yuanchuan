@@ -225,9 +225,7 @@ class _PanelBar extends StatelessWidget {
                   restorePosition: true),
             ),
             _BarButton(
-              icon: appState.desktopPinned
-                  ? Icons.push_pin_rounded
-                  : Icons.push_pin_outlined,
+              icon: Icons.push_pin_outlined,
               tooltip: appState.desktopPinned ? '取消置顶' : '窗口置顶',
               onTap: () => unawaited(appState.toggleDesktopPinned()),
             ),

@@ -35,13 +35,10 @@ String formatMinutes(int minutes) {
 
 /// 稳定 id：内容哈希前 16 位，够短也不会撞。
 String scheduleCourseId(
-  String name,
-  int weekday,
-  int start,
-  int end,
-  String room,
-) {
-  final key = '${name.trim()}|$weekday|$start|$end|${room.trim()}';
+    String name, int weekday, int start, int end, String room,
+    [String teacher = ""]) {
+  final key =
+      '${name.trim()}|$weekday|$start|$end|${room.trim()}${teacher.trim().isEmpty ? '' : '|${teacher.trim()}'}';
   final digest = sha256.convert(utf8.encode(key)).toString();
   return digest.substring(0, 16);
 }
@@ -60,7 +57,7 @@ class ScheduleCourse {
   })  : assert(weekday >= 1 && weekday <= 7),
         weeks = List.unmodifiable(
             (weeks.where((w) => w > 0).toSet().toList()..sort())),
-        id = scheduleCourseId(name, weekday, start, end, room);
+        id = scheduleCourseId(name, weekday, start, end, room, teacher);
 
   final String id;
 
@@ -726,8 +723,31 @@ const String scheduleTemplateCsv = '''课程名,星期,开始时间,结束时间
 数据结构,周三,14:00,15:40,计算机楼-402
 ''';
 
-String courseLabel(String name) =>
-    name.replaceFirst(RegExp(r'^(?:【调[^】]*】|\[调[^\]]*\])\s*'), '').trim();
+String courseLabel(String name) => name
+    .replaceAll(
+        RegExp(
+            r'【调[^】]*】|\[调[^\]]*\]|[★☆○●◇◆]|[（(]?(?:第)?\d+(?:\s*[-–—~至]\s*\d+)?(?:周|节)(?:[（(][单双][）)])?[）)]?'),
+        '')
+    .replaceAll(RegExp(r'\s+'), '')
+    .trim();
+String roomLabel(String room) => room
+    .replaceFirst(RegExp(r'^.*?校区\s*'), '')
+    .replaceAll(RegExp(r'号(?:实训楼|教学楼)'), '-')
+    .trim();
+List<String> practicesForWeek(List<String> notes, int? week) {
+  final out = <String>[];
+  for (final note in notes) {
+    final match = RegExp(
+            r'(?:第)?\d{1,2}(?:\s*[-~–—至]\s*\d{1,2})?周(?:[（(][单双][）)])?(?:[,，、]\d+(?:-\d+)?周(?:[（(][单双][）)])?)*')
+        .firstMatch(note);
+    if (match != null &&
+        (week == null || !parseWeeks(match[0]!).contains(week))) {
+      continue;
+    }
+    out.add(note.split(' / ').first);
+  }
+  return out;
+}
 
 /// Merge only within a day and the selected week's timetable. Never change stored IDs.
 List<ScheduleCourse> coursesForWeek(

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:convert/convert.dart';
 import 'package:crypto/crypto.dart';
@@ -10,6 +11,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
+import 'any_session_store.dart';
 import 'connection_path.dart';
 import 'crypto_pool.dart';
 import 'device_store.dart';
@@ -89,6 +91,7 @@ class TransferManager extends ChangeNotifier {
     this.readSchedule,
     this.onAnyTask,
     this.applySchedule,
+    this.assistantHistory,
     this.readMemory,
     this.applyMemory,
     this.applyCompositeClipboard,
@@ -120,6 +123,9 @@ class TransferManager extends ChangeNotifier {
   /// 远端（手机）图文多选复制：电脑端组装 CF_HTML + 纯文本写入剪贴板。
   final Future<String> Function(String peer, List<Map<String, dynamic>> segments)?
       applyCompositeClipboard;
+  final AnySessionStore? assistantHistory;
+  final _historyBusy=<String>{};
+  final _historySent=<String,String>{};
   final _syncingMemory = <String>{};
   final void Function(DiscoveredDevice peer)? onLanContact;
   final Future<bool> Function(TrustedDevice peer)? allowRecent;
@@ -963,6 +969,17 @@ class TransferManager extends ChangeNotifier {
               await channel.sendJson('scheduleDone');
             }
             return;
+          case 'assistantHistoryV1':
+            final history=assistantHistory;
+            if(!privatePeer||history==null)return;
+            if(message.header['digest']==history.historyDigest){
+              await channel.sendJson('historyEqual');
+              return;
+            }
+            await channel.sendJson('historyReady');
+            await _receiveHistory(channel,history);
+            await _sendHistory(channel,history);
+            return;
           case 'memoryV1':
             if (peer == null || readMemory == null || applyMemory == null) {
               await channel.sendJson('memoryUnsupported');
@@ -1201,6 +1218,54 @@ class TransferManager extends ChangeNotifier {
     } finally {
       if (channel != null) await _closeChannel(channel);
       _syncingSchedule.remove(id);
+    }
+  }
+
+  // Paired LAN only. Use binary chunks so an image attachment cannot overflow
+  // the encrypted frame limit. Only merge a complete validated document.
+  static Future<void> _sendHistory(SecureChannel channel,AnySessionStore history)async{
+    final bytes=utf8.encode(jsonEncode(history.historyPayload()));
+    const chunk=256*1024;
+    for(int offset=0;offset<bytes.length;offset+=chunk){
+      final end=min(offset+chunk,bytes.length);
+      await channel.sendMessage('historyChunk',{'last':end==bytes.length},bytes.sublist(offset,end));
+    }
+  }
+  static Future<void> _receiveHistory(SecureChannel channel,AnySessionStore history)async{
+    final bytes=BytesBuilder(copy:false);
+    while(true){
+      final part=await channel.read(timeout:const Duration(seconds:30));
+      if(part.type!='historyChunk'||part.payload.isEmpty||bytes.length+part.payload.length>128*1024*1024)throw const FormatException('助手历史分块异常');
+      bytes.add(part.payload);
+      if(part.header['last']==true)break;
+    }
+    final payload=jsonDecode(utf8.decode(bytes.takeBytes())) as Map<String,dynamic>;
+    await history.mergeHistory(payload);
+  }
+  Future<bool> syncAssistantHistory(String id)async{
+    final history=assistantHistory;
+    final trusted=deviceStore.byId(id);
+    if(history==null||trusted==null||!history.hasHistory)return false;
+    final key=trusted.publicKey;
+    final digest=history.historyDigest;
+    if(_historySent[key]==digest)return true;
+    if(!_historyBusy.add(id))return false;
+    SecureChannel? channel;
+    try{
+      channel=await _openSenderChannel(id,directOnly:true);
+      if(channel==null||channel.peerId!=id||key!=base64Encode(channel.peerPublicKey)||!isPrivateLan(channel.socket.remoteAddress))return false;
+      await channel.sendJson('assistantHistoryV1',{'digest':digest});
+      final reply=await channel.read(timeout:const Duration(seconds:10));
+      if(reply.type=='historyReady'){
+        await _sendHistory(channel,history);
+        await _receiveHistory(channel,history);
+      }else if(reply.type!='historyEqual'){return false;}
+      _historySent[key]=digest;
+      return true;
+    }catch(_){return false;}
+    finally{
+      _historyBusy.remove(id);
+      if(channel!=null)await _closeChannel(channel);
     }
   }
 

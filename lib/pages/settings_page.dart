@@ -319,7 +319,7 @@ class _SettingsPageState extends State<SettingsPage>
               ValueListenableBuilder<ThemeMode>(
                 valueListenable: state.themeModeNotifier,
                 builder: (context, mode, _) => _Row(
-                  icon: Icons.contrast_rounded,
+                  icon: Icons.contrast_outlined,
                   title: '主题',
                   trailing: SegmentedButton<ThemeMode>(
                     showSelectedIcon: false,
@@ -569,7 +569,7 @@ class _SettingsPageState extends State<SettingsPage>
                   ),
                   IconButton(
                     tooltip: '试听',
-                    icon: const Icon(Icons.volume_up_rounded, size: 19),
+                    icon: const Icon(Icons.volume_up_outlined, size: 19),
                     onPressed: state.messageSound == 'mute'
                         ? null
                         : () =>
@@ -602,7 +602,7 @@ class _SettingsPageState extends State<SettingsPage>
                   ),
                   IconButton(
                     tooltip: '试听',
-                    icon: const Icon(Icons.volume_up_rounded, size: 19),
+                    icon: const Icon(Icons.volume_up_outlined, size: 19),
                     onPressed: state.todoSound == 'mute'
                         ? null
                         : () => unawaited(SoundService.play(state.todoSound)),
@@ -1301,7 +1301,7 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
                           : current == null
                               ? null
                               : () => host.start(current),
-                  icon: Icon(host.running ? Icons.stop : Icons.desktop_windows),
+                  icon: Icon(host.running ? Icons.stop_outlined : Icons.desktop_windows),
                   label: Text(
                     host.busy
                         ? '启动中…'

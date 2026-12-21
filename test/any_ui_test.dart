@@ -28,13 +28,21 @@ void main() {
     // 点一下直接切到工作模式，不再弹菜单。
     await tester.tap(find.byTooltip('切到工作模式'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('切到助理模式'), findsOneWidget);
+    expect(find.byTooltip('切到助手模式'), findsOneWidget);
     expect(find.textContaining('这次要处理什么'), findsOneWidget);
     expect(find.byTooltip('复制'), findsNothing);
 
     expect(find.byTooltip('工作对话列表'), findsOneWidget);
     expect(find.byTooltip('新建对话'), findsOneWidget);
-    expect(tester.getTopLeft(find.byTooltip('工作对话列表')).dx, lessThan(200));
+    final openX = tester.getTopLeft(find.byTooltip('工作对话列表')).dx;
+    await tester.tap(find.byTooltip('工作对话列表'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.byTooltip('工作对话列表')).dx, lessThan(openX));
+    expect(app.anySessions.expanded, false);
+    await tester.tap(find.byTooltip('工作对话列表'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(app.anySessions.expanded, true);
     expect(app.anySessions.workSessions, hasLength(1));
 
     await tester.tap(find.byTooltip('新建对话'));
