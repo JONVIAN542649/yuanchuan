@@ -129,7 +129,8 @@ class ScheduleCourse {
       end: end,
       room: room is String ? room.trim() : '',
       weeks: weeks,
-      teacher: raw['teacher'] is String ? (raw['teacher'] as String).trim() : '',
+      teacher:
+          raw['teacher'] is String ? (raw['teacher'] as String).trim() : '',
       credits: raw['credits'] is num ? (raw['credits'] as num).toDouble() : 0,
       note: raw['note'] is String ? (raw['note'] as String).trim() : '',
     );
@@ -240,8 +241,7 @@ class ExamItem {
     final course = raw['course'];
     final dateRaw = raw['date'];
     if (course is! String || course.trim().isEmpty) return null;
-    final date =
-        dateRaw is String ? DateTime.tryParse(dateRaw) : null;
+    final date = dateRaw is String ? DateTime.tryParse(dateRaw) : null;
     if (date == null) return null;
     int minutes(Object? value, int fallback) {
       if (value is int) return value.clamp(0, 24 * 60 - 1);
@@ -309,7 +309,8 @@ class GradeItem {
       credits: number(raw['credits']),
       score: number(raw['score']),
       gpa: number(raw['gpa']),
-      category: raw['category'] is String ? (raw['category'] as String).trim() : '',
+      category:
+          raw['category'] is String ? (raw['category'] as String).trim() : '',
     );
   }
 }
@@ -318,7 +319,8 @@ class GradeItem {
 /// 结果钳位在 1..totalWeeks。
 int defaultDisplayWeek(DateTime now, DateTime startMonday, int totalWeeks) {
   final total = totalWeeks < 1 ? 1 : totalWeeks;
-  final startUtc = DateTime.utc(startMonday.year, startMonday.month, startMonday.day);
+  final startUtc =
+      DateTime.utc(startMonday.year, startMonday.month, startMonday.day);
   final todayUtc = DateTime.utc(now.year, now.month, now.day);
   final days = todayUtc.difference(startUtc).inDays;
   var week = days < 0 ? 1 : days ~/ 7 + 1;
@@ -723,3 +725,48 @@ const String scheduleTemplateCsv = '''课程名,星期,开始时间,结束时间
 大学英语,周一,10:00,11:40,外语楼-105
 数据结构,周三,14:00,15:40,计算机楼-402
 ''';
+
+String courseLabel(String name) =>
+    name.replaceFirst(RegExp(r'^(?:【调[^】]*】|\[调[^\]]*\])\s*'), '').trim();
+
+/// Merge only within a day and the selected week's timetable. Never change stored IDs.
+List<ScheduleCourse> coursesForWeek(
+    List<ScheduleCourse> all, int week, List<(int, int)> periods) {
+  final result = <ScheduleCourse>[];
+  final sorted = all.where((c) => c.inWeek(week)).toList()
+    ..sort(ScheduleParser.compareCourses);
+  for (final c in sorted) {
+    final i = result.lastIndexWhere((a) =>
+        a.weekday == c.weekday &&
+        courseLabel(a.name) == courseLabel(c.name) &&
+        a.room == c.room &&
+        a.teacher == c.teacher &&
+        (a.end >= c.start ||
+            [
+              for (int k = 1; k < periods.length; k++)
+                if (periods[k - 1].$2 == a.end && periods[k].$1 == c.start) k
+            ].isNotEmpty));
+    if (i < 0) {
+      result.add(c);
+      continue;
+    }
+    final a = result[i];
+    result[i] = ScheduleCourse(
+        name: a.name,
+        weekday: c.weekday,
+        start: a.start,
+        end: a.end > c.end ? a.end : c.end,
+        room: c.room,
+        teacher: c.teacher,
+        credits: c.credits,
+        weeks: a.weeks.isEmpty
+            ? c.weeks
+            : c.weeks.isEmpty
+                ? a.weeks
+                : a.weeks.where(c.weeks.contains).toList(),
+        note: {a.note, c.note, if (a.name != c.name) c.name}
+            .where((s) => s.isNotEmpty)
+            .join('\n'));
+  }
+  return result;
+}

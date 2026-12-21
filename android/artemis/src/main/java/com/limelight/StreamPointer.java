@@ -46,13 +46,12 @@ final class StreamPointer extends Drawable implements NvConnection.PointerObserv
         video.getOverlay().remove(this);
     }
 
-    @Override public void update(int a, int b, int w, int h, boolean relative) {
+    @Override public int referenceWidth(){return width;}
+    @Override public int referenceHeight(){return height;}
+    @Override public void update(float nx,float ny) {
         video.post(() -> {
-            if (detached) return;
-            float dx = (float)a / (w > 0 ? w : width);
-            float dy = (float)b / (h > 0 ? h : height);
-            x = Math.min(1,Math.max(0,relative ? x+dx : dx));
-            y = Math.min(1,Math.max(0,relative ? y+dy : dy));
+            if(detached)return;
+            x=nx; y=ny;
             setBounds(0,0,video.getWidth(),video.getHeight());
             invalidateSelf();
         });
@@ -61,7 +60,9 @@ final class StreamPointer extends Drawable implements NvConnection.PointerObserv
     @Override public void draw(Canvas canvas) {
         canvas.save();
         float pixels = size * video.getResources().getDisplayMetrics().density;
-        canvas.translate(x * video.getWidth(),y * video.getHeight());
+        float scale=Math.min(video.getWidth()/(float)width,video.getHeight()/(float)height);
+        float w=width*scale,h=height*scale;
+        canvas.translate((video.getWidth()-w)/2+x*Math.max(0,w-1),(video.getHeight()-h)/2+y*Math.max(0,h-1));
         canvas.scale(pixels,pixels);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(.085f);
@@ -95,7 +96,9 @@ final class StreamPointer extends Drawable implements NvConnection.PointerObserv
                 invalidateSelf();
             }
         });
-        parent.addView(bar);
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(ink));
+        bar.setThumbTintList(android.content.res.ColorStateList.valueOf(ink));
+        parent.addView(bar,new LinearLayout.LayoutParams(-1,(int)(48*c.getResources().getDisplayMetrics().density)));
         TextView label = new TextView(c);
         label.setTextColor(ink);
         label.setText("指针颜色");
@@ -108,9 +111,20 @@ final class StreamPointer extends Drawable implements NvConnection.PointerObserv
             int next = colors[i];
             RadioButton button = new RadioButton(c);
             button.setId(View.generateViewId());
-            button.setText(names[i]);
+            button.setContentDescription(names[i]);
+            button.setButtonDrawable((Drawable)null);
+            float dp=c.getResources().getDisplayMetrics().density;
+            android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();
+            for(boolean checked:new boolean[]{true,false}){
+                android.graphics.drawable.GradientDrawable dot=new android.graphics.drawable.GradientDrawable();
+                dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                dot.setColor(next);
+                dot.setStroke((int)((checked?3:1)*dp),checked?0xff629684:0xff999999);
+                states.addState(checked?new int[]{android.R.attr.state_checked}:new int[]{},new android.graphics.drawable.InsetDrawable(dot,(int)(7*dp)));
+            }
+            button.setBackground(states);
             button.setTextColor(ink);
-            row.addView(button);
+            row.addView(button,new RadioGroup.LayoutParams((int)(44*dp),(int)(44*dp)));
             if (color == next) row.check(button.getId());
             button.setOnClickListener(v -> {
                 color = next;

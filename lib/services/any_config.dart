@@ -495,11 +495,11 @@ String shortModelName(String modelId) {
 
 /// 思考强度档位（真实随请求发送 reasoning_effort 参数；auto 表示不传、由模型决定）。
 const List<(String, String)> anyReasoningEffortOptions = [
-  ('auto', '跟随模型（不传参数）'),
-  ('low', '低'),
-  ('medium', '中'),
-  ('high', '高'),
-  ('xhigh', '极高'),
+  ('minimal', '极轻'),
+  ('low', '轻度'),
+  ('medium', '平衡'),
+  ('high', '深度'),
+  ('xhigh', '最强'),
 ];
 
 /// 标准化 Base URL：允许用户粘贴完整 `/chat/completions`，统一归一为无尾斜杠的 API 前缀。

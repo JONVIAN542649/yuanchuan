@@ -187,7 +187,7 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                           child: SwitchListTile(
                               title: const Text('自动执行'),
                               subtitle: const Text(
-                                  '关闭时逐次确认。开启后允许模型读写、检索工作区文件并以当前用户权限运行 PowerShell。'),
+                                  '工作模式使用内置 Goose。默认逐次确认。开启后允许模型读写、检索工作区文件并以当前用户权限运行 PowerShell。'),
                               value: cfg.autoExecute,
                               onChanged: (v) async {
                                 if (v &&

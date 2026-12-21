@@ -14,9 +14,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
-import '../reminders/store.dart' show ReminderStore;
+import '../reminders/store.dart' show ReminderStore,reminderStore;
 import 'any_config.dart';
-import 'any_harness.dart' show AnyCompletionFn;
+import 'any_harness.dart' show AnyCompletionFn,AnyToolContext;
+import 'goose_acp.dart';
+import 'any_remote.dart';
 import 'any_memory.dart';
 import 'any_session_store.dart';
 import 'auto_sync.dart';
@@ -168,6 +170,88 @@ class AppState extends ChangeNotifier {
   final PlatformGateway gateway = PlatformGateway();
   final DeviceStore deviceStore = DeviceStore();
   final DraftStore draftStore = DraftStore();
+  final goose = GooseAcp();
+  bool _remoteBusy = false;
+  Future<bool> confirmAny(String title, String details) async {
+    final context = navigatorKey.currentState?.overlay?.context;
+    if (context == null || _disposed) return false;
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(title),
+            content: SingleChildScrollView(child: SelectableText(details)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('拒绝'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('仅允许这次'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> _acceptAnyTask(
+    SecureChannel channel,
+    Map<String, dynamic> data,
+  ) async {
+    if (_remoteBusy) return;
+    _remoteBusy = true;
+    try {
+      await serveAnyTask(channel, data, (
+        prompt,
+        effort,
+        token,
+        delta,
+        tool,
+        ask,
+      ) async {
+        final peer = deviceStore.byId(channel.peerId);
+        final resolved = anyConfig.resolveModel(workMode: true);
+        if (peer == null || resolved == null) throw StateError('未配置电脑工作模型');
+        token.check();
+        final auto = anyConfig.autoExecute;
+        if (!await confirmAny(
+          '来自「${peer.name}」的工作请求',
+          '使用电脑模型，课表与待办可直接编辑。${auto ? "已开启自动执行，允许文件操作和 PowerShell。" : "文件操作和 PowerShell 仍需逐次确认。"}\n\n$prompt',
+        )) {
+          throw StateError('未授权');
+        }
+        token.check();
+        if (deviceStore.byId(channel.peerId)?.publicKey != peer.publicKey) {
+          throw StateError('配对已解除');
+        }
+        return goose.run(
+          provider: resolved.$1,
+          model: resolved.$2,
+          effort: anyReasoningEffortOptions.any((e) => e.$1 == effort)
+              ? effort
+              : 'auto',
+          prompt: prompt,
+          context: AnyToolContext(
+            reminderStore: aiReminderStore ?? reminderStore,
+            memoryStore: anyMemory,
+            searchConfig: anyConfig.search,
+            scheduleStore: scheduleStore,
+            workspaceDir: anyWorkspaceDir,
+          ),
+          token: token,
+          ask: (s) async =>
+              await ask(s) && !token.stopped && await confirmAny('允许远程操作？', s),
+          auto: auto,
+          delta: delta,
+          tool: tool,
+        );
+      });
+    } finally {
+      _remoteBusy = false;
+    }
+  }
+
   final AnyConfigStore anyConfig = AnyConfigStore();
   final AnySessionStore anySessions = AnySessionStore();
   AnyMemoryStore? _anyMemory;
@@ -823,6 +907,9 @@ class AppState extends ChangeNotifier {
       await _loadFontScale();
       await draftStore.load();
       await anyConfig.load();
+      if (Platform.isWindows && !_disposed) {
+        unawaited(goose.start().catchError((Object _)=>goose.close()));
+      }
       await anySessions.load();
       if (_disposed) return;
       anyConfig.addListener(notifyListeners);
@@ -874,6 +961,7 @@ class AppState extends ChangeNotifier {
         attachFavorite: (peer, id, record) =>
             chatStore.attachFavorite(peer, id, record),
         applyFavorites: (peer, data) => chatStore.mergeFavorites(peer, data),
+        onAnyTask: Platform.isWindows ? _acceptAnyTask : null,
         readSchedule: (peer) => scheduleStore.payload(),
         applySchedule: (peer, data) => scheduleStore.merge(peer, data),
         readMemory: (_) => anyMemory.payload(),
@@ -1486,6 +1574,7 @@ class AppState extends ChangeNotifier {
     // 保底：无论退出链路卡在哪一步，3 秒后强制结束进程；原生端再兜一层。
     TrayService.instance.armExitFallback();
     Timer(const Duration(seconds: 3), () => exit(0));
+    await goose.close();
     await flushPending()
         .timeout(const Duration(milliseconds: 1600), onTimeout: () {});
     try {
@@ -2067,6 +2156,7 @@ class AppState extends ChangeNotifier {
     _transferManager?.removeListener(notifyListeners);
     _onlineTimer?.cancel();
     _favoritesSyncTimer?.cancel();
+    unawaited(goose.close());
     _lifecycle?.dispose();
     _copyTimer?.cancel();
     _transferManager?.removeListener(_onTransfersForAutoCopy);

@@ -809,7 +809,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 new ComputerDetails.AddressTuple(host, port),
                 httpsPort, uniqueId, config,
                 PlatformBinding.getCryptoProvider(this), serverCert);
-        pointer = new StreamPointer(streamContainer, prefConfig.width, prefConfig.height);
+        pointer = new StreamPointer(streamContainer.getSurfaceView(), prefConfig.width, prefConfig.height);
         conn.pointerObserver = pointer;
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
         keyboardTranslator = new KeyboardTranslator(prefConfig);
@@ -3932,18 +3932,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         content.addView(speed);
 
         if (pointer != null) pointer.controls(context, content, palette.ink);
-
-        // T30 修复：之前这个对话框只有灵敏度和指针外观，没有任何地方能看到/切换鼠标模式，
-        // 用户只能卡在上次保存的模式里出不来。现在补一行，显式复用已有的 selectMouseMode()
-        // （目前只保留「触控板（自然）」一个选项），让用户随时能看到当前模式并一键纠正。
-        LinearLayout modeRow = new LinearLayout(context);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        modeRow.setPadding(0, (int) (8 * getResources().getDisplayMetrics().density), 0, 0);
-        android.widget.Button modeButton = new android.widget.Button(context);
-        modeButton.setText("鼠标模式：触控板（自然）");
-        modeButton.setOnClickListener(v -> selectMouseMode(context));
-        modeRow.addView(modeButton);
-        content.addView(modeRow);
 
         StreamDialogs.showCustom(context, "鼠标设置", "灵敏度即时生效；指针外观只影响手机画面。",
                 content, null, null, "完成", null, null);

@@ -69,7 +69,7 @@ class ScheduleStore extends ChangeNotifier {
   static const defaultPeriods = [
     (510, 555),
     (560, 605),
-    (620, 665),
+    (625, 670),
     (675, 720),
     (870, 915),
     (920, 965),

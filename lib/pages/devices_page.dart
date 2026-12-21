@@ -967,7 +967,7 @@ class _ChatScreen extends StatelessWidget {
               // （查找聊天记录 / 缓存内容 / 设置当前聊天背景 / 清空聊天记录）；远程操控本身
               // 已经作为插件收进插件目录（plugin_registry.dart 的 remote 描述符），
               // 不再占用聊天页顶栏这个固定位置。
-              _ChatMoreButton(appState: appState, deviceId: deviceId),
+              ChatMoreButton(appState: appState, deviceId: deviceId),
             ],
           ),
           body: AnimatedBuilder(
@@ -994,8 +994,8 @@ class _ChatScreen extends StatelessWidget {
 }
 
 /// T42 新功能：聊天页右上角"…"菜单——查找聊天记录 / 缓存内容 / 设置当前聊天背景 / 清空聊天记录。
-class _ChatMoreButton extends StatelessWidget {
-  const _ChatMoreButton({required this.appState, required this.deviceId});
+class ChatMoreButton extends StatelessWidget {
+  const ChatMoreButton({super.key,required this.appState, required this.deviceId});
 
   final AppState appState;
   final String deviceId;

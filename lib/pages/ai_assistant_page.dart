@@ -9,11 +9,13 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:path/path.dart' as p;
 
 import '../models/transfer_models.dart';
 import '../reminders/store.dart';
 import '../services/any_config.dart';
+import '../services/any_remote.dart';
 import '../services/any_harness.dart';
 import '../services/any_session_store.dart';
 import '../services/app_state.dart';
@@ -70,7 +72,64 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       _workMode ? 'any:work:$_activeSessionId' : 'any:assistant';
 
   AnyCancellation? _cancel;
-  Timer? _frame;
+  String? _computer;
+  final _toolEvents = <String>[];
+  final _toolHistory = <String, List<String>>{};
+  Widget _toolCard(String s) => Card(
+      child: ListTile(
+          dense: true,
+          leading: const Icon(Icons.build_outlined, size: 16),
+          title: Text(s)));
+  bool _following = true;
+  final _paint = ValueNotifier<int>(0);
+  final _thoughts = <String, String>{};
+  String _thought = '', _shown = '';
+  int? _frame;
+  void _cancelFrame() {
+    if (_frame != null) {
+      WidgetsBinding.instance.cancelFrameCallbackWithId(_frame!);
+    }
+    _frame = null;
+  }
+
+  void _drawNext() {
+    if (_frame != null || !mounted) return;
+    _frame = WidgetsBinding.instance.scheduleFrameCallback((_) {
+      _frame = null;
+      if (!mounted || !_busy) return;
+      final rest = _streamingText.length - _shown.length;
+      if (rest > 0) {
+        var end = _shown.length + (rest / 6).ceil().clamp(1, rest);
+        if (end < _streamingText.length &&
+            (_streamingText.codeUnitAt(end) & 0xfc00) == 0xdc00) {
+          end++;
+        }
+        _shown = _streamingText.substring(0, end);
+      }
+      _paint.value++;
+      _follow();
+      if (_shown.length < _streamingText.length) _drawNext();
+    });
+  }
+
+  Widget _reasoning(String text, bool active, [String? id]) => ExpansionTile(
+          key: ValueKey(id ?? "active-thought"),
+          initiallyExpanded: active,
+          tilePadding: EdgeInsets.zero,
+          leading: _InfinityMark(animated: active),
+          title: Text(active ? '思考中' : '思考过程',
+              style: const TextStyle(fontSize: 13)),
+          children: [
+            Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                    active && text.length > 100
+                        ? text.substring(text.length - 100)
+                        : text,
+                    maxLines: active ? 3 : null,
+                    style: TextStyle(color: context.subtle, fontSize: 13)))
+          ]);
+
   AnyHarness get _harness {
     final token = _cancel;
     return AnyHarness(
@@ -88,18 +147,23 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     final text = _streamingText;
     _cancel?.stop();
     _cancel = null;
-    _frame?.cancel();
+    _cancelFrame();
     setState(() {
       _busy = false;
       _streamingText = '';
     });
-    if (text.isNotEmpty) {
+    if (text.isNotEmpty || _thought.isNotEmpty || _toolEvents.isNotEmpty) {
+      final stoppedId = 'stopped-${DateTime.now().microsecondsSinceEpoch}';
+      if (_thought.isNotEmpty) _thoughts[stoppedId] = _thought;
+      if (_toolEvents.isNotEmpty) {
+        _toolHistory[stoppedId] = List.of(_toolEvents);
+      }
       await _sessions.appendMessage(
           _activeSessionId,
           AnyChatMessage(
-              id: 'a-${DateTime.now().microsecondsSinceEpoch}',
+              id: stoppedId,
               role: 'assistant',
-              content: text,
+              content: text.isEmpty ? '已停止' : text,
               timestamp: DateTime.now()));
     }
   }
@@ -128,7 +192,11 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     Widget panel(BuildContext ctx) => StatefulBuilder(builder: (ctx, refresh) {
           final options = anyReasoningEffortOptions;
           final index = options
-              .indexWhere((v) => v.$1 == _config.reasoningEffort)
+              .indexWhere((v) =>
+                  v.$1 ==
+                  (_config.reasoningEffort == 'auto'
+                      ? 'medium'
+                      : _config.reasoningEffort))
               .clamp(0, options.length - 1);
           final model = _currentModel();
           void effort(String value) {
@@ -145,26 +213,29 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                   shrinkWrap: true,
                   padding: const EdgeInsets.all(16),
                   children: [
-                    ListTile(
-                        title: const Text('选择推理强度'),
-                        subtitle: Text(options[index].$2),
-                        trailing: IconButton(
-                            tooltip: '重置',
-                            icon: const Icon(Icons.restart_alt),
-                            onPressed: () => effort('auto'))),
-                    Slider(
-                        value: index.toDouble(),
-                        max: 4,
-                        divisions: 4,
-                        label: options[index].$2,
-                        onChanged: (v) => effort(options[v.round()].$1)),
-                    ListTile(
-                        title: Text(model == null
-                            ? '选择模型'
-                            : _config.modelDisplayName(model.$2)),
-                        trailing: Icon(
-                            expanded ? Icons.expand_less : Icons.chevron_right),
-                        onTap: () => refresh(() => expanded = !expanded)),
+                    Row(children: [
+                      const Icon(Icons.bolt_outlined),
+                      Expanded(
+                          child: TextButton(
+                              onPressed: () =>
+                                  refresh(() => expanded = !expanded),
+                              child: Column(children: [
+                                Text(_config.reasoningEffort == "auto"
+                                    ? "跟随模型"
+                                    : options[index].$2),
+                                Text(
+                                    model == null
+                                        ? '选择模型 ›'
+                                        : '${_config.modelDisplayName(model.$2)} ›',
+                                    overflow: TextOverflow.ellipsis)
+                              ]))),
+                      IconButton(
+                          tooltip: '重置',
+                          icon: const Icon(Icons.restart_alt),
+                          onPressed: () => effort('auto'))
+                    ]),
+                    EffortTrack(
+                        index: index, onChange: (i) => effort(options[i].$1)),
                     if (_config.allModels.isEmpty)
                       ListTile(
                           title: const Text('配置模型供应商'),
@@ -245,10 +316,11 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   @override
   void dispose() {
     _cancel?.stop();
-    _frame?.cancel();
+    _cancelFrame();
     unawaited(widget.appState.draftStore.flush());
     _input.dispose();
     _inputFocus.dispose();
+    _paint.dispose();
     _chatScroll.dispose();
     super.dispose();
   }
@@ -475,86 +547,157 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     _input.clear();
     // T51 修复：清空输入框后立刻把焦点带回去，不用再手动点一下才能继续打字。
     _inputFocus.requestFocus();
-    setState(_attachments.clear);
+    final token = _cancel = AnyCancellation();
+    token.onThought = (s) {
+      if (!mounted || token.stopped) return;
+      _thought += s;
+      _drawNext();
+    };
+    _following = true;
+    setState(() {
+      _toolEvents.clear();
+      _attachments.clear();
+      _busy = true;
+      _shown = _streamingText = _thought = '';
+    });
     _follow();
     widget.appState.draftStore.clear(_draftKey);
     final displayText = attachments.isEmpty
         ? text
         : '$text${text.isEmpty ? '' : '\n'}${attachments.map((a) => '[附件] ${a.name}').join('\n')}';
-    await _sessions.appendMessage(
-      sessionId,
-      AnyChatMessage(
-        originalText: text,
-        attachments: [
-          for (final a in attachments)
-            {
-              'name': a.name,
-              'text': a.text,
-              'isImage': a.isImage,
-              'dataUrl': a.dataUrl
-            }
-        ],
-        id: 'u-${now.microsecondsSinceEpoch}',
-        role: 'user',
-        content: displayText,
-        timestamp: now,
-      ),
-    );
-
-    if (resolved == null) {
+    try {
       await _sessions.appendMessage(
         sessionId,
         AnyChatMessage(
-          id: 'a-${DateTime.now().microsecondsSinceEpoch}',
-          role: 'assistant',
-          content: '尚未配置可用模型，请点击右上角图标添加供应商与模型。',
-          timestamp: DateTime.now(),
+          originalText: text,
+          attachments: [
+            for (final a in attachments)
+              {
+                'name': a.name,
+                'text': a.text,
+                'isImage': a.isImage,
+                'dataUrl': a.dataUrl
+              }
+          ],
+          id: 'u-${now.microsecondsSinceEpoch}',
+          role: 'user',
+          content: displayText,
+          timestamp: now,
         ),
       );
-      return;
-    }
 
-    if (!mounted) return;
-    final token = _cancel = AnyCancellation();
-    setState(() {
-      _busy = true;
-      _streamingText = '';
-    });
+      if (!mounted || token.stopped) return;
+      _follow();
+      final app = widget.appState;
+      final target = _computer;
+      void delta(String s) {
+        if (!mounted || token.stopped) return;
+        _streamingText += s;
+        _drawNext();
+      }
 
-    try {
+      void tool(String s) {
+        if (!mounted || token.stopped) return;
+        _toolEvents.add(s);
+        _drawNext();
+      }
+
+      final work = _workMode &&
+          app.anyCompletion == null &&
+          attachments.every((a) => a.text != null);
+      if (_workMode && !work && attachments.isNotEmpty) {
+        tool('含图片的对话使用本机模型');
+      }
+      final task = [
+        text,
+        for (final a in attachments)
+          if (a.text != null) '附件 · ${a.name}\n${a.text}'
+      ].join('\n');
+      final historyBefore = _sessions
+              .sessionById(sessionId)
+              ?.messages
+              .reversed
+              .skip(1)
+              .take(10)
+              .toList()
+              .reversed ??
+          [];
+      final prompt = [
+        for (final m in historyBefore) '${m.role}: ${m.content}',
+        task
+      ].join('\n');
+      String? answer;
+      if (work && target != null && !_desktopLayout) {
+        if (task.length > 64000) throw const FormatException('远程任务过长，请缩短文本或附件');
+        final channel = app.onlineDevices.any((d) => d.device.id == target)
+            ? await app.transferManager
+                .openAnyChannel(target)
+                .catchError((_) => null)
+            : null;
+        if (channel != null) {
+          answer = await sendAnyTask(channel, task, _config.reasoningEffort,
+              token, delta, tool, (s) => app.confirmAny('允许电脑执行？', s));
+        } else {
+          tool('电脑离线，已切换到本机对话');
+        }
+      }
+      if (resolved == null && answer == null) {
+        await _sessions.appendMessage(
+          sessionId,
+          AnyChatMessage(
+            id: 'a-${DateTime.now().microsecondsSinceEpoch}',
+            role: 'assistant',
+            content: '尚未配置可用模型，请点击右上角图标添加供应商与模型。',
+            timestamp: DateTime.now(),
+          ),
+        );
+        return;
+      }
+
       final session = _sessions.sessionById(sessionId);
       final history = session?.messages ?? const [];
       final prior = history.isEmpty
           ? const <AnyChatMessage>[]
           : history.sublist(0, history.length - 1);
-      final result = await _harness.runTurn(
-        provider: resolved.$1,
-        modelId: resolved.$2,
-        assistantName: _config.assistantName,
-        workMode: _workMode,
-        history: prior,
-        userText: text,
-        ctx: _toolContext,
-        reasoningEffort: _config.reasoningEffort,
-        attachments: attachments,
-        onDelta: (delta) {
-          if (!mounted || token.stopped) return;
-          _streamingText += delta;
-          if (_frame?.isActive != true) {
-            _frame = Timer(const Duration(milliseconds: 48), () {
-              if (mounted && !token.stopped) {
-                setState(() {});
-                _follow();
-              }
-            });
-          }
-        },
-      );
-      if (token.stopped) return;
+      if (work && _desktopLayout && resolved != null) {
+        answer = await app.goose.run(
+            provider: resolved.$1,
+            model: resolved.$2,
+            effort: _config.reasoningEffort,
+            prompt: prompt,
+            context: _toolContext,
+            token: token,
+            ask: (s) => app.confirmAny('允许电脑操作？', s),
+            auto: _config.autoExecute,
+            delta: delta,
+            tool: tool);
+      }
+      final result = answer != null
+          ? AnyTurnResult(content: answer)
+          : await _harness.runTurn(
+              provider: resolved!.$1,
+              modelId: resolved.$2,
+              assistantName: _config.assistantName,
+              workMode: _workMode,
+              history: prior,
+              userText: text,
+              ctx: _toolContext,
+              reasoningEffort: _config.reasoningEffort,
+              attachments: attachments,
+              onDelta: (delta) {
+                if (!mounted || token.stopped) return;
+                _streamingText += delta;
+                _drawNext();
+              },
+            );
+      if (token.stopped || !mounted) return;
+      final id = 'a-${DateTime.now().microsecondsSinceEpoch}';
+      if (_thought.isNotEmpty) _thoughts[id] = _thought;
+      if (_toolEvents.isNotEmpty) _toolHistory[id] = List.of(_toolEvents);
       await _sessions.appendMessage(
         sessionId,
         AnyChatMessage(
-          id: 'a-${DateTime.now().microsecondsSinceEpoch}',
+          id: id,
           role: 'assistant',
           content: result.content,
           timestamp: DateTime.now(),
@@ -575,6 +718,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       );
     } finally {
       if (mounted && !token.stopped) {
+        _cancelFrame();
         _cancel = null;
         _follow();
         setState(() {
@@ -624,10 +768,15 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
 
   void _follow() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted &&
-          _chatScroll.hasClients &&
-          _chatScroll.position.extentAfter < 360) {
-        _chatScroll.jumpTo(_chatScroll.position.maxScrollExtent);
+      if (mounted && _chatScroll.hasClients && _following) {
+        final p = _chatScroll.position;
+        if (p.extentAfter > 60) {
+          unawaited(_chatScroll.animateTo(p.maxScrollExtent,
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOut));
+        } else if (p.extentAfter > 0) {
+          _chatScroll.jumpTo(p.maxScrollExtent);
+        }
       }
     });
   }
@@ -670,6 +819,29 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                 Row(
                   children: [
                     if (_workMode) ...[
+                      if (!_desktopLayout)
+                        PopupMenuButton<String>(
+                            enabled: !_busy,
+                            tooltip: '执行设备',
+                            icon: Icon(_computer == null
+                                ? Icons.smartphone
+                                : Icons.desktop_windows_outlined),
+                            onSelected: (s) => setState(
+                                () => _computer = s.isEmpty ? null : s),
+                            itemBuilder: (_) => [
+                                  CheckedPopupMenuItem(
+                                      value: '',
+                                      checked: _computer == null,
+                                      child: const Text('本机对话')),
+                                  for (final d in widget.appState.onlineDevices)
+                                    if (d.device.platform.toLowerCase() ==
+                                        'windows')
+                                      CheckedPopupMenuItem(
+                                          value: d.device.id,
+                                          checked: _computer == d.device.id,
+                                          child:
+                                              Text('Goose · ${d.device.name}'))
+                                ]),
                       IconButton(
                         tooltip: '工作对话列表',
                         onPressed: _busy ? null : _openWorkSessions,
@@ -776,47 +948,79 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                               ),
                             ),
                           )
-                        : ListView(
-                            controller: _chatScroll,
-                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                            children: [
-                              for (final m in messages)
-                                _MessageBubble(
-                                  key: ValueKey(m.id),
-                                  onAction: _busy
-                                      ? null
-                                      : () async {
-                                          if (m.role == 'user') {
-                                            await _rewind(m);
-                                            return;
-                                          }
-                                          await widget.appState.chatStore
-                                              .favoriteReply(m.id, m.content);
-                                          if (context.mounted) {
-                                            ScaffoldMessenger.of(context)
-                                                .showSnackBar(const SnackBar(
-                                                    content: Text('已加入收藏夹')));
-                                          }
-                                        },
-                                  mine: m.role == 'user',
-                                  content: m.content,
-                                  pendingActions: m.pendingActions,
-                                  onQuote: _quoteSelection,
-                                  onConfirmAction: (action, execute) =>
-                                      unawaited(_confirmAction(
-                                          sessionId, m.id, action, execute)),
-                                ),
-                              if (_busy && _streamingText.isEmpty)
-                                const Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: _InfinityMark(animated: true)),
-                              if (_streamingText.isNotEmpty)
-                                _MessageBubble(
-                                    mine: false,
-                                    content: _streamingText,
-                                    onQuote: _quoteSelection),
-                            ],
-                          ),
+                        : NotificationListener<UserScrollNotification>(
+                            onNotification: (n) {
+                              if (n.depth == 0) {
+                                if (n.direction == ScrollDirection.forward) {
+                                  _following = false;
+                                } else if (n.metrics.extentAfter < 24) {
+                                  _following = true;
+                                }
+                              }
+                              return false;
+                            },
+                            child: ListView(
+                              controller: _chatScroll,
+                              padding:
+                                  const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                              children: [
+                                for (final m in messages) ...[
+                                  for (final event
+                                      in _toolHistory[m.id] ?? const <String>[])
+                                    _toolCard(event),
+                                  if (_thoughts.containsKey(m.id))
+                                    _reasoning(_thoughts[m.id]!, false, m.id),
+                                  _MessageBubble(
+                                    key: ValueKey(m.id),
+                                    onAction: _busy
+                                        ? null
+                                        : () async {
+                                            if (m.role == 'user') {
+                                              await _rewind(m);
+                                              return;
+                                            }
+                                            await widget.appState.chatStore
+                                                .favoriteReply(m.id, m.content);
+                                            if (context.mounted) {
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(const SnackBar(
+                                                      content: Text('已加入收藏夹')));
+                                            }
+                                          },
+                                    mine: m.role == 'user',
+                                    content: m.content,
+                                    pendingActions: m.pendingActions,
+                                    onQuote: _quoteSelection,
+                                    onConfirmAction: (action, execute) =>
+                                        unawaited(_confirmAction(
+                                            sessionId, m.id, action, execute)),
+                                  ),
+                                ],
+                                if (_busy)
+                                  ValueListenableBuilder<int>(
+                                      valueListenable: _paint,
+                                      builder: (context, _, child) => Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                for (final event in _toolEvents)
+                                                  _toolCard(event),
+                                                if (_thought.isNotEmpty)
+                                                  _reasoning(_thought, true)
+                                                else if (_shown.isEmpty)
+                                                  const Row(children: [
+                                                    _InfinityMark(
+                                                        animated: true),
+                                                    SizedBox(width: 6),
+                                                    Text('思考中')
+                                                  ]),
+                                                if (_shown.isNotEmpty)
+                                                  Text(_shown,
+                                                      style: const TextStyle(
+                                                          height: 1.5)),
+                                              ])),
+                              ],
+                            )),
                   ),
                   Container(
                     margin: const EdgeInsets.fromLTRB(12, 6, 12, 10),
@@ -899,12 +1103,17 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                             if (_desktopLayout) ...[
                               const Spacer(),
                               Builder(
-                                  builder: (anchor) => IconButton(
-                                      tooltip: '选择推理强度',
+                                  builder: (anchor) => TextButton(
+                                      style: TextButton.styleFrom(
+                                          backgroundColor: context.chip,
+                                          shape: const StadiumBorder()),
                                       onPressed: _busy
                                           ? null
                                           : () => _chooseModel(anchor),
-                                      icon: const Icon(Icons.tune_rounded)))
+                                      child: Text(
+                                          _config.reasoningEffort == 'auto'
+                                              ? '选择推理强度'
+                                              : _config.reasoningLabel)))
                             ] else
                               Expanded(
                                   child: Align(
@@ -1290,7 +1499,7 @@ class _InfinityMarkState extends State<_InfinityMark>
   Widget build(BuildContext context) => Semantics(
       label: widget.animated ? '思考中' : 'Any',
       child: CustomPaint(
-          size: const Size(62, 34),
+          size: const Size(32, 18),
           painter: _InfinityPainter(
               controller, context.ink, controller.isAnimating)));
 }
@@ -1327,4 +1536,62 @@ class _InfinityPainter extends CustomPainter {
   @override
   bool shouldRepaint(_InfinityPainter old) =>
       old.color != color || old.moving != moving;
+}
+
+class EffortTrack extends StatelessWidget {
+  const EffortTrack({super.key, required this.index, required this.onChange});
+  final int index;
+  final ValueChanged<int> onChange;
+  @override
+  Widget build(BuildContext context) => Semantics(
+      label: '推理强度',
+      value: anyReasoningEffortOptions[index].$2,
+      increasedValue:
+          index < 4 ? anyReasoningEffortOptions[index + 1].$2 : null,
+      decreasedValue:
+          index > 0 ? anyReasoningEffortOptions[index - 1].$2 : null,
+      onIncrease: index < 4 ? () => onChange(index + 1) : null,
+      onDecrease: index > 0 ? () => onChange(index - 1) : null,
+      child: LayoutBuilder(builder: (context, b) {
+        final span = b.maxWidth - 28;
+        void select(double x) {
+          final v = ((x - 14) * 4 / span).round().clamp(0, 4);
+          onChange(v);
+        }
+
+        return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (d) => select(d.localPosition.dx),
+            onHorizontalDragUpdate: (d) => select(d.localPosition.dx),
+            child: SizedBox(
+                height: 48,
+                child: Stack(alignment: Alignment.center, children: [
+                  Container(
+                      height: 28,
+                      decoration: BoxDecoration(
+                          color: context.ink.withValues(alpha: .14),
+                          borderRadius: BorderRadius.circular(16))),
+                  for (int i = 0; i < 5; i++)
+                    Positioned(
+                        left: 12 + span * i / 4,
+                        child: Container(
+                            width: 4,
+                            height: 4,
+                            decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: context.subtle))),
+                  AnimatedPositioned(
+                      duration: const Duration(milliseconds: 270),
+                      curve: Curves.easeOutBack,
+                      left: span * index / 4,
+                      child: const DecoratedBox(
+                          decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: Colors.white,
+                              boxShadow: [
+                                BoxShadow(blurRadius: 5, color: Colors.black26)
+                              ]),
+                          child: SizedBox.square(dimension: 28))),
+                ])));
+      }));
 }

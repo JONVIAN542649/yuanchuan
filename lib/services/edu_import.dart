@@ -102,13 +102,21 @@ List<ScheduleCourse> _parseCourses(List<dynamic> rawList) {
       throw ScheduleImportException(
           'courses 第 $index 项「$name」的时间无效（start/end 用 HH:MM）');
     }
+    final rawWeeks = raw['weeks'] ?? raw['zcd'] ?? raw['周次'];
+    final parsedWeeks = parseWeeks(rawWeeks);
+    if (parsedWeeks.isEmpty &&
+        rawWeeks != null &&
+        !(rawWeeks is List && rawWeeks.isEmpty) &&
+        !['', '全周', '每周', '全部'].contains(rawWeeks.toString().trim())) {
+      throw ScheduleImportException('课程 $name 的周次无法识别');
+    }
     final course = ScheduleCourse(
       name: name,
       weekday: weekday,
       start: start,
       end: end,
       room: '${raw['room'] ?? raw['location'] ?? ''}'.trim(),
-      weeks: parseWeeks(raw['weeks']),
+      weeks: parsedWeeks,
       teacher: '${raw['teacher'] ?? ''}'.trim(),
       credits: _parseNumber(raw['credits']),
       note: '${raw['note'] ?? ''}'.trim(),
@@ -147,11 +155,12 @@ double _parseNumber(Object? raw) {
 
 /// 周次解析：支持 [1,2,3]、"1-16"、"1-16单"、"1,3,5-7"。
 List<int> parseWeeks(Object? raw) {
+  if (raw is int && raw > 0 && raw <= 60) return [raw];
   if (raw == null) return const [];
   if (raw is List) {
     return {
       for (final item in raw)
-        if (item is int && item > 0) item,
+        if (item is String || item is int) ...parseWeeks(item),
     }.toList()
       ..sort();
   }
@@ -159,6 +168,10 @@ List<int> parseWeeks(Object? raw) {
   final out = <int>{};
   // 去掉「第X周」「周」等修饰，只留下数字与分隔符，兼容 PDF/教务原文。
   final cleaned = raw
+      .replaceAll(RegExp(r'(?:第)?\d+\s*(?:[-~—至]\s*\d+)?\s*节'), '')
+      .replaceAll(RegExp(r'周次\s*[:：]?'), '')
+      .replaceAll(RegExp(r'\s*[-~—–至]\s*'), '-')
+      .replaceAll(RegExp(r'\s+(?=[（(][单双])'), '')
       .replaceAll(RegExp(r'[（(]\s*单\s*[）)]'), '单')
       .replaceAll(RegExp(r'[（(]\s*双\s*[）)]'), '双')
       .replaceAll(RegExp(r'第'), '')

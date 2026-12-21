@@ -117,8 +117,13 @@ DateTime? resolveFlexibleTime(String raw, DateTime now) {
 class AnyCancellation {
   HttpClient? client;
   bool stopped = false;
+  void Function(String)? onThought;
+  void Function()? onStop;
+  Process? command;
   void stop() {
     stopped = true;
+    command?.kill();
+    onStop?.call();
     client?.close(force: true);
   }
 
@@ -161,13 +166,22 @@ Future<Map<String, dynamic>> defaultAnyCompletion(
     final resp = await req.close().timeout(const Duration(seconds: 45));
     if (resp.statusCode != 200) {
       final errBody = await _readCapped(resp, 8 * 1024);
+      if ([400, 422].contains(resp.statusCode) &&
+          request.containsKey('reasoning_effort') &&
+          RegExp('reasoning|effort|unsupported|unknown parameter',
+                  caseSensitive: false)
+              .hasMatch(errBody)) {
+        return await defaultAnyCompletion(
+            provider, modelId, Map.of(request)..remove('reasoning_effort'),
+            onDelta: onDelta, cancellation: cancellation);
+      }
       final snippet =
           errBody.length > 200 ? errBody.substring(0, 200) : errBody;
       throw HttpException('HTTP ${resp.statusCode} $snippet');
     }
     final contentType = resp.headers.contentType?.mimeType.toLowerCase() ?? '';
     if (wantStream && contentType.contains('event-stream')) {
-      return await _parseSseStream(resp, onDelta);
+      return await _parseSseStream(resp, onDelta, cancellation?.onThought);
     }
     final body = await _readCapped(resp, 2 * 1024 * 1024);
     final decoded = jsonDecode(body);
@@ -180,6 +194,16 @@ Future<Map<String, dynamic>> defaultAnyCompletion(
     final msg = first['message'];
     if (msg is! Map) throw const FormatException('模型返回缺少 message');
     final result = Map<String, dynamic>.from(msg);
+    if (result['reasoning_content'] is String) {
+      cancellation?.onThought?.call(result['reasoning_content']);
+    }
+    if (result['content'] is String) {
+      result['content'] = (result['content'] as String).replaceAllMapped(
+          RegExp(r'<think>(.*?)(?:</think>|$)', dotAll: true), (m) {
+        cancellation?.onThought?.call(m[1]!);
+        return '';
+      });
+    }
     final content = result['content'];
     if (onDelta != null && content is String && content.isNotEmpty) {
       onDelta(content);
@@ -204,8 +228,41 @@ Future<String> _readCapped(HttpClientResponse resp, int maxBytes) async {
 Future<Map<String, dynamic>> _parseSseStream(
   HttpClientResponse resp,
   void Function(String delta) onDelta,
+  void Function(String)? thought,
 ) async {
   final textBuf = StringBuffer();
+  var thinking = false;
+  var rest = '';
+  void emit(String s) {
+    if (s.isEmpty) return;
+    if (thinking) {
+      thought?.call(s);
+    } else {
+      textBuf.write(s);
+      onDelta(s);
+    }
+  }
+
+  void splitThinking(String data) {
+    rest += data;
+    while (rest.isNotEmpty) {
+      final marker = thinking ? '</think>' : '<think>';
+      final pos = rest.indexOf(marker);
+      if (pos < 0) {
+        var keep = 0;
+        for (var k = 1; k < marker.length && k <= rest.length; k++) {
+          if (rest.endsWith(marker.substring(0, k))) keep = k;
+        }
+        emit(rest.substring(0, rest.length - keep));
+        rest = rest.substring(rest.length - keep);
+        break;
+      }
+      emit(rest.substring(0, pos));
+      rest = rest.substring(pos + marker.length);
+      thinking = !thinking;
+    }
+  }
+
   final toolCalls = <int, Map<String, dynamic>>{};
   await for (final line
       in resp.transform(utf8.decoder).transform(const LineSplitter())) {
@@ -222,10 +279,11 @@ Future<Map<String, dynamic>> _parseSseStream(
     if (choices is! List || choices.isEmpty) continue;
     final delta = (choices.first as Map)['delta'];
     if (delta is! Map) continue;
+    final thinking = delta['reasoning_content'] ?? delta['reasoning'];
+    if (thinking is String) thought?.call(thinking);
     final content = delta['content'];
     if (content is String && content.isNotEmpty) {
-      textBuf.write(content);
-      onDelta(content);
+      splitThinking(content);
     }
     final tcs = delta['tool_calls'];
     if (tcs is List) {
@@ -256,6 +314,7 @@ Future<Map<String, dynamic>> _parseSseStream(
       }
     }
   }
+  emit(rest);
   final orderedKeys = toolCalls.keys.toList()..sort();
   return {
     'role': 'assistant',
@@ -760,6 +819,53 @@ class AnyHarness {
   final Future<String> Function(AnySearchConfig config, String query) webSearch;
   final int maxSteps;
 
+  List<Map<String, dynamic>> schemas() {
+    final tools = anyToolSchemas();
+    if (directEdits) {
+      tools.add(_fnTool(
+          'schedule_edit',
+          '查询或直接编辑课表、考试、作息或开学日。缺字段先询问。修改删除先 query 后用 match 精确匹配唯一旧记录。value 课程字段 name、weekday(1-7)、start、end(分钟)、room、weeks(数组)、teacher，考试字段 course、date、start、end、room。periods 是全天各节起止分钟二维数组。semester 的 date 是周一 YYYY-MM-DD。',
+          {
+            'kind': {
+              'type': 'string',
+              'enum': ['course', 'exam', 'periods', 'semester']
+            },
+            'action': {
+              'type': 'string',
+              'enum': ['query', 'add', 'update', 'delete', 'set']
+            },
+            'match': {'type': 'object'},
+            'value': {'type': 'object'},
+            'date': {'type': 'string'},
+            'periods': {
+              'type': 'array',
+              'items': {
+                'type': 'array',
+                'items': {'type': 'integer'}
+              }
+            }
+          },
+          required: const [
+            'kind',
+            'action'
+          ]));
+    }
+    return tools;
+  }
+
+  Future<String> runRegistered(
+      String name, Map<String, dynamic> args, AnyToolContext ctx) async {
+    cancellation?.check();
+    final pending = <AnyPendingAction>[];
+    final result = await _executeTool(name, args, ctx, pending);
+    if (pending.isEmpty) return result.resultText;
+    if (directEdits &&
+        ['todo_update', 'todo_complete', 'todo_delete'].contains(name)) {
+      return executePendingAction(pending.single, ctx);
+    }
+    throw StateError('操作未获授权');
+  }
+
   String buildSystemPrompt({
     required String assistantName,
     required bool workMode,
@@ -842,36 +948,7 @@ ${ctx.effectiveWorkspaceDir}
         {'role': m.role, 'content': m.content},
       {'role': 'user', 'content': userContent},
     ];
-    final tools = anyToolSchemas();
-    if (directEdits) {
-      tools.add(_fnTool(
-          'schedule_edit',
-          '查询或直接编辑课表、考试、作息或开学日。缺字段先询问。修改删除先 query 后用 match 精确匹配唯一旧记录。value 课程字段 name、weekday(1-7)、start、end(分钟)、room、weeks(数组)、teacher，考试字段 course、date、start、end、room。periods 是全天各节起止分钟二维数组。semester 的 date 是周一 YYYY-MM-DD。',
-          {
-            'kind': {
-              'type': 'string',
-              'enum': ['course', 'exam', 'periods', 'semester']
-            },
-            'action': {
-              'type': 'string',
-              'enum': ['query', 'add', 'update', 'delete', 'set']
-            },
-            'match': {'type': 'object'},
-            'value': {'type': 'object'},
-            'date': {'type': 'string'},
-            'periods': {
-              'type': 'array',
-              'items': {
-                'type': 'array',
-                'items': {'type': 'integer'}
-              }
-            }
-          },
-          required: const [
-            'kind',
-            'action'
-          ]));
-    }
+    final tools = schemas();
     final evidence = <AnyEvidence>[];
     final pendingActions = <AnyPendingAction>[];
     var finalContent = '';
@@ -1578,6 +1655,8 @@ ${ctx.effectiveWorkspaceDir}
         final proc = await Process.start('powershell.exe',
             ['-NoProfile', '-NonInteractive', '-Command', cmd],
             workingDirectory: ctx.effectiveWorkspaceDir);
+        cancellation?.command = proc;
+        if (cancellation?.stopped == true) proc.kill();
         await proc.stdin.close();
         final output = Future.wait([proc.stdout, proc.stderr].map((s) =>
             s.transform(const Utf8Decoder(allowMalformed: true)).join()));
@@ -1586,6 +1665,7 @@ ${ctx.effectiveWorkspaceDir}
           proc.kill();
           throw TimeoutException('命令超时');
         });
+        cancellation?.command = null;
         final out = (await output).join().trim();
         return '退出码 $code\n${out.length > 16000 ? out.substring(0, 16000) : out}';
       default:

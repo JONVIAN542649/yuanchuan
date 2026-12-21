@@ -1,7 +1,7 @@
 name: local_file_drop
 description: 原传 - 个人局域网原文件互传工具
 publish_to: none
-version: 0.22.0+70
+version: 0.23.0+71
 
 environment:
   sdk: ">=3.5.0 <4.0.0"

@@ -29,12 +29,12 @@
       if(n)vol=[null,n[1],n[1]];
     }
     if(!vol)return null;
-    var a=+vol[1],b=+vol[2],times=[[510, 555], [560, 605], [620, 665], [675, 720], [870, 915], [920, 965], [985, 1030], [1035, 1080], [1170, 1215], [1225, 1270], [1280, 1325]];
+    var a=+vol[1],b=+vol[2],times=[[510, 555], [560, 605], [625, 670], [675, 720], [870, 915], [920, 965], [985, 1030], [1035, 1080], [1170, 1215], [1225, 1270], [1280, 1325]];
     return times[a-1]&&times[b-1]&&a<=b?[times[a-1][0],times[b-1][1]]:null;
   }
   function parseWeeks(line) {
     var out=[];
-    line.replace(/(?:第)?\d+\s*(?:[-~—至]\s*\d+)?\s*节/g,'').split(/[,，、;；]/).forEach(function(segment){
+    line.replace(/(?:第)?\d+\s*(?:[-~—至]\s*\d+)?\s*节/g,'').replace(/[（(]?\s*(?:周次|节次|时间)\s*[:：]/g,'').replace(/(\d周(?:[（(][单双][）)])?)\s+(?=\d)/g,'$1,').split(/[,，、;；]/).forEach(function(segment){
       var m=segment.match(/(\d{1,2})\s*(?:[-~–—至]\s*(\d{1,2}))?/);
       if(!m)return;
       for(var w=+m[1];w<=+(m[2]||m[1])&&w<=60;w++){
@@ -61,6 +61,15 @@
   }
   function parseCourseCell(cell, weekday, start, end) {
     var lines = cellLines(cell);
+    if(cell.querySelector){
+      var title=cell.querySelector('.title,.kcmc');
+      if(title)lines.unshift(clean(title.textContent));
+      var fields=cell.querySelectorAll('[title]');
+      for(var k=0;k<fields.length;k++){
+        var label=fields[k].getAttribute('title')||'';
+        if(/周次|节次|教师|场地|地点/.test(label))lines.push(label+'：'+clean(fields[k].textContent));
+      }
+    }
     if (!lines.length) return null;
     var nameLines = [];
     for (var i = 0; i < lines.length; i++) {
@@ -73,11 +82,13 @@
         if (!l || l === nameLines[0]) continue;
         if(/^(?:教师|老师|任课教师)[:：]/.test(l)){teacher=l.split(/[:：]/).pop().trim();continue;}
         if(/^(?:场地|教室|上课地点|地点)[:：]/.test(l)){room=l.split(/[:：]/).pop().trim();continue;}
-        if (isWeeksLine(l) && /周|单|双/.test(l)) { weeks = parseWeeks(l); continue; }
+        if (isWeeksLine(l) && /周|单|双/.test(l)) { var ws=parseWeeks(l); if(ws.length)weeks=ws;continue; }
         if (/\d/.test(l) || /(教室|楼|馆|室|场|中心|机房|阶梯|校区)/.test(l)) { room = room || l; continue; }
         if (/^[\u4e00-\u9fa5·]{2,8}$/.test(l)) teacher = teacher || l;
       }
       var name = nameLines[0];
+      if(!weeks && /\d\s*周/.test(name))weeks=parseWeeks(name);
+      if(!weeks && lines.some(function(l){return /周次|周数/.test(l)&&!/每周|全周/.test(l);}))throw Error('无法识别周次，请核对课表');
       if (/^\d+$/.test(name)) return null;
       return {
         name: name,

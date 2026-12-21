@@ -24,7 +24,7 @@ import '../services/tray_service.dart';
 import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
 import 'ai_assistant_page.dart';
-import 'devices_page.dart' show showPairingDialog, firewallBanner;
+import 'devices_page.dart' show ChatMoreButton, showPairingDialog, firewallBanner;
 import 'image_viewer.dart';
 import 'media_util.dart';
 import 'phone_recent_dialog.dart';
@@ -1787,19 +1787,21 @@ class _DesktopChatState extends State<DesktopChat> {
     app.draftStore.clear(_draftKey);
     setState(() {});
     try {
-      await app.chatStore.sendText(widget.device, text);
+      final sending=app.chatStore.sendText(widget.device, text);
+      WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_toBottom();});
+      await sending;
     } catch (error) {
       _toast('$error');
     }
-    _toBottom();
   }
 
   Future<void> _sendItems(Future<List<TransferItem>> Function() pick) async {
     try {
       final items = await pick();
       if (items.isEmpty) return;
-      await app.chatStore.sendFiles(widget.device, items);
-      _toBottom();
+      final sending=app.chatStore.sendFiles(widget.device, items);
+      WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_toBottom();});
+      await sending;
     } catch (error) {
       _toast('$error');
     }
@@ -2496,16 +2498,6 @@ class _ChatHeader extends StatelessWidget {
           const SizedBox(width: 7),
           Text(route, style: TextStyle(fontSize: 11, color: context.subtle)),
         ],
-        const SizedBox(width: 7),
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 320),
-          width: 7,
-          height: 7,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: device.online ? AppColors.success : const Color(0xFF8B98A5),
-          ),
-        ),
       ],
     );
     if (original != null && original != name) {
@@ -2537,18 +2529,7 @@ class _ChatHeader extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _UnusedButton(appState: appState, device: device),
-                Builder(
-              builder: (buttonContext) => _IconAction(
-                icon: Icons.more_horiz_rounded,
-                tooltip: '更多',
-                onTap: () {
-                  final box = buttonContext.findRenderObject();
-                  if (box is! RenderBox) return;
-                  unawaited(_deviceMenu(buttonContext, appState, device,
-                      box.localToGlobal(Offset(0, box.size.height))));
-                },
-              ),
-            ),
+                ChatMoreButton(appState:appState,deviceId:device.device.id),
               ],
             ),
           ),

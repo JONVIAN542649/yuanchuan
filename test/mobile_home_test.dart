@@ -448,11 +448,11 @@ void main() {
     expect(find.text('今明'), findsNothing);
 
     // 三门课都直接以课程名显示在网格里；今天两门按开始时间纵向排好。
-    expect(find.text('今日早课'), findsOneWidget);
-    expect(find.text('今日下午课'), findsOneWidget);
-    expect(find.text('明日课程'), findsOneWidget);
-    expect(tester.getTopLeft(find.text('今日早课')).dy,
-        lessThan(tester.getTopLeft(find.text('今日下午课')).dy));
+    expect(find.textContaining('今日早课'), findsOneWidget);
+    expect(find.textContaining('今日下午课'), findsOneWidget);
+    expect(find.textContaining('明日课程'), findsOneWidget);
+    expect(tester.getTopLeft(find.textContaining('今日早课')).dy,
+        lessThan(tester.getTopLeft(find.textContaining('今日下午课')).dy));
 
     final grid = find.byType(CustomScrollView);
     expect(
@@ -464,10 +464,10 @@ void main() {
             .maxScrollExtent,
         0);
     expect(find.byType(SingleChildScrollView), findsNothing);
-    // 课程块本身只放课程名；时间、教室要点开详情面板才看到。
-    expect(find.text('早课教室'), findsNothing);
+    // 课程卡展示教室，详细时间在详情面板里。
+    expect(find.textContaining('早课教室'), findsOneWidget);
     expect(find.text('08:00'), findsNothing);
-    await tester.tap(find.text('今日早课'));
+    await tester.tap(find.textContaining('今日早课'));
     await tester.pumpAndSettle();
     expect(find.textContaining('08:00'), findsOneWidget);
     expect(find.textContaining('09:40'), findsOneWidget);

@@ -40,7 +40,13 @@ class _SettingsPageState extends State<SettingsPage>
   bool? _autostartEnabled;
   StartupMode _startupMode = StartupMode.silent;
   bool _checkingUpdate = false;
-  Timer? _renameTimer;
+  final _nicknameFocus = FocusNode();
+  void _saveNickname() {
+    if (nameController.text != widget.appState.identityService.identity.name) {
+      unawaited(widget.appState.renameDevice(nameController.text));
+    }
+  }
+
   bool _bootAutostart = false;
   bool _hideRecents = false;
   final _scroll = SmoothScrollController();
@@ -48,6 +54,9 @@ class _SettingsPageState extends State<SettingsPage>
   @override
   void initState() {
     super.initState();
+    _nicknameFocus.addListener(() {
+      if (!_nicknameFocus.hasFocus) _saveNickname();
+    });
     nameController = TextEditingController(
         text: widget.appState.identityService.identity.name);
     repoController = TextEditingController();
@@ -178,7 +187,7 @@ class _SettingsPageState extends State<SettingsPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _renameTimer?.cancel();
+    _nicknameFocus.dispose();
     nameController.dispose();
     repoController.dispose();
     _scroll.dispose();
@@ -229,7 +238,7 @@ class _SettingsPageState extends State<SettingsPage>
                 child: MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: DeviceAvatar(
-                    size: 52,
+                    size: android ? 36 : 52,
                     icon: android ? Icons.smartphone : Icons.computer,
                     bytes: state.selfAvatarBytes,
                   ),
@@ -240,17 +249,32 @@ class _SettingsPageState extends State<SettingsPage>
             Expanded(
               child: TextField(
                 controller: nameController,
-                onChanged: (value) {
-                  _renameTimer?.cancel();
-                  _renameTimer = Timer(const Duration(milliseconds: 450),
-                      () => state.renameDevice(value));
-                },
+                focusNode: _nicknameFocus,
+                onSubmitted: (_) => _nicknameFocus.unfocus(),
                 decoration: InputDecoration(
-                    labelText: '昵称',
                     hintText: state.defaultDeviceName,
-                    helperText: '对方看到的名字，留空显示机型'),
+                    isDense: true,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    filled: false,
+                    contentPadding: EdgeInsets.zero),
               ),
             ),
+            if (android)
+              for (final scan in [true, false])
+                Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 9),
+                            minimumSize: const Size(0, 34),
+                            shape: const StadiumBorder()),
+                        onPressed: () => scan
+                            ? openScanner(context, state)
+                            : showPairingDialog(context, state),
+                        child: Text(scan ? '扫码' : '配对码',
+                            style: const TextStyle(fontSize: 12)))),
           ],
         ),
       ),
@@ -260,30 +284,11 @@ class _SettingsPageState extends State<SettingsPage>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                if (android) ...[
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => unawaited(openScanner(context, state)),
-                      icon: const Icon(Icons.qr_code_scanner, size: 18),
-                      label: const Text('扫码配对'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                ],
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () =>
-                        unawaited(showPairingDialog(context, state)),
-                    icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                    label: const Text('本机配对码',
-                        maxLines: 1, overflow: TextOverflow.ellipsis),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
+            if (!android)
+              OutlinedButton.icon(
+                  onPressed: () => showPairingDialog(context, state),
+                  icon: const Icon(Icons.qr_code_2_rounded),
+                  label: const Text('本机配对码')),
             if (state.deviceStore.devices.isEmpty)
               Text('暂无已配对设备', style: TextStyle(color: context.subtle))
             else
@@ -337,22 +342,41 @@ class _SettingsPageState extends State<SettingsPage>
                 builder: (context, family, _) => _Row(
                   icon: Icons.font_download_outlined,
                   title: '字体',
-                  trailing: DropdownButton<String?>(
-                    value: fontChoices.any((c) => c.family == family)
-                        ? family
-                        : null,
-                    underline: const SizedBox.shrink(),
-                    borderRadius: BorderRadius.circular(14),
-                    items: [
-                      for (final choice in fontChoices)
-                        DropdownMenuItem<String?>(
-                          value: choice.family,
-                          child: Text(choice.label,
-                              style: TextStyle(fontFamily: choice.family)),
-                        ),
-                    ],
-                    onChanged: (value) => unawaited(state.setFontFamily(value)),
-                  ),
+                  trailing: Padding(
+                      padding: EdgeInsets.only(right: android ? 48 : 0),
+                      child: DropdownButton<String?>(
+                        alignment: AlignmentDirectional.centerEnd,
+                        selectedItemBuilder: (_) => [
+                          for (final choice in fontChoices)
+                            SizedBox(
+                                width: 90,
+                                child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: Text(
+                                        choice.label
+                                            .replaceAll('（默认）', '')
+                                            .trim(),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontFamily: choice.family)))),
+                        ],
+                        value: fontChoices.any((c) => c.family == family)
+                            ? family
+                            : null,
+                        underline: const SizedBox.shrink(),
+                        borderRadius: BorderRadius.circular(14),
+                        items: [
+                          for (final choice in fontChoices)
+                            DropdownMenuItem<String?>(
+                              value: choice.family,
+                              child: Text(choice.label,
+                                  style: TextStyle(fontFamily: choice.family)),
+                            ),
+                        ],
+                        onChanged: (value) =>
+                            unawaited(state.setFontFamily(value)),
+                      )),
                 ),
               ),
               _Row(

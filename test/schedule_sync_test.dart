@@ -1,3 +1,5 @@
+import 'package:local_file_drop/services/any_remote.dart';
+import 'package:local_file_drop/services/any_harness.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -118,6 +120,14 @@ void main() {
     DiscoveredDevice? endpointForC; // C → A
 
     final managerA = TransferManager(
+      onAnyTask: (channel, data) => serveAnyTask(channel, data,
+          (prompt, effort, token, delta, tool, ask) async {
+        token.onThought?.call('处理中');
+        tool('file_read');
+        final ok = await ask('读取示例？');
+        delta(ok ? '已许可' : '已拒绝');
+        return '结束';
+      }),
       identity: idA,
       gateway: _SyncGateway(Directory(p.join(temp.path, 'a'))),
       deviceStore: deviceStoreA,
@@ -188,6 +198,21 @@ void main() {
       }
     });
 
+    final route = await managerB.openAnyChannel(idA.id);
+    final events = <String>[];
+    final answer = await sendAnyTask(
+        route!,
+        '测试',
+        'medium',
+        AnyCancellation()..onThought = events.add,
+        events.add,
+        events.add, (s) async {
+      events.add(s);
+      return false;
+    });
+    expect(answer, '已拒绝');
+    expect(events, ['处理中', 'file_read', '读取示例？', '已拒绝']);
+    expect(await managerA.openAnyChannel(idB.id), isNull);
     // ── 1. Android（B）导入 → Windows（A）同步查看 ──
     await storeB.importText(_androidSample);
     expect(storeB.courses.map((c) => c.name).toList(), ['移动开发', '编译原理']);
@@ -252,6 +277,13 @@ void main() {
     expect(storeC.courses.map((c) => c.name).toList(), ['B 离线修改版', 'B 的第二门课']);
     expect(storeC.revision, storeA.revision);
     expect(storeC.isSyncedWith(idA.id), isTrue);
+
+    await storeA.importText(
+        '''{"semester":{"name":"测试","startMonday":"2026-08-31","totalWeeks":20},"courses":[{"name":"周次测试","weekday":5,"start":510,"end":605,"weeks":[17]}],"practices":["实训"]}''');
+    expect(await _sync(managerA, storeA, idB.id), isTrue);
+    expect(storeB.semester?.startMonday, DateTime(2026, 8, 31));
+    expect(storeB.practices, ['实训']);
+    expect(storeB.courses.single.weeks, [17]);
 
     // ── 6. 离线查看：同步结果都在各自本地存储里，网络端点撤掉也照样读 ──
     endpointForA = null;

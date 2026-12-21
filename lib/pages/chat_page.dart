@@ -146,6 +146,7 @@ class _ChatPageState extends State<ChatPage> {
     _inputController.clear();
     if (_draftKey.isNotEmpty) widget.appState.draftStore.clear(_draftKey);
     try {
+      _scrollToBottom();
       await widget.appState.chatStore.sendText(device, text);
     } catch (error) {
       if (mounted) {
@@ -166,8 +167,8 @@ class _ChatPageState extends State<ChatPage> {
     final items =
         images ? await gateway.pickImages() : await gateway.pickFiles();
     if (items.isEmpty) return;
-    await widget.appState.chatStore.sendFiles(device, items);
     _scrollToBottom();
+    await widget.appState.chatStore.sendFiles(device, items);
   }
 
   bool _canCopy(ChatMessage message) => (message.textContent ?? '').isNotEmpty;
