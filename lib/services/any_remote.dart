@@ -26,6 +26,11 @@ Future<String> sendAnyTask(
         case 'anyText':
           text.write(value);
           delta(value);
+        case 'anyUsage':
+          final pair = value.split(',');
+          if (pair.length == 2) {
+            token.onUsage?.call(int.parse(pair.first), int.parse(pair.last));
+          }
         case 'anyThought':
           token.onThought?.call(value);
         case 'anyTool':
@@ -96,6 +101,7 @@ Future<void> serveAnyTask(
   }
 
   unawaited(decisions());
+  token.onUsage = (total, output) => send('anyUsage', '$total,$output');
   token.onThought = (s) => send('anyThought', s);
   try {
     final answer = await run(prompt, data['effort'] as String? ?? 'auto', token,

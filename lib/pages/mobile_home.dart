@@ -93,7 +93,7 @@ class _MobileHomeState extends State<MobileHome> {
                         greeting: _greeting(),
                         onOpenSettings: () => setState(() => _tab = 2),
                       ),
-                      AiAssistantPage(appState: appState, embedded: true),
+                      AiAssistantPage(appState: appState, embedded: true, visible:_tab==1),
                       SettingsPage(appState: appState),
                     ],
                   ),

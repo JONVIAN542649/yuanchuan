@@ -1,11 +1,12 @@
 import 'dart:async';
+import '../services/work_tools.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show ImageFilter;
 import 'dart:typed_data' show BytesBuilder;
 
 // ignore: deprecated_member_use
-import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'work_markdown.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -32,23 +33,245 @@ class AiAssistantPage extends StatefulWidget {
   const AiAssistantPage({
     required this.appState,
     this.embedded = false,
+    this.visible = true,
     this.onBack,
     super.key,
   });
 
   final AppState appState;
-  final bool embedded;
+  final bool embedded, visible;
   final VoidCallback? onBack;
 
   @override
   State<AiAssistantPage> createState() => _AiAssistantPageState();
 }
 
-class _AiAssistantPageState extends State<AiAssistantPage> {
+class _AiAssistantPageState extends State<AiAssistantPage>
+    with WidgetsBindingObserver {
+  int _modeEpoch = 0, _syncEpoch = 0;
+  bool _inSettings = false;
+  Timer? _modeDebounce;
+  Timer? _pulse, _fade;
+  bool _running = false,
+      _connected = false,
+      _synced = false,
+      _foreground = true;
+  String? _syncTarget;
+  void _stopSync() {
+    _syncEpoch++;
+    _pulse?.cancel();
+    _fade?.cancel();
+    if (_running) widget.appState.transferManager.stopWorkSync();
+    _running = false;
+    _connected = false;
+    _synced = false;
+    _syncTarget = null;
+  }
+
+  void _startSync() {
+    _stopSync();
+    if (_inSettings ||
+        !Platform.isAndroid ||
+        !widget.visible ||
+        !_workMode ||
+        !_foreground ||
+        !_activeSessionId.startsWith('work-')) {
+      return;
+    }
+    final epoch = _syncEpoch;
+    Future<void> tick() async {
+      if (!mounted || epoch != _syncEpoch || _running) return;
+      final peers = widget.appState.onlineDevices
+          .where((d) => d.device.platform.toLowerCase() == 'windows')
+          .toList();
+      _syncTarget ??=
+          _computer ?? (peers.length == 1 ? peers.first.device.id : null);
+      bool? result;
+      if (_syncTarget != null && peers.any((d) => d.device.id == _syncTarget)) {
+        _running = true;
+        result = await widget.appState.transferManager
+            .syncWork(_syncTarget!, _activeSessionId);
+        if (!mounted || epoch != _syncEpoch) return;
+        if (result != null) {
+          for (final id in _sessions.pendingWork.keys
+              .where((id) => id != _activeSessionId)) {
+            final pushed = await widget.appState.transferManager
+                .syncWork(_syncTarget!, id, uploadOnly: true);
+            if (!mounted || epoch != _syncEpoch) return;
+            if (pushed == true) result = true;
+          }
+        }
+        _running = false;
+        if (!_busy && _sessions.sessionById(_activeSessionId) == null) {
+          await _selectWork(_sessions.workSessions.firstOrNull?.id);
+          return;
+        }
+      }
+      if (result == true || (!_connected && result != null)) {
+        _fade?.cancel();
+        setState(() {
+          _connected = true;
+          _synced = true;
+        });
+        _fade = Timer(const Duration(milliseconds: 1500), () {
+          if (mounted) setState(() => _synced = false);
+        });
+      } else if (result == null && _connected) {
+        setState(() => _connected = false);
+      }
+    }
+
+    unawaited(tick());
+    _pulse = Timer.periodic(const Duration(seconds: 2), (_) => tick());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _startSync();
+  }
+
+  @override
+  void didUpdateWidget(AiAssistantPage old) {
+    super.didUpdateWidget(old);
+    if (old.visible != widget.visible) _startSync();
+  }
+
   final _executing = <String>{};
   final _input = TextEditingController();
   // T51 修复：发完一条消息后输入框原来没有任何回焦逻辑，必须用户自己再点一下才能继续打字。
-  final _inputFocus = FocusNode();
+  late final _inputFocus = FocusNode(onKeyEvent: _handleKey);
+  int _selectedSkill = 0;
+  final _skillScroll = ScrollController();
+  List<String> get _matches {
+    final value = _input.text;
+    if (!RegExp(r'^/[\w-]*$').hasMatch(value)) return [];
+    return _config.skills.keys
+        .where((k) => k.contains(value.substring(1).toLowerCase()))
+        .toList();
+  }
+
+  void _applySkill(String key) {
+    final text = '/$key ';
+    _input.value = TextEditingValue(
+        text: text, selection: TextSelection.collapsed(offset: text.length));
+    widget.appState.draftStore.write(_draftKey, text);
+    _inputFocus.requestFocus();
+    setState(() => _selectedSkill = 0);
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent e) {
+    if (e is! KeyDownEvent ||
+        _input.value.composing.isValid && !_input.value.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    final key = e.logicalKey;
+    final enter = key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter;
+    final choices = _matches;
+    if (choices.isNotEmpty && !HardwareKeyboard.instance.isShiftPressed) {
+      if (key == LogicalKeyboardKey.arrowDown ||
+          key == LogicalKeyboardKey.arrowUp) {
+        setState(() => _selectedSkill =
+            (_selectedSkill + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)) %
+                choices.length);
+        if (_skillScroll.hasClients) {
+          _skillScroll.jumpTo((_selectedSkill * 40.0)
+              .clamp(0.0, _skillScroll.position.maxScrollExtent));
+        }
+        return KeyEventResult.handled;
+      }
+      if (enter || key == LogicalKeyboardKey.tab) {
+        _applySkill(choices[_selectedSkill % choices.length]);
+        return KeyEventResult.handled;
+      }
+    }
+    final kb = HardwareKeyboard.instance;
+    if (enter &&
+        _desktopLayout &&
+        !kb.isShiftPressed &&
+        !kb.isControlPressed &&
+        !kb.isAltPressed &&
+        !kb.isMetaPressed) {
+      unawaited(_send());
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Future<void> _shortcutNew() async {
+    if (_busy) return;
+    final needsSession = _workMode || _sessions.workSessions.isNotEmpty;
+    if (!_workMode) {
+      await _switchMode(true);
+      if (!mounted || !_workMode) return;
+    }
+    if (needsSession) await _newWorkSession();
+    if (mounted) _inputFocus.requestFocus();
+  }
+
+  Widget _telemetry(int input) => ValueListenableBuilder<int>(
+      valueListenable: _paint,
+      builder: (context, tick, _) {
+        final exact = _reportedTokens != null && _input.text.isEmpty;
+        final prefix = exact ? '' : '估算 ';
+        final approx = _reportedOut == null ? '≈' : '';
+        final used = (_reportedTokens ?? (input + (_busy ? _outTokens : 0))) +
+            estimateTokens(_input.text);
+        final ratio = (used / _config.contextLimit).clamp(0.0, 1.0);
+        final rate = _writing.elapsedMilliseconds < 100
+            ? 0
+            : ((_reportedOut ?? _outTokens) *
+                    1000 /
+                    _writing.elapsedMilliseconds)
+                .round();
+        final color = ratio >= .85
+            ? const Color(0xffd26962)
+            : ratio >= .65
+                ? const Color(0xffc28d42)
+                : context.subtle;
+        return Tooltip(
+            triggerMode: TooltipTriggerMode.tap,
+            message:
+                '$prefix$used / ${_config.contextLimit} tokens · 剩余 ${((1 - ratio) * 100).round()}% · $approx$rate tok/s',
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Text('$approx$rate tok/s',
+                  style: TextStyle(fontSize: 10, color: context.subtle)),
+              const SizedBox(width: 4),
+              SizedBox.square(
+                  dimension: 24,
+                  child: Stack(alignment: Alignment.center, children: [
+                    CircularProgressIndicator(
+                        value: ratio,
+                        strokeWidth: 2,
+                        color: color,
+                        backgroundColor: context.line),
+                    Text('${(ratio * 100).round()}%',
+                        style: TextStyle(color: color, fontSize: 8))
+                  ])),
+              const SizedBox(width: 6)
+            ]));
+      });
+  Widget _access() => PopupMenuButton<String>(
+      tooltip: '访问权限',
+      enabled: _desktopLayout,
+      initialValue: _config.access,
+      onSelected: (v) async {
+        _config.access = v;
+        await _config.updateWorkSettings();
+      },
+      itemBuilder: (_) => [
+            for (final k in ['完全访问', '部分访问', '始终询问'])
+              PopupMenuItem(value: k, child: Text(k))
+          ],
+      child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+          decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(30),
+              border: Border.all(color: context.line)),
+          child: Text(_desktopLayout ? _config.access : '完全访问',
+              style: const TextStyle(fontSize: 11))));
+
   // T51 修复：聊天消息列表原来没用 SmoothScrollController，鼠标滚轮会一格一格硬跳。
   final _chatScroll = SmoothScrollController();
 
@@ -83,7 +306,26 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
           title: Text(s)));
   bool _following = true;
   final _paint = ValueNotifier<int>(0);
-  final _thoughts = <String, String>{};
+  final _manualExpandedIds = <String>{};
+  final _thinking = Stopwatch(), _writing = Stopwatch();
+  int? _reportedTokens, _reportedOut;
+  int _outTokens = 0;
+  void _clearMeter() {
+    _reportedTokens = null;
+    _reportedOut = null;
+    _outTokens = 0;
+    _writing
+      ..stop()
+      ..reset();
+  }
+
+  void _recordDelta(String delta) {
+    _thinking.stop();
+    _writing.start();
+    _streamingText += delta;
+    _outTokens = estimateTokens(_streamingText);
+  }
+
   String _thought = '', _shown = '';
   int? _frame;
   void _cancelFrame() {
@@ -113,15 +355,26 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     });
   }
 
-  Widget _reasoning(String text, bool active, [String? id]) => ExpansionTile(
+  Widget _reasoning(String text, bool active, [String? id, int ms = 0]) =>
+      ExpansionTile(
+          onExpansionChanged: (expanded) {
+            if (id != null) {
+              if (expanded) {
+                _manualExpandedIds.add(id);
+              } else {
+                _manualExpandedIds.remove(id);
+              }
+            }
+          },
           key: ValueKey(id ?? "active-thought"),
-          initiallyExpanded: active,
+          initiallyExpanded: active || _manualExpandedIds.contains(id),
           tilePadding: EdgeInsets.zero,
           minTileHeight: 42,
           title: Row(children: [
             _InfinityMark(animated: active),
             const SizedBox(width: 8),
-            Text(active ? '思考中' : '思考过程', style: const TextStyle(fontSize: 13))
+            Text(active ? '思考中' : '思考过程 · ${(ms / 1000).toStringAsFixed(1)}s',
+                style: const TextStyle(fontSize: 13))
           ]),
           children: [
             Align(
@@ -139,6 +392,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     return AnyHarness(
         cancellation: token,
         desktopTools: Platform.isWindows,
+        policy: _config,
         autoExecute: _config.autoExecute,
         directEdits: true,
         completion: widget.appState.anyCompletion ??
@@ -158,7 +412,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     });
     if (text.isNotEmpty || _thought.isNotEmpty || _toolEvents.isNotEmpty) {
       final stoppedId = 'stopped-${DateTime.now().microsecondsSinceEpoch}';
-      if (_thought.isNotEmpty) _thoughts[stoppedId] = _thought;
+      _thinking.stop();
+      _writing.stop();
       if (_toolEvents.isNotEmpty) {
         _toolHistory[stoppedId] = List.of(_toolEvents);
       }
@@ -166,6 +421,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
           _activeSessionId,
           AnyChatMessage(
               id: stoppedId,
+              thought: _thought,
+              thoughtMs: _thinking.elapsedMilliseconds,
               role: 'assistant',
               content: text.isEmpty ? '已停止' : text,
               timestamp: DateTime.now()));
@@ -320,6 +577,10 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _foreground =
+        (WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed) ==
+            AppLifecycleState.resumed;
     _chatScroll.addListener(_trackPosition);
     _restoreDraft();
     if (_config.workMode) {
@@ -329,6 +590,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       } else {
         _activeSessionId = last.id;
         _workMode = true;
+        _startSync();
         _restoreDraft();
         _follow();
       }
@@ -339,10 +601,14 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
 
   @override
   void dispose() {
+    _modeDebounce?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _stopSync();
     _cancel?.stop();
     _cancelFrame();
     unawaited(widget.appState.draftStore.flush());
     _input.dispose();
+    _skillScroll.dispose();
     _inputFocus.dispose();
     _paint.dispose();
     _chatScroll.removeListener(_trackPosition);
@@ -362,12 +628,16 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
 
   Future<void> _newWorkSession() async {
     if (_busy) return;
-    await widget.appState.draftStore.flush();
+    final epoch = ++_modeEpoch;
+    unawaited(widget.appState.draftStore.flush());
     final created = await _sessions.createWorkSession();
-    if (!mounted) return;
+    if (!mounted || epoch != _modeEpoch) return;
+    unawaited(_config.setWorkMode(true));
     setState(() {
       _workMode = true;
+      _clearMeter();
       _activeSessionId = created.id;
+      _startSync();
       _attachments.clear();
       _overrideModel = null;
     });
@@ -456,6 +726,17 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
             isImage: true,
           );
           if (mounted) setState(() => _attachments.add(attachment));
+        } else if (officeTypes.contains(ext)) {
+          final bytes = await _readAttachmentBytes(item, 8 * 1024 * 1024);
+          final body = documentText(ext, bytes);
+          if (body.trim().isEmpty) throw const FormatException('未提取到文档正文');
+          if (mounted) {
+            setState(() => _attachments.add(AnyAttachment(
+                name: item.name,
+                text: body.length > 40000
+                    ? '${body.substring(0, 40000)}…（已截断）'
+                    : body)));
+          }
         } else if (_textExtensions.contains(ext) || item.isText) {
           final bytes = await _readAttachmentBytes(item, 512 * 1024);
           var text = utf8.decode(bytes, allowMalformed: true);
@@ -483,23 +764,28 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
 
   Future<void> _switchMode(bool workMode) async {
     if (_busy || _workMode == workMode) return;
-    await widget.appState.draftStore.flush();
-    await _config.setWorkMode(workMode);
-    if (!mounted) return;
-    _overrideModel = null;
-    _attachments.clear();
+    final epoch = ++_modeEpoch;
+    _modeDebounce?.cancel();
+    _stopSync();
+    final last = workMode ? _sessions.workSessions.firstOrNull : null;
+    setState(() {
+      _overrideModel = null;
+      _attachments.clear();
+      _clearMeter();
+      _workMode = workMode;
+      _activeSessionId =
+          workMode ? last?.id ?? 'pending' : AnySessionStore.assistantId;
+    });
+    unawaited(widget.appState.draftStore.flush());
+    unawaited(_config.setWorkMode(workMode));
+    if (workMode && last == null) {
+      final created = await _sessions.createWorkSession();
+      if (!mounted || epoch != _modeEpoch) return;
+      setState(() => _activeSessionId = created.id);
+    }
     if (workMode) {
-      final created = _sessions.workSessions.firstOrNull ??
-          await _sessions.createWorkSession();
-      if (!mounted) return;
-      setState(() {
-        _workMode = true;
-        _activeSessionId = created.id;
-      });
-    } else {
-      setState(() {
-        _workMode = false;
-        _activeSessionId = AnySessionStore.assistantId;
+      _modeDebounce = Timer(const Duration(milliseconds: 110), () {
+        if (mounted && epoch == _modeEpoch) _startSync();
       });
     }
     _restoreDraft();
@@ -523,10 +809,15 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       await _newWorkSession();
       return;
     }
+    final epoch = ++_modeEpoch;
     await widget.appState.draftStore.flush();
-    if (!mounted || _sessions.sessionById(id) == null) return;
+    if (!mounted || epoch != _modeEpoch || _sessions.sessionById(id) == null) {
+      return;
+    }
     setState(() {
+      _clearMeter();
       _activeSessionId = id;
+      _startSync();
       _overrideModel = null;
       _attachments.clear();
       _following = true;
@@ -565,8 +856,10 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     }
   }
 
-  void _openSettings() {
-    Navigator.of(context).push(
+  Future<void> _openSettings() async {
+    _inSettings = true;
+    _stopSync();
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => AnySettingsPage(
           configStore: _config,
@@ -574,6 +867,10 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         ),
       ),
     );
+    if (mounted) {
+      _inSettings = false;
+      _startSync();
+    }
   }
 
   (AnyProvider, String)? _currentModel() {
@@ -604,7 +901,11 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
 
   Future<void> _send() async {
     final text = _input.text.trim();
-    if (_busy || (text.isEmpty && _attachments.isEmpty)) return;
+    if (_activeSessionId == 'pending' ||
+        _busy ||
+        (text.isEmpty && _attachments.isEmpty)) {
+      return;
+    }
     final resolved = _currentModel();
     final sessionId =
         _workMode ? _activeSessionId : AnySessionStore.assistantId;
@@ -615,9 +916,16 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     // T51 修复：清空输入框后立刻把焦点带回去，不用再手动点一下才能继续打字。
     _inputFocus.requestFocus();
     final token = _cancel = AnyCancellation();
+    token.onUsage = (total, out) {
+      if (!mounted || token.stopped) return;
+      _reportedTokens = total;
+      _reportedOut = out;
+      _paint.value++;
+    };
     token.onThought = (s) {
       if (!mounted || token.stopped) return;
-      _thought += s;
+      _thinking.start();
+      _thought = readableThought(_thought + s);
       _drawNext();
     };
     _following = true;
@@ -626,6 +934,13 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       _toolEvents.clear();
       _attachments.clear();
       _busy = true;
+      _thinking
+        ..stop()
+        ..reset();
+      _writing
+        ..stop()
+        ..reset();
+      _clearMeter();
       _shown = _streamingText = _thought = '';
     });
     _follow();
@@ -660,7 +975,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       final target = _computer;
       void delta(String s) {
         if (!mounted || token.stopped) return;
-        _streamingText += s;
+        _recordDelta(s);
         _drawNext();
       }
 
@@ -677,7 +992,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         tool('含图片的对话使用本机模型');
       }
       final task = [
-        text,
+        _config.expandSkill(text),
         for (final a in attachments)
           if (a.text != null) '附件 · ${a.name}\n${a.text}'
       ].join('\n');
@@ -736,6 +1051,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
             context: _toolContext,
             token: token,
             ask: (s) => app.confirmAny('允许电脑操作？', s),
+            config: _config,
             auto: _config.autoExecute,
             delta: delta,
             tool: tool);
@@ -748,19 +1064,20 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
               assistantName: _config.assistantName,
               workMode: _workMode,
               history: prior,
-              userText: text,
+              userText: _config.expandSkill(text),
               ctx: _toolContext,
               reasoningEffort: _config.reasoningEffort,
               attachments: attachments,
               onDelta: (delta) {
                 if (!mounted || token.stopped) return;
-                _streamingText += delta;
+                _recordDelta(delta);
                 _drawNext();
               },
             );
       if (token.stopped || !mounted) return;
       final id = 'a-${DateTime.now().microsecondsSinceEpoch}';
-      if (_thought.isNotEmpty) _thoughts[id] = _thought;
+      _writing.stop();
+      _thinking.stop();
       if (_toolEvents.isNotEmpty) _toolHistory[id] = List.of(_toolEvents);
       await _sessions.appendMessage(
         sessionId,
@@ -768,6 +1085,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
           id: id,
           role: 'assistant',
           content: result.content,
+          thought: _thought,
+          thoughtMs: _thinking.elapsedMilliseconds,
           timestamp: DateTime.now(),
           evidence: result.evidence,
           pendingActions: result.pendingActions,
@@ -790,6 +1109,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         _cancel = null;
         _follow();
         setState(() {
+          _writing.stop();
+          _thinking.stop();
           _busy = false;
           _streamingText = '';
         });
@@ -873,9 +1194,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
         final name = _config.assistantName;
         final sessionId =
             _workMode ? _activeSessionId : AnySessionStore.assistantId;
-        final session =
-            _sessions.sessionById(sessionId) ?? _sessions.assistantSession;
-        final messages = session.messages;
+        final messages = _sessions.sessionById(sessionId)?.messages ??
+            const <AnyChatMessage>[];
 
         final resolved = _currentModel();
 
@@ -911,8 +1231,10 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                             icon: Icon(_computer == null
                                 ? Icons.smartphone
                                 : Icons.desktop_windows_outlined),
-                            onSelected: (s) => setState(
-                                () => _computer = s.isEmpty ? null : s),
+                            onSelected: (s) => setState(() {
+                                  _computer = s.isEmpty ? null : s;
+                                  _startSync();
+                                }),
                             itemBuilder: (_) => [
                                   CheckedPopupMenuItem(
                                       value: '',
@@ -991,6 +1313,16 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
               child: Column(
                 children: [
                   header,
+                  if (_workMode && Platform.isAndroid)
+                    AnimatedSize(
+                        duration: const Duration(milliseconds: 180),
+                        child: AnimatedOpacity(
+                            duration: const Duration(milliseconds: 220),
+                            opacity: _synced || !_connected ? 1 : 0,
+                            child: Text(
+                                !_connected ? '电脑未连接，当前展示本地缓存' : '工作对话已同步',
+                                style: TextStyle(
+                                    color: context.subtle, fontSize: 11)))),
                   Divider(height: 1, color: context.line),
                   Expanded(
                     child: messages.isEmpty && !_busy
@@ -1053,9 +1385,9 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                       for (final event in _toolHistory[m.id] ??
                                           const <String>[])
                                         _toolCard(event),
-                                      if (_thoughts.containsKey(m.id))
-                                        _reasoning(
-                                            _thoughts[m.id]!, false, m.id),
+                                      if (m.thought.isNotEmpty)
+                                        _reasoning(readableThought(m.thought),
+                                            false, m.id, m.thoughtMs),
                                       _MessageBubble(
                                         key: ValueKey(m.id),
                                         onAction: _busy
@@ -1162,15 +1494,41 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                 ],
                               ),
                             ),
+                          if (_matches.isNotEmpty)
+                            SizedBox(
+                                height:
+                                    (_matches.length * 40.0).clamp(40.0, 160.0),
+                                child: ListView.builder(
+                                    controller: _skillScroll,
+                                    itemCount: _matches.length,
+                                    itemExtent: 40,
+                                    itemBuilder: (context, i) {
+                                      final key = _matches[i];
+                                      return InkWell(
+                                          onTap: () => _applySkill(key),
+                                          child: Container(
+                                              alignment: Alignment.centerLeft,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 12),
+                                              color: i == _selectedSkill
+                                                  ? context.chip
+                                                  : null,
+                                              child: Text('/$key')));
+                                    })),
                           TextField(
                               controller: _input,
                               focusNode: _inputFocus,
                               minLines: 2,
-                              maxLines: 4,
-                              onChanged: (v) => widget.appState.draftStore
-                                  .write(_draftKey, v),
+                              maxLines: 6,
+                              onChanged: (v) {
+                                widget.appState.draftStore.write(_draftKey, v);
+                                setState(() => _selectedSkill = 0);
+                              },
                               onSubmitted: (_) => _send(),
-                              textInputAction: TextInputAction.send,
+                              textInputAction: _desktopLayout
+                                  ? TextInputAction.newline
+                                  : TextInputAction.send,
                               decoration: InputDecoration(
                                   hintText: '与 $name 对话',
                                   filled: false,
@@ -1192,24 +1550,44 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                                       PopupMenuItem(
                                           value: false, child: Text('发送文件'))
                                     ]),
-                            Expanded(
+                            if (_workMode) ...[
+                              if (MediaQuery.sizeOf(context).width > 560)
+                                const Spacer(),
+                              _telemetry(messages.reversed.take(10).fold<int>(
+                                  0, (n, m) => n + estimateTokens(m.content))),
+                              _access(),
+                              const SizedBox(width: 4)
+                            ],
+                            Flexible(
+                                fit: _workMode &&
+                                        MediaQuery.sizeOf(context).width > 560
+                                    ? FlexFit.loose
+                                    : FlexFit.tight,
                                 child: Align(
-                                    alignment: Alignment.centerRight,
+                                    widthFactor: _workMode ? 1 : null,
+                                    alignment: _workMode
+                                        ? Alignment.centerLeft
+                                        : Alignment.centerRight,
                                     child: Builder(
                                         builder: (anchor) => TextButton(
                                             style: TextButton.styleFrom(
                                                 foregroundColor: context.ink,
                                                 backgroundColor: context.chip,
-                                                minimumSize: const Size(48, 38),
+                                                padding: const EdgeInsets.symmetric(
+                                                    horizontal: 6),
+                                                minimumSize: const Size(38, 38),
                                                 shape: const StadiumBorder()),
                                             onPressed: _busy
                                                 ? null
                                                 : () => _chooseModel(anchor),
                                             child: Text(
-                                                '${resolved == null ? "选择模型" : _config.modelDisplayName(resolved.$2)} · ${_config.reasoningLabel}',
+                                                _workMode && MediaQuery.sizeOf(context).width <= 400
+                                                    ? (resolved == null
+                                                        ? '模型'
+                                                        : _config.modelDisplayName(resolved.$2))
+                                                    : '${resolved == null ? "选择模型" : _config.modelDisplayName(resolved.$2)} · ${_config.reasoningLabel}',
                                                 maxLines: 1,
-                                                overflow:
-                                                    TextOverflow.ellipsis))))),
+                                                overflow: TextOverflow.ellipsis))))),
                             const SizedBox(width: 6),
                             IconButton.filled(
                                 tooltip: _busy ? '停止' : '发送',
@@ -1234,24 +1612,34 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
             delete: _deleteWork);
         if (_desktopLayout) {
           final open = _workMode && _sessions.expanded;
-          final layout = LayoutBuilder(builder: (context, box) {
-            final width = (box.maxWidth * .31).clamp(194.0, 270.0);
-            return Row(children: [
-              AnimatedContainer(
-                  duration: MediaQuery.disableAnimationsOf(context)
-                      ? Duration.zero
-                      : const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  width: open ? width : 0,
-                  child: ClipRect(
-                      child: OverflowBox(
-                          alignment: Alignment.centerLeft,
-                          minWidth: width,
-                          maxWidth: width,
-                          child: open ? side : const SizedBox.shrink()))),
-              Expanded(child: body)
-            ]);
-          });
+          final layout = CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.keyN, control: true):
+                    _shortcutNew,
+                const SingleActivator(LogicalKeyboardKey.keyN, meta: true):
+                    _shortcutNew,
+              },
+              child: Focus(
+                  autofocus: true,
+                  child: LayoutBuilder(builder: (context, box) {
+                    final width = (box.maxWidth * .31).clamp(194.0, 270.0);
+                    return Row(children: [
+                      AnimatedContainer(
+                          duration: MediaQuery.disableAnimationsOf(context)
+                              ? Duration.zero
+                              : const Duration(milliseconds: 180),
+                          curve: Curves.easeOutCubic,
+                          width: open ? width : 0,
+                          child: ClipRect(
+                              child: OverflowBox(
+                                  alignment: Alignment.centerLeft,
+                                  minWidth: width,
+                                  maxWidth: width,
+                                  child:
+                                      open ? side : const SizedBox.shrink()))),
+                      Expanded(child: body)
+                    ]);
+                  })));
           if (widget.embedded) return layout;
           return Scaffold(backgroundColor: context.canvas, body: layout);
         }
@@ -1344,10 +1732,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (!mine)
-                      MarkdownBody(
-                          data: widget.content,
-                          selectable: true,
-                          imageBuilder: (uri, title, alt) => Text(alt ?? '图片'))
+                      WorkMarkdown(widget.content)
                     else
                       SelectableText(
                         widget.content,

@@ -251,6 +251,27 @@ void main() {
     expect(await managerB.syncAssistantHistory(idA.id), isTrue);
     expect(chatA.assistantSession.messages, isEmpty);
     expect(chatA.workSessions.single.messages.single.content, 'local only');
+    if (Platform.isWindows) {
+      final current = await chatB.createWorkSession();
+      expect(await managerB.syncWork(idA.id, current.id), true);
+      expect(chatB.sessionById(work.id)!.messages, isEmpty);
+      await chatB.appendMessage(
+          work.id,
+          AnyChatMessage(
+              id: 'mobile',
+              role: 'user',
+              content: 'phone',
+              timestamp: sentAt.add(const Duration(seconds: 1))));
+      expect(await managerB.syncWork(idA.id, work.id), true);
+      for (final store in [chatA, chatB]) {
+        expect(store.sessionById(work.id)!.messages.map((m) => m.id),
+            ['private', 'mobile']);
+        expect(store.assistantSession.messages, isEmpty);
+      }
+      expect(await managerB.syncWork(idA.id, work.id), false);
+      expect(
+          await managerB.syncWork(idA.id, AnySessionStore.assistantId), isNull);
+    }
     // ── 1. Android（B）导入 → Windows（A）同步查看 ──
     await storeB.importText(_androidSample);
     expect(storeB.courses.map((c) => c.name).toList(), ['移动开发', '编译原理']);

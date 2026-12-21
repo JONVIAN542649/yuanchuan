@@ -217,7 +217,7 @@ class AppState extends ChangeNotifier {
         final auto = anyConfig.autoExecute;
         if (!await confirmAny(
           '来自「${peer.name}」的工作请求',
-          '使用电脑模型，课表与待办可直接编辑。${auto ? "已开启自动执行，允许文件操作和 PowerShell。" : "文件操作和 PowerShell 仍需逐次确认。"}\n\n$prompt',
+          '使用电脑模型，课表与待办可直接编辑。${auto ? "已开启自动执行，允许文件操作和 PowerShell。" : "按电脑访问权限设置执行。"}\n\n$prompt',
         )) {
           throw StateError('未授权');
         }
@@ -237,12 +237,12 @@ class AppState extends ChangeNotifier {
             memoryStore: anyMemory,
             searchConfig: anyConfig.search,
             scheduleStore: scheduleStore,
-            workspaceDir: anyWorkspaceDir,
+            chatStore:maybeChatStore, sendToPeer:sendTextByPeerQuery,workspaceDir: anyWorkspaceDir,
           ),
           token: token,
           ask: (s) async =>
               await ask(s) && !token.stopped && await confirmAny('允许远程操作？', s),
-          auto: auto,
+          config:anyConfig,auto: auto,
           delta: delta,
           tool: tool,
         );

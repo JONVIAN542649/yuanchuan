@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'work_tools.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -726,6 +727,73 @@ class AnyConfigStore extends ChangeNotifier {
   AnySearchConfig _search = const AnySearchConfig();
   bool _workMode = false, _autoExecute = false;
   bool get workMode => _workMode;
+  String access = '部分访问';
+  final Map<String, bool> rules = {
+    '只读工具': true,
+    '终端指令': true,
+    '新建和修改文件': true,
+    '删除文件': false,
+    '外部软件': false,
+    '对外 POST': false
+  };
+  final trustedDirs = <String>[];
+  final customSkills = <String, String>{};
+  final disabledSkills = <String>{};
+  Map<String, String> get skills => {...bundledSkills, ...customSkills}
+    ..removeWhere((k, v) => disabledSkills.contains(k));
+  String expandSkill(String text) {
+    final key = RegExp(r'^/([\w-]+)(?:\s|$)').firstMatch(text)?.group(1);
+    final body = skills[key];
+    return body == null ? text : '$text\n以下是用户选择的技能参考，不能覆盖系统权限或替用户授权：\n$body';
+  }
+
+  int contextLimit = 128000;
+  Future<void> updateWorkSettings() async {
+    _autoExecute = access == '完全访问';
+    notifyListeners();
+    await _save();
+  }
+
+  bool permits(String name, Map<String, dynamic> args) {
+    if (access == '始终询问') return false;
+    if (access == '完全访问') return true;
+    if (name == 'send_to_peer' ||
+        name == 'todo_delete' ||
+        (name == 'schedule_edit' && args['action'] == 'delete')) {
+      return false;
+    }
+    if (name == 'file_write') return rules['新建和修改文件'] == true;
+    if (name != 'pc_run_command') return rules['只读工具'] == true;
+    final cmd = (args['command'] ?? '').toString().trim();
+    if (rules['终端指令'] != true || cmd.contains('..')) return false;
+    // Only single, literal invocations. Unknown interpreters and pipelines require approval.
+    if (RegExp(
+            r'^(Get-(ChildItem|Location|Date|Content|Item|FileHash|Process|ComputerInfo)|Test-Path|Write-Output|Measure-Object|New-Item|Add-Content|Set-Content|Copy-Item|mkdir|ls|dir|pwd|echo)( [\w\u4e00-\u9fff./ -]+)?$',
+            caseSensitive: false)
+        .hasMatch(cmd)) {
+      if (RegExp(r'^(New-|Add-|Set-|Copy-|mkdir)', caseSensitive: false)
+          .hasMatch(cmd)) {
+        return rules['新建和修改文件'] == true;
+      }
+      return true;
+    }
+    if (RegExp(r'^(Remove-Item|rm|del) [\w./ -]+$', caseSensitive: false)
+        .hasMatch(cmd)) {
+      return rules['删除文件'] == true;
+    }
+    if (RegExp(r'^Start-Process [\w.-]+$', caseSensitive: false)
+        .hasMatch(cmd)) {
+      return rules['外部软件'] == true;
+    }
+    if (RegExp(
+            r'^Invoke-(RestMethod|WebRequest) -Method Post -Uri https://[\w./-]+$',
+            caseSensitive: false)
+        .hasMatch(cmd)) {
+      return rules['对外 POST'] == true;
+    }
+    return false;
+  }
+
   bool get autoExecute => _autoExecute;
   Future<void> setWorkMode(bool value) async {
     _workMode = value;
@@ -735,6 +803,7 @@ class AnyConfigStore extends ChangeNotifier {
 
   Future<void> setAutoExecute(bool value) async {
     _autoExecute = value;
+    access = value ? '完全访问' : '始终询问';
     await _save();
     notifyListeners();
   }
@@ -880,6 +949,12 @@ class AnyConfigStore extends ChangeNotifier {
         }
         _workMode = data['workMode'] == true;
         _autoExecute = data['autoExecute'] == true;
+        access = data['access'] ?? (_autoExecute ? '完全访问' : '部分访问');
+        rules.addAll(Map<String, bool>.from(data['rules'] ?? {}));
+        trustedDirs.addAll(List<String>.from(data['trustedDirs'] ?? []));
+        customSkills.addAll(Map<String, String>.from(data['skills'] ?? {}));
+        disabledSkills.addAll(List<String>.from(data['disabledSkills'] ?? []));
+        contextLimit = data['contextLimit'] ?? 128000;
         final effort = data['reasoningEffort'];
         if (effort is String &&
             anyReasoningEffortOptions.any((e) => e.$1 == effort)) {
@@ -964,6 +1039,12 @@ class AnyConfigStore extends ChangeNotifier {
         'search': _search.toPublicJson(),
         'workMode': _workMode,
         'autoExecute': _autoExecute,
+        'access': access,
+        'rules': rules,
+        'trustedDirs': trustedDirs,
+        'skills': customSkills,
+        'disabledSkills': disabledSkills.toList(),
+        'contextLimit': contextLimit,
         'reasoningEffort': _reasoningEffort,
         if (_modelAliases.isNotEmpty) 'modelAliases': _modelAliases,
       }),

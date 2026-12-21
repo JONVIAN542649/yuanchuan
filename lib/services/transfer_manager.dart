@@ -969,6 +969,17 @@ class TransferManager extends ChangeNotifier {
               await channel.sendJson('scheduleDone');
             }
             return;
+          case 'workIndexV1':
+            final history=assistantHistory;
+            final active=message.header['active'];
+            if(!privatePeer||trusted.platform.toLowerCase()!="android"||!Platform.isWindows||history==null||active is! String||!active.startsWith('work-'))return;
+            final known=history.sessionById(active)?.messages.map((m)=>m.id).toList()??<String>[];
+            await _sendDocument(channel,{'known':known});
+            final update=await _readDocument(channel);
+            final seen=(update['known'] as List).cast<String>().toSet();
+            final changed=await history.mergeWork(update,active);
+            await _sendDocument(channel,{...history.workPayload(active,known:message.header['uploadOnly']==true?known.toSet():seen),'changed':changed});
+            return;
           case 'assistantHistoryV1':
             final history=assistantHistory;
             if(!privatePeer||history==null)return;
@@ -1224,7 +1235,10 @@ class TransferManager extends ChangeNotifier {
   // Paired LAN only. Use binary chunks so an image attachment cannot overflow
   // the encrypted frame limit. Only merge a complete validated document.
   static Future<void> _sendHistory(SecureChannel channel,AnySessionStore history)async{
-    final bytes=utf8.encode(jsonEncode(history.historyPayload()));
+    await _sendDocument(channel,history.historyPayload());
+  }
+  static Future<void> _sendDocument(SecureChannel channel,Map<String,dynamic> doc)async{
+    final bytes=utf8.encode(jsonEncode(doc));
     const chunk=256*1024;
     for(int offset=0;offset<bytes.length;offset+=chunk){
       final end=min(offset+chunk,bytes.length);
@@ -1232,6 +1246,9 @@ class TransferManager extends ChangeNotifier {
     }
   }
   static Future<void> _receiveHistory(SecureChannel channel,AnySessionStore history)async{
+    await history.mergeHistory(await _readDocument(channel));
+  }
+  static Future<Map<String,dynamic>> _readDocument(SecureChannel channel)async{
     final bytes=BytesBuilder(copy:false);
     while(true){
       final part=await channel.read(timeout:const Duration(seconds:30));
@@ -1240,7 +1257,42 @@ class TransferManager extends ChangeNotifier {
       if(part.header['last']==true)break;
     }
     final payload=jsonDecode(utf8.decode(bytes.takeBytes())) as Map<String,dynamic>;
-    await history.mergeHistory(payload);
+    return payload;
+  }
+
+  SecureChannel? _workSocket;
+  int _workGeneration=0;
+  void stopWorkSync(){
+    _workGeneration++;
+    _workSocket?.socket.destroy();
+    _workSocket=null;
+  }
+  Future<bool?> syncWork(String id,String active,{bool uploadOnly=false})async{
+    final history=assistantHistory;
+    final trusted=deviceStore.byId(id);
+    if(history==null||trusted==null||!active.startsWith('work-'))return null;
+    final generation=++_workGeneration;
+    SecureChannel? channel;
+    try{
+      channel=await _openSenderChannel(id,directOnly:true);
+      if(generation!=_workGeneration||channel==null||channel.peerId!=id||trusted.publicKey!=base64Encode(channel.peerPublicKey)||!isPrivateLan(channel.socket.remoteAddress))return null;
+      _workSocket=channel;
+      final sent=history.pendingWork[active];
+      await channel.sendJson('workIndexV1',{'active':active,'uploadOnly':uploadOnly});
+      final ack=await _readDocument(channel);
+      if(generation!=_workGeneration)return null;
+      final known=(ack['known'] as List).cast<String>().toSet();
+      await _sendDocument(channel,{...history.workPayload(active,known:known),'known':history.sessionById(active)?.messages.map((m)=>m.id).toList()??[]});
+      final reply=await _readDocument(channel);
+      if(generation!=_workGeneration)return null;
+      final changed=await history.mergeWork(reply,active);
+      await history.acknowledgeWork(active,sent);
+      return changed||reply['changed']==true;
+    }catch(_){return null;}
+    finally{
+      if(_workSocket==channel)_workSocket=null;
+      if(channel!=null)await _closeChannel(channel);
+    }
   }
   Future<bool> syncAssistantHistory(String id)async{
     final history=assistantHistory;

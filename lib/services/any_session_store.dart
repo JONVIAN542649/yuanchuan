@@ -104,6 +104,8 @@ class AnyChatMessage {
     required this.role,
     required this.content,
     required this.timestamp,
+    this.thought = "",
+    this.thoughtMs = 0,
     this.evidence = const [],
     this.attachments = const [],
     this.originalText,
@@ -114,6 +116,8 @@ class AnyChatMessage {
   final String role; // 'user' | 'assistant'
   final String content;
   final DateTime timestamp;
+  final String thought;
+  final int thoughtMs;
   final List<AnyEvidence> evidence;
   final List<Map<String, dynamic>> attachments;
   final String? originalText;
@@ -131,6 +135,8 @@ class AnyChatMessage {
         attachments: attachments,
         originalText: originalText,
         timestamp: timestamp,
+        thought: thought,
+        thoughtMs: thoughtMs,
         evidence: evidence ?? this.evidence,
         pendingActions: pendingActions ?? this.pendingActions,
       );
@@ -142,6 +148,7 @@ class AnyChatMessage {
         if (attachments.isNotEmpty) 'attachments': attachments,
         if (originalText != null) 'originalText': originalText,
         'timestamp': timestamp.millisecondsSinceEpoch,
+        if (thought.isNotEmpty) ...{'thought': thought, 'thoughtMs': thoughtMs},
         if (evidence.isNotEmpty)
           'evidence': [for (final e in evidence) e.toJson()],
         if (pendingActions.isNotEmpty)
@@ -167,6 +174,8 @@ class AnyChatMessage {
       ],
       originalText: raw['originalText'] as String?,
       timestamp: DateTime.fromMillisecondsSinceEpoch(ts),
+      thought: raw['thought'] as String? ?? '',
+      thoughtMs: raw['thoughtMs'] as int? ?? 0,
       evidence: [
         if (raw['evidence'] is List)
           for (final item in raw['evidence'] as List)
@@ -280,6 +289,96 @@ class AnySessionStore extends ChangeNotifier {
   // Rewind markers travel with assistant history, never with local work threads.
   final _removed = <String>{};
   String? _digest;
+
+  final _pendingWork = <String, String>{};
+  Map<String, String> get pendingWork => Map.unmodifiable(_pendingWork);
+  Future<void> acknowledgeWork(String id, String? sent) async {
+    if (sent == null || _pendingWork[id] != sent) return;
+    _pendingWork.remove(id);
+    await _save();
+  }
+
+  final _deletedWork = <String>{};
+  final _rewoundWork = <String>{};
+  Map<String, dynamic> workPayload(String active,
+          {Set<String> known = const {}}) =>
+      {
+        'deleted': _deletedWork.toList(),
+        'rewound': _rewoundWork.toList(),
+        'sessions': [
+          for (final s in workSessions)
+            s.copyWith(messages: [
+              if (s.id == active)
+                for (final m in s.messages)
+                  if (!known.contains(m.id))
+                    m.copyWith(pendingActions: const [], evidence: const [])
+            ]).toJson()
+        ]
+      };
+
+  Future<bool> mergeWork(Map<String, dynamic> payload, String active) async {
+    final incoming =
+        (payload['sessions'] as List).map(AnySession.fromJson).toList();
+    final deleted = (payload['deleted'] as List).cast<String>().toSet();
+    final rewound = (payload['rewound'] as List).cast<String>().toSet();
+    if (!active.startsWith('work-') ||
+        deleted.any((id) => !id.startsWith('work-')) ||
+        incoming.any((s) =>
+            s == null ||
+            !s.id.startsWith('work-') ||
+            (s.id != active && s.messages.isNotEmpty) ||
+            s.messages.any((m) =>
+                m.id.isEmpty || !['assistant', 'user'].contains(m.role)))) {
+      throw const FormatException('工作会话格式错误');
+    }
+    var changed = !_deletedWork.containsAll(deleted) ||
+        !_rewoundWork.containsAll(rewound);
+    _deletedWork.addAll(deleted);
+    _pendingWork.removeWhere((id, _) => deleted.contains(id));
+    _rewoundWork.addAll(rewound);
+    for (final id in _deletedWork) {
+      _sessions.remove(id);
+    }
+    for (final s in [...workSessions]) {
+      if (s.messages.any((m) => _rewoundWork.contains('${s.id}/${m.id}'))) {
+        _sessions[s.id] = s.copyWith(
+            messages: s.messages
+                .where((m) => !_rewoundWork.contains('${s.id}/${m.id}'))
+                .toList());
+      }
+    }
+    for (final s in incoming.whereType<AnySession>()) {
+      if (_deletedWork.contains(s.id)) continue;
+      final old = _sessions[s.id];
+      final byId = {
+        for (final m in old?.messages ?? const <AnyChatMessage>[]) m.id: m
+      };
+      for (final m in s.messages) {
+        if (!_rewoundWork.contains('${s.id}/${m.id}')) {
+          byId.putIfAbsent(m.id,
+              () => m.copyWith(pendingActions: const [], evidence: const []));
+        }
+      }
+      final newer = old == null ||
+          s.updatedAt.millisecondsSinceEpoch >
+              old.updatedAt.millisecondsSinceEpoch;
+      if (!newer && byId.length == old.messages.length) continue;
+      final messages = byId.values.toList()
+        ..sort((a, b) {
+          final dt = a.timestamp.millisecondsSinceEpoch
+              .compareTo(b.timestamp.millisecondsSinceEpoch);
+          return dt == 0 ? a.id.compareTo(b.id) : dt;
+        });
+      _sessions[s.id] = (newer ? s : old).copyWith(messages: messages);
+      changed = true;
+    }
+    if (changed) {
+      await _save();
+      notifyListeners();
+    }
+    return changed;
+  }
+
   bool get hasHistory =>
       _removed.isNotEmpty || assistantSession.messages.isNotEmpty;
   Map<String, dynamic> historyPayload() => {
@@ -298,7 +397,9 @@ class AnySessionStore extends ChangeNotifier {
     var changed = !_removed.containsAll(removed);
     for (final item in incoming) {
       final m = AnyChatMessage.fromJson(item);
-      if (m == null || !['user', 'assistant'].contains(m.role) || m.id.isEmpty) {
+      if (m == null ||
+          !['user', 'assistant'].contains(m.role) ||
+          m.id.isEmpty) {
         throw const FormatException('无效助手消息');
       }
       if (_removed.contains(m.id) ||
@@ -340,7 +441,7 @@ class AnySessionStore extends ChangeNotifier {
   Future<void> togglePin(String id) async {
     final s = _sessions[id];
     if (s == null || s.isAssistant) return;
-    _sessions[id] = s.copyWith(pinned: !s.pinned);
+    _sessions[id] = s.copyWith(pinned: !s.pinned, updatedAt: DateTime.now());
     await _save();
     notifyListeners();
   }
@@ -374,6 +475,16 @@ class AnySessionStore extends ChangeNotifier {
     _removed
       ..clear()
       ..addAll(_prefs?.getStringList('$_storageKey.removed') ?? []);
+    _pendingWork
+      ..clear()
+      ..addAll(Map<String, String>.from(
+          jsonDecode(_prefs?.getString('$_storageKey.pendingWork') ?? '{}')));
+    _deletedWork
+      ..clear()
+      ..addAll(_prefs?.getStringList('$_storageKey.deletedWork') ?? []);
+    _rewoundWork
+      ..clear()
+      ..addAll(_prefs?.getStringList('$_storageKey.rewoundWork') ?? []);
     _sessions.clear();
     final raw = _prefs?.getString(_storageKey);
     if (raw != null && raw.isNotEmpty) {
@@ -384,6 +495,17 @@ class AnySessionStore extends ChangeNotifier {
           if (session != null) _sessions[session.id] = session;
         }
       } catch (_) {}
+    }
+    final workRaw = _prefs?.getString('$_storageKey.work');
+    if (workRaw != null) {
+      for (final item in jsonDecode(workRaw) as List) {
+        final s = AnySession.fromJson(item);
+        if (s != null &&
+            s.id.startsWith('work-') &&
+            !_deletedWork.contains(s.id)) {
+          _sessions[s.id] = s;
+        }
+      }
     }
     final current = assistantSession;
     if (_removed.isNotEmpty) {
@@ -397,12 +519,19 @@ class AnySessionStore extends ChangeNotifier {
   Future<void> _save() async {
     _digest = null;
     final prefs = _prefs ?? await SharedPreferences.getInstance();
+    await prefs.setString('$_storageKey.pendingWork', jsonEncode(_pendingWork));
     if (_removed.isNotEmpty) {
       await prefs.setStringList('$_storageKey.removed', _removed.toList());
     }
+    await prefs.setStringList(
+        '$_storageKey.deletedWork', _deletedWork.toList());
+    await prefs.setStringList(
+        '$_storageKey.rewoundWork', _rewoundWork.toList());
+    await prefs.setString('$_storageKey.work',
+        jsonEncode(workSessions.map((s) => s.toJson()).toList()));
     await prefs.setString(
       _storageKey,
-      jsonEncode([for (final s in _sessions.values) s.toJson()]),
+      jsonEncode([assistantSession.toJson()]),
     );
   }
 
@@ -426,6 +555,10 @@ class AnySessionStore extends ChangeNotifier {
   Future<void> appendMessage(String sessionId, AnyChatMessage message) async {
     final existing = sessionById(sessionId);
     if (existing == null) return;
+    if (sessionId.startsWith('work-') &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      _pendingWork[sessionId] = message.id;
+    }
     final nextMessages = [...existing.messages, message];
     var title = existing.title;
     if (!existing.isAssistant &&
@@ -454,6 +587,8 @@ class AnySessionStore extends ChangeNotifier {
     if (i < 0) return;
     if (sessionId == assistantId) {
       _removed.addAll(s.messages.skip(i).map((m) => m.id));
+    } else {
+      _rewoundWork.addAll(s.messages.skip(i).map((m) => '$sessionId/${m.id}'));
     }
     _sessions[sessionId] = s.copyWith(
         messages: s.messages.take(i).toList(), updatedAt: DateTime.now());
@@ -495,7 +630,8 @@ class AnySessionStore extends ChangeNotifier {
     final existing = _sessions[sessionId];
     final cleaned = title.trim();
     if (existing == null || cleaned.isEmpty) return;
-    _sessions[sessionId] = existing.copyWith(title: cleaned);
+    _sessions[sessionId] =
+        existing.copyWith(title: cleaned, updatedAt: DateTime.now());
     await _save();
     notifyListeners();
   }
@@ -503,6 +639,8 @@ class AnySessionStore extends ChangeNotifier {
   Future<void> deleteSession(String sessionId) async {
     if (sessionId == assistantId) return;
     if (_sessions.remove(sessionId) != null) {
+      _deletedWork.add(sessionId);
+      _pendingWork.remove(sessionId);
       await _save();
       notifyListeners();
     }

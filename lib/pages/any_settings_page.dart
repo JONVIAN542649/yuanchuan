@@ -1,3 +1,5 @@
+import 'package:file_picker/file_picker.dart';
+import '../services/work_tools.dart';
 import 'dart:async';
 
 // ignore: deprecated_member_use
@@ -181,43 +183,8 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    if (Platform.isWindows)
-                      _CardSection(
-                          title: '电脑操作',
-                          child: SwitchListTile(
-                              title: const Text('自动执行'),
-                              subtitle: const Text(
-                                  '工作模式使用内置 Goose。默认逐次确认。开启后允许模型读写、检索工作区文件并以当前用户权限运行 PowerShell。'),
-                              value: cfg.autoExecute,
-                              onChanged: (v) async {
-                                if (v &&
-                                    await showDialog<bool>(
-                                            context: context,
-                                            builder: (c) => AlertDialog(
-                                                    title:
-                                                        const Text('开启自动执行？'),
-                                                    content: const Text(
-                                                        '终端命令可访问工作区外的文件，也可能删除数据。只在信任模型和输入来源时开启。'),
-                                                    actions: [
-                                                      TextButton(
-                                                          onPressed: () =>
-                                                              Navigator.pop(
-                                                                  c, false),
-                                                          child:
-                                                              const Text('取消')),
-                                                      FilledButton(
-                                                          onPressed: () =>
-                                                              Navigator.pop(
-                                                                  c, true),
-                                                          child:
-                                                              const Text('开启'))
-                                                    ])) !=
-                                        true) {
-                                  return;
-                                }
-                                await cfg.setAutoExecute(v);
-                              }))
-                    else
+                    _WorkSettings(cfg),
+                    if (!Platform.isWindows)
                       _CardSection(
                         title: '模型槽位',
                         // T15 修复：快模型/思考模型这两个槽位已经删掉了，说明文字也要跟着改，
@@ -1073,4 +1040,175 @@ class _PresetPickerSheetState extends State<_PresetPickerSheet> {
       ),
     );
   }
+}
+
+class _WorkSettings extends StatelessWidget {
+  const _WorkSettings(this.cfg);
+  final AnyConfigStore cfg;
+  Future<void> _import(BuildContext context, bool remote) async {
+    try {
+      String name;
+      List<int> bytes;
+      if (remote) {
+        var url = '';
+        final ok = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+                    title: const Text('下载技能'),
+                    content: TextField(
+                        onChanged: (v) => url = v,
+                        decoration: const InputDecoration(
+                            hintText: 'HTTPS · SKILL.md 或 ZIP 直链')),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: const Text('读取'))
+                    ]));
+        if (ok != true) return;
+        final uri = Uri.parse(url.trim());
+        name = uri.pathSegments.last;
+        bytes = await downloadPublic(uri);
+      } else {
+        final picked = await FilePicker.platform
+            .pickFiles(type: FileType.custom, allowedExtensions: ['md', 'zip']);
+        if (picked == null) return;
+        final file = picked.files.single;
+        if (file.size > 8 * 1024 * 1024) {
+          throw const FormatException('文件超过 8MB');
+        }
+        name = file.name;
+        bytes = await File(file.path!).readAsBytes();
+      }
+      final (id, body) = parseSkill(name, bytes);
+      if (!context.mounted) return;
+      final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+                  title: Text('安装 /$id？'),
+                  content: SingleChildScrollView(child: Text(body)),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('取消')),
+                    FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: Text(
+                            cfg.customSkills.containsKey(id) ? '覆盖' : '安装'))
+                  ]));
+      if (ok == true) {
+        cfg.customSkills[id] = body;
+        cfg.disabledSkills.remove(id);
+        await cfg.updateWorkSettings();
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('导入失败 $e')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _CardSection(
+      title: '访问权限与技能',
+      child: Column(children: [
+        if (Platform.isWindows) ...[
+          ListTile(
+              title: const Text('访问权限'),
+              trailing: DropdownButton(
+                  value: cfg.access,
+                  items: [
+                    for (final mode in ['完全访问', '部分访问', '始终询问'])
+                      DropdownMenuItem(value: mode, child: Text(mode))
+                  ],
+                  onChanged: (v) {
+                    cfg.access = v!;
+                    cfg.updateWorkSettings();
+                  })),
+          if (cfg.access == '部分访问')
+            ExpansionTile(
+                title: const Text('部分访问 · 自动放行'),
+                subtitle: const Text('复杂命令、脚本和无法识别的指令仍需确认'),
+                children: [
+                  for (final k in cfg.rules.keys)
+                    SwitchListTile(
+                        title: Text(k),
+                        value: cfg.rules[k]!,
+                        onChanged: (v) {
+                          cfg.rules[k] = v;
+                          cfg.updateWorkSettings();
+                        })
+                ]),
+          ExpansionTile(
+              title: const Text('信任目录'),
+              subtitle: const Text('将所选目录加入工作区，可使用绝对路径读写'),
+              children: [
+                for (final dir in cfg.trustedDirs)
+                  ListTile(
+                      title: Text(dir),
+                      trailing: IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () {
+                            cfg.trustedDirs.remove(dir);
+                            cfg.updateWorkSettings();
+                          })),
+                TextButton(
+                    onPressed: () async {
+                      final path = await FilePicker.platform.getDirectoryPath();
+                      if (path != null && !cfg.trustedDirs.contains(path)) {
+                        cfg.trustedDirs.add(path);
+                        await cfg.updateWorkSettings();
+                      }
+                    },
+                    child: const Text('添加目录'))
+              ])
+        ] else
+          const ListTile(
+              title: Text('完全访问（安全受限）'), subtitle: Text('无法执行本机终端命令或删除本机文件')),
+        ListTile(
+            title: const Text('上下文上限'),
+            trailing: DropdownButton(
+                value: cfg.contextLimit,
+                items: [
+                  for (final n in [
+                    8192,
+                    16384,
+                    32768,
+                    65536,
+                    128000,
+                    200000,
+                    256000,
+                    1000000
+                  ])
+                    DropdownMenuItem(value: n, child: Text('$n'))
+                ],
+                onChanged: (v) {
+                  cfg.contextLimit = v!;
+                  cfg.updateWorkSettings();
+                })),
+        ExpansionTile(
+            title: Text('Skills · 已启用 ${cfg.skills.length}'),
+            children: [
+              Wrap(children: [
+                TextButton(
+                    onPressed: () => _import(context, false),
+                    child: const Text('本地导入')),
+                TextButton(
+                    onPressed: () => _import(context, true),
+                    child: const Text('URL 下载'))
+              ]),
+              for (final k in {...bundledSkills, ...cfg.customSkills}.keys)
+                SwitchListTile(
+                    title: Text(k),
+                    value: !cfg.disabledSkills.contains(k),
+                    onChanged: (v) {
+                      if (v) {
+                        cfg.disabledSkills.remove(k);
+                      } else {
+                        cfg.disabledSkills.add(k);
+                      }
+                      cfg.updateWorkSettings();
+                    })
+            ])
+      ]));
 }

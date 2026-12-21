@@ -356,23 +356,45 @@ class _SchedulePageState extends State<SchedulePage> {
         const SizedBox(width: 4),
         if (week != null) ...[
           Expanded(
-              child:
-                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            step(false),
-            Flexible(
-                child: TextButton(
-                    style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 2)),
-                    onPressed: () => _chooseWeek(week, count),
-                    child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Row(mainAxisSize: MainAxisSize.min, children: [
-                          Text(_weekLabel(week),
-                              style: TextStyle(fontSize: wide ? 15 : 13)),
-                          const Icon(Icons.expand_more, size: 16)
-                        ])))),
-            step(true),
-          ])),
+              child: Center(
+                  child: Container(
+                      decoration: BoxDecoration(
+                          color: context.chip,
+                          borderRadius: BorderRadius.circular(32)),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        step(false),
+                        Flexible(
+                            child: TextButton(
+                                style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 2)),
+                                onPressed: () => _chooseWeek(week, count),
+                                child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                              store.semester != null &&
+                                                      defaultDisplayWeek(
+                                                              DateTime.now(),
+                                                              store.semester!
+                                                                  .startMonday,
+                                                              count) ==
+                                                          week
+                                                  ? '第 $week 周 · 本周'
+                                                  : '第 $week 周',
+                                              style: TextStyle(
+                                                  color: context.isDark
+                                                      ? const Color(0xffefab81)
+                                                      : const Color(0xff93451c),
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: wide ? 15 : 13)),
+                                          const Icon(Icons.expand_more,
+                                              size: 16)
+                                        ])))),
+                        step(true),
+                      ])))),
         ] else if (store.courses.isNotEmpty)
           TextButton(
               onPressed: () => _editSemesterStartMonday(
@@ -513,7 +535,8 @@ class _SchedulePageState extends State<SchedulePage> {
           builder: (context, constraints) => SliverToBoxAdapter(
               child: SizedBox(
                   height: (constraints.viewportMainAxisExtent -
-                          constraints.precedingScrollExtent)
+                          constraints.precedingScrollExtent -
+                          (practice.isEmpty ? 0 : 58))
                       .clamp(610.0, double.infinity),
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
@@ -535,7 +558,7 @@ class _SchedulePageState extends State<SchedulePage> {
         SliverToBoxAdapter(
             child: ExpansionTile(
                 key: ValueKey(week),
-                title: Text('实践课程（${practice.length} 门）'),
+                title: Text('实践课程（本周 ${practice.length} 门 · 默认收起）'),
                 children: [
               for (final text in practice) ListTile(title: Text(text))
             ])),
@@ -757,6 +780,15 @@ class _WeekGrid extends StatelessWidget {
         final gridHeight =
             (constraints.maxHeight - _headerHeight - 20).clamp(1.0, 2000.0);
         final pxPerMinute = gridHeight / (maxEnd - minStart);
+        final snapped = courses.every((c) =>
+            periods.any((p) => p.$1 == c.start) &&
+            periods.any((p) => p.$2 == c.end));
+        double y(int minute, bool end) => snapped
+            ? (periods.indexWhere((p) => (end ? p.$2 : p.$1) == minute) +
+                    (end ? 1 : 0)) *
+                gridHeight /
+                periods.length
+            : (minute - minStart) * pxPerMinute;
         final wm = weekMonday;
         final grid = SizedBox(
           width: _axisWidth + dayColumnWidth * 7,
@@ -773,7 +805,7 @@ class _WeekGrid extends StatelessWidget {
                         width: dayColumnWidth,
                         decoration: isToday(d)
                             ? BoxDecoration(
-                                color: context.accent.withValues(alpha: 0.12),
+                                color: const Color(0xff51392e),
                                 borderRadius: BorderRadius.circular(8),
                               )
                             : null,
@@ -787,7 +819,7 @@ class _WeekGrid extends StatelessWidget {
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w600,
                                       color: isToday(d)
-                                          ? context.accent
+                                          ? const Color(0xffefab81)
                                           : context.ink)),
                               Text(
                                 '${wm.add(Duration(days: d - 1)).month}/'
@@ -795,7 +827,7 @@ class _WeekGrid extends StatelessWidget {
                                 style: TextStyle(
                                     fontSize: 10,
                                     color: isToday(d)
-                                        ? context.accent
+                                        ? const Color(0xffefab81)
                                         : context.subtle),
                               ),
                             ],
@@ -811,10 +843,10 @@ class _WeekGrid extends StatelessWidget {
                   children: [
                     for (final (i, time) in periods.indexed)
                       Positioned(
-                          top: (time.$1 - minStart) * pxPerMinute + 8,
+                          top: y(time.$1, false) + 8,
                           left: 0,
                           right: 0,
-                          height: (time.$2 - time.$1) * pxPerMinute,
+                          height: y(time.$2, true) - y(time.$1, false),
                           child: Row(children: [
                             SizedBox(
                                 width: _axisWidth,
@@ -851,8 +883,8 @@ class _WeekGrid extends StatelessWidget {
                               1,
                           width: (dayColumnWidth / lanes[c]!.count - 2)
                               .clamp(1.0, dayColumnWidth),
-                          top: (c.start - minStart) * pxPerMinute + 9,
-                          height: ((c.end - c.start) * pxPerMinute - 2)
+                          top: y(c.start, false) + 9,
+                          height: (y(c.end, true) - y(c.start, false) - 2)
                               .clamp(2.0, gridHeight + 2),
                           child: _CourseBlock(
                               course: c,
@@ -961,44 +993,51 @@ class _CourseBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = _palette[colorIndex % _palette.length];
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => _showDetail(context),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-        decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.22),
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(color: color.withValues(alpha: .34))),
-        child: LayoutBuilder(
-            builder: (context, box) => FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: SizedBox(
-                    width: box.maxWidth,
-                    child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          for (final row in [
-                            courseLabel(course.name),
-                            course.teacher,
-                            roomLabel(course.room)
-                          ].indexed)
-                            Text(row.$2.isEmpty ? '—' : row.$2,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: row.$1 == 0 ? 10.6 : 9.6,
-                                    height: 1.45,
-                                    fontWeight: row.$1 == 0
-                                        ? FontWeight.w600
-                                        : FontWeight.normal,
-                                    color: context.ink.withValues(
-                                        alpha: row.$1 == 0 ? 1 : .78))),
-                        ])))),
-      ),
-    );
+    final base = _palette[colorIndex % _palette.length];
+    final dark =
+        Color.alphaBlend(base.withValues(alpha: .29), const Color(0xff191a18));
+    return Semantics(
+        button: true,
+        label: '${course.name} ${course.teacher} ${course.room}',
+        child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _showDetail(context),
+            child: Container(
+                decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          Color.alphaBlend(
+                              Colors.white.withValues(alpha: .035), dark),
+                          dark
+                        ]),
+                    borderRadius: BorderRadius.circular(8),
+                    border:
+                        Border.all(color: Colors.white.withValues(alpha: .09))),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                child: LayoutBuilder(builder: (context, b) {
+                  final size = (b.maxHeight / 3.9)
+                      .clamp(1.0, b.maxWidth > 90 ? 13.0 : 10.5);
+                  Widget line(String text, bool title) => Text(
+                      text.isEmpty ? '—' : text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textScaler: TextScaler.noScaling,
+                      style: TextStyle(
+                          height: 1.17,
+                          color: title ? Colors.white : const Color(0xffe0e0dd),
+                          fontSize: title ? size : size * .91,
+                          fontWeight:
+                              title ? FontWeight.w700 : FontWeight.w400));
+                  return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        line(courseLabel(course.name), true),
+                        const Spacer(),
+                        line(course.teacher, false),
+                        line(roomLabel(course.room), false)
+                      ]);
+                }))));
   }
 }
