@@ -141,27 +141,27 @@ void main() {
     await tester.pumpAndSettle();
     final list = find.byKey(const ValueKey(AnySessionStore.assistantId));
     final scroll = tester.widget<ListView>(list).controller!;
-    scroll.jumpTo(0);
+    scroll.jumpTo(scroll.position.maxScrollExtent);
     await tester.pump();
     await tester.enterText(find.byType(TextField), '1234');
     await tester.tap(find.byTooltip('发送'));
     for (int i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 20));
     }
-    expect(scroll.position.extentAfter, lessThan(1));
+    expect(scroll.position.extentBefore, lessThan(1));
     expect(find.text('思考中'), findsOneWidget);
     stream!('正文\\n' * 64);
     for (int i = 0; i < 34; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
-    expect(scroll.position.extentAfter, lessThan(1));
-    scroll.jumpTo(scroll.offset - 260);
+    expect(scroll.position.extentBefore, lessThan(1));
+    scroll.jumpTo(260);
     await tester.pump();
     stream!('补充' * 50);
     for (int i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
-    expect(scroll.position.extentAfter, greaterThan(200));
+    expect(scroll.position.extentBefore, greaterThan(200));
     await tester.tap(find.byTooltip('停止'));
     response.complete({'content': '迟到的正文'});
     await tester.pumpAndSettle();

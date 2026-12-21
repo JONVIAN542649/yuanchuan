@@ -64,6 +64,12 @@ const String eduPageExtractorScript = r'''
     }
     return out;
   }
+  function isNonTeacher(l) {
+    if (!l) return true;
+    if (/^(?:考试|考查|必修|选修|任选|公选|限选|通识|核心|理论|实验|实践|讲课|上机|未排|无|待定|正常|停课|调课|补课|线上|线下|闭卷|开卷|机考|笔试|论文|报告|考核|考察|重修|免修|双语|全英文|[\-—–_\s]+)$/.test(l)) return true;
+    if (/(校区|教学楼|实验楼|实训楼|体育馆|操场|学分|课时|学时|教学班)/.test(l)) return true;
+    return false;
+  }
   function parseCourseCell(cell, weekday, start, end) {
     var lines = cellLines(cell);
     if(cell.querySelector){
@@ -72,6 +78,7 @@ const String eduPageExtractorScript = r'''
       var fields=cell.querySelectorAll('[title]');
       for(var k=0;k<fields.length;k++){
         var label=fields[k].getAttribute('title')||'';
+        if(/考核方式|考试方式|学分|教学班/.test(label))continue;
         if(/周次|节次|教师|场地|地点/.test(label))lines.push(label+'：'+clean(fields[k].textContent));
       }
     }
@@ -85,11 +92,12 @@ const String eduPageExtractorScript = r'''
       for (var j = 1; j < lines.length; j++) {
         var l = lines[j];
         if (!l || l === nameLines[0]) continue;
-        if(/^(?:教师|老师|任课教师)[:：]/.test(l)){teacher=l.split(/[:：]/).pop().trim();continue;}
-        if(/^(?:场地|教室|上课地点|地点)[:：]/.test(l)){room=l.split(/[:：]/).pop().trim();continue;}
+        if(/^(?:教师|老师|任课教师)[:：]/.test(l)){var t=l.split(/[:：]/).pop().trim();if(!isNonTeacher(t))teacher=t;continue;}
+        if(/^(?:场地|教室|上课地点|地点)[:：]/.test(l)){var rm=l.split(/[:：]/).pop().trim();if(rm&&!/^(?:[\-—–_\s]+|无|待定|未排)$/.test(rm))room=rm;continue;}
         if (isWeeksLine(l) && /周|单|双/.test(l)) { var ws=parseWeeks(l); if(ws.length)weeks=ws;continue; }
+        if (isNonTeacher(l) && !/(教室|楼|馆|室|场|中心|机房|阶梯|校区)/.test(l)) continue;
         if (/\d/.test(l) || /(教室|楼|馆|室|场|中心|机房|阶梯|校区)/.test(l)) { room = room || l; continue; }
-        if (/^[\u4e00-\u9fa5·]{2,8}$/.test(l)) teacher = teacher || l;
+        if (/^(?:[\u4e00-\u9fa5·]{2,5}[A-Za-z0-9]?)(?:[,，、\/][\u4e00-\u9fa5·]{2,5}[A-Za-z0-9]?)*$/.test(l) && !isNonTeacher(l)) teacher = teacher || l;
       }
       var name = nameLines[0];
       if(!weeks && /\d\s*周/.test(name))weeks=parseWeeks(name);

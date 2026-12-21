@@ -120,11 +120,49 @@ class AnyCancellation {
   bool stopped = false;
   void Function(String)? onThought;
   void Function(int, int)? onUsage;
+  void Function({
+    required int totalTokens,
+    required int completionTokens,
+    int? promptTokens,
+    int? cachedTokens,
+  })? onUsageDetail;
   void usage(Object? data) {
-    if (data is Map &&
-        data['total_tokens'] is int &&
-        data['completion_tokens'] is int) {
-      onUsage?.call(data['total_tokens'], data['completion_tokens']);
+    if (data is! Map) return;
+    final rawPrompt = data['prompt_tokens'] ?? data['input_tokens'];
+    final rawCompletion = data['completion_tokens'] ?? data['output_tokens'];
+    final prompt = rawPrompt is int
+        ? rawPrompt
+        : (rawPrompt is num ? rawPrompt.round() : null);
+    final completion = rawCompletion is int
+        ? rawCompletion
+        : (rawCompletion is num ? rawCompletion.round() : null);
+    final rawTotal = data['total_tokens'];
+    final total = rawTotal is int
+        ? rawTotal
+        : (rawTotal is num
+            ? rawTotal.round()
+            : (prompt != null && completion != null
+                ? prompt + completion
+                : null));
+    int? cached;
+    final details = data['prompt_tokens_details'];
+    if (details is Map && details['cached_tokens'] is num) {
+      cached = (details['cached_tokens'] as num).round();
+    } else if (data['prompt_cache_hit_tokens'] is num) {
+      cached = (data['prompt_cache_hit_tokens'] as num).round();
+    } else if (data['cache_read_input_tokens'] is num) {
+      cached = (data['cache_read_input_tokens'] as num).round();
+    } else if (data['cached_tokens'] is num) {
+      cached = (data['cached_tokens'] as num).round();
+    }
+    if (total != null && completion != null) {
+      onUsage?.call(total, completion);
+      onUsageDetail?.call(
+        totalTokens: total,
+        completionTokens: completion,
+        promptTokens: prompt,
+        cachedTokens: cached,
+      );
     }
   }
 
@@ -158,6 +196,8 @@ Future<Map<String, dynamic>> defaultAnyCompletion(
     ...request,
     'model': modelId,
     if (wantStream) 'stream': true,
+    if (wantStream && !request.containsKey('stream_options'))
+      'stream_options': const {'include_usage': true},
   };
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
   cancellation?.client = client;
@@ -184,6 +224,19 @@ Future<Map<String, dynamic>> defaultAnyCompletion(
         return await defaultAnyCompletion(
             provider, modelId, Map.of(request)..remove('reasoning_effort'),
             onDelta: onDelta, cancellation: cancellation);
+      }
+      if ([400, 422].contains(resp.statusCode) &&
+          payload.containsKey('stream_options') &&
+          request['stream_options'] == null &&
+          RegExp('stream_options|include_usage|unknown|unsupported',
+                  caseSensitive: false)
+              .hasMatch(errBody)) {
+        return await defaultAnyCompletion(
+            provider,
+            modelId,
+            Map.of(request)..['stream_options'] = null,
+            onDelta: onDelta,
+            cancellation: cancellation);
       }
       final snippet =
           errBody.length > 200 ? errBody.substring(0, 200) : errBody;

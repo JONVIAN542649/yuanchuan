@@ -43,21 +43,48 @@ String scheduleCourseId(
   return digest.substring(0, 16);
 }
 
+final _nonTeacherPattern = RegExp(
+  r'^(?:考试|考查|必修|选修|任选|公选|限选|通识|核心|理论|实验|实践|讲课|上机|未排|无|待定|正常|停课|调课|补课|线上|线下|闭卷|开卷|机考|笔试|论文|报告|考核|考察|重修|免修|双语|全英文|[\-—–_\s]+)$',
+);
+final _nonTeacherContainsPattern = RegExp(
+  r'(?:校区|教学楼|实验楼|实训楼|体育馆|操场|学分|课时|学时|教学班)',
+);
+
+/// 清洗课程教师字段：清除「考试/考查/必修/—」等非教师占位或元信息。
+String sanitizeTeacher(String raw) {
+  final cleaned = raw.trim();
+  if (cleaned.isEmpty) return '';
+  if (_nonTeacherPattern.hasMatch(cleaned)) return '';
+  if (_nonTeacherContainsPattern.hasMatch(cleaned)) return '';
+  return cleaned;
+}
+
+/// 清洗教室字段：清除纯横线或「无/待定/未排」等无效占位。
+String sanitizeRoom(String raw) {
+  final cleaned = raw.trim();
+  if (cleaned.isEmpty) return '';
+  if (RegExp(r'^(?:[\-—–_\s]+|无|待定|未排)$').hasMatch(cleaned)) return '';
+  return cleaned;
+}
+
 class ScheduleCourse {
   ScheduleCourse({
     required this.name,
     required this.weekday,
     required this.start,
     required this.end,
-    required this.room,
+    required String room,
     List<int> weeks = const [],
-    this.teacher = '',
+    String teacher = '',
     this.credits = 0,
     this.note = '',
   })  : assert(weekday >= 1 && weekday <= 7),
+        room = sanitizeRoom(room),
+        teacher = sanitizeTeacher(teacher),
         weeks = List.unmodifiable(
             (weeks.where((w) => w > 0).toSet().toList()..sort())),
-        id = scheduleCourseId(name, weekday, start, end, room, teacher);
+        id = scheduleCourseId(
+            name, weekday, start, end, sanitizeRoom(room), sanitizeTeacher(teacher));
 
   final String id;
 
@@ -730,10 +757,15 @@ String courseLabel(String name) => name
         '')
     .replaceAll(RegExp(r'\s+'), '')
     .trim();
-String roomLabel(String room) => room
-    .replaceFirst(RegExp(r'^.*?校区\s*'), '')
-    .replaceAll(RegExp(r'号(?:实训楼|教学楼)'), '-')
-    .trim();
+String roomLabel(String room) {
+  final cleaned = sanitizeRoom(room);
+  if (cleaned.isEmpty) return '';
+  final stripped = cleaned
+      .replaceFirst(RegExp(r'^.*?校区\s*'), '')
+      .replaceAll(RegExp(r'号(?:实训楼|教学楼)'), '-')
+      .trim();
+  return stripped.isEmpty ? cleaned : stripped;
+}
 List<String> practicesForWeek(List<String> notes, int? week) {
   final out = <String>[];
   for (final note in notes) {

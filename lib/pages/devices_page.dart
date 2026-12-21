@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
@@ -957,37 +956,18 @@ class _ChatScreen extends StatelessWidget {
               ],
             ),
             actions: [
-              // T42/T44 修复：右上角原来固定放一个"远程操控"图标，现在改成"…"菜单
-              // （查找聊天记录 / 缓存内容 / 设置当前聊天背景 / 清空聊天记录）；远程操控本身
-              // 已经作为插件收进插件目录（plugin_registry.dart 的 remote 描述符），
-              // 不再占用聊天页顶栏这个固定位置。
+              // 右上角「…」菜单：查找聊天记录 / 缓存内容 / 清空聊天记录。
               ChatMoreButton(appState: appState, deviceId: deviceId),
             ],
           ),
-          body: AnimatedBuilder(
-            animation: appState.chatStore,
-            builder: (context, _) {
-              final bg = appState.chatStore.backgroundOf(deviceId);
-              final child = ChatPage(appState: appState, deviceId: deviceId);
-              if (bg == null || !File(bg).existsSync()) return child;
-              return Container(
-                decoration: BoxDecoration(
-                  image: DecorationImage(
-                    image: FileImage(File(bg)),
-                    fit: BoxFit.cover,
-                  ),
-                ),
-                child: child,
-              );
-            },
-          ),
+          body: ChatPage(appState: appState, deviceId: deviceId),
         );
       },
     );
   }
 }
 
-/// T42 新功能：聊天页右上角"…"菜单——查找聊天记录 / 缓存内容 / 设置当前聊天背景 / 清空聊天记录。
+/// 聊天页右上角「…」设置菜单：查找聊天记录 / 缓存内容 / 清空聊天记录。
 class ChatMoreButton extends StatelessWidget {
   const ChatMoreButton({super.key,required this.appState, required this.deviceId});
 
@@ -997,7 +977,7 @@ class ChatMoreButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
 return IconButton(tooltip:'聊天设置',icon:const Icon(Icons.more_horiz),onPressed:()=>Navigator.push(context,MaterialPageRoute<void>(builder:(ctx)=>Scaffold(appBar:AppBar(title:const Text('聊天设置')),body:ListView(children:[
- for(final item in const [('search','查找聊天记录'),('cache','缓存内容'),('background','设置当前聊天背景'),('clear','清空聊天记录')])
+ for(final item in const [('search','查找聊天记录'),('cache','缓存内容'),('clear','清空聊天记录')])
  ListTile(title:Text(item.$2,style:TextStyle(color:item.$1=='clear'?Theme.of(ctx).colorScheme.error:null)),trailing:const Icon(Icons.chevron_right),onTap:()=>_onSelected(ctx,item.$1)),
  ])))));
   }
@@ -1012,8 +992,6 @@ return IconButton(tooltip:'聊天设置',icon:const Icon(Icons.more_horiz),onPre
           builder: (_) =>
               CacheContentPage(appState: appState, deviceId: deviceId),
         ));
-      case 'background':
-        await _pickBackground(context);
       case 'clear':
         await _confirmClear(context);
     }
@@ -1026,48 +1004,6 @@ return IconButton(tooltip:'聊天设置',icon:const Icon(Icons.more_horiz),onPre
         messages: appState.chatStore.messagesOf(deviceId),
       ),
     );
-  }
-
-  Future<void> _pickBackground(BuildContext context) async {
-    final current = appState.chatStore.backgroundOf(deviceId);
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => SimpleDialog(
-        title: const Text('设置当前聊天背景'),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(dialogContext, 'pick'),
-            child: const Text('从本机选择一张图片'),
-          ),
-          if (current != null)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(dialogContext, 'reset'),
-              child: const Text('恢复默认背景'),
-            ),
-        ],
-      ),
-    );
-    if (choice == 'reset') {
-      await appState.chatStore.setBackground(deviceId, null);
-      return;
-    }
-    if (choice == 'pick') {
-      final items = await appState.gateway.pickFiles();
-      if (items.isEmpty) return;
-      final path = items.first.path;
-      if (path == null) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('这张图片没法直接取到本机路径，换一张试试')));
-        }
-        return;
-      }
-      await appState.chatStore.setBackground(deviceId, path);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('已设置聊天背景')));
-      }
-    }
   }
 
   Future<void> _confirmClear(BuildContext context) async {

@@ -115,9 +115,9 @@ List<ScheduleCourse> _parseCourses(List<dynamic> rawList) {
       weekday: weekday,
       start: start,
       end: end,
-      room: '${raw['room'] ?? raw['location'] ?? ''}'.trim(),
+      room: sanitizeRoom('${raw['room'] ?? raw['location'] ?? ''}'),
       weeks: parsedWeeks,
-      teacher: '${raw['teacher'] ?? ''}'.trim(),
+      teacher: sanitizeTeacher('${raw['teacher'] ?? ''}'),
       credits: _parseNumber(raw['credits']),
       note: '${raw['note'] ?? ''}'.trim(),
     );

@@ -412,45 +412,101 @@ class _SchedulePageState extends State<SchedulePage> {
     });
   }
 
-  List<Widget> _actions(BuildContext context) => [
-        PopupMenuButton<int>(
-            tooltip: '更多',
-            enabled: !_importing,
-            onSelected: (v) {
-              if (v == 0) {
-                _showEduImportGuide();
-              } else if (v == 1) {
-                _editPeriods();
-              } else {
-                _confirmClear();
-              }
-            },
-            itemBuilder: (_) => [
-                  const PopupMenuItem(value: 0, child: Text('教务 / 文件导入')),
-                  const PopupMenuItem(value: 1, child: Text('作息时间表')),
-                  PopupMenuItem(
-                      value: 2,
-                      enabled: !store.isEmpty,
-                      child: const Text('清除课表'))
-                ])
-      ];
+  List<Widget> _actions(BuildContext context) {
+    final sem = store.semester;
+    final hasOverview = sem != null ||
+        store.thisWeek.any((c) => c.credits > 0 || c.weeks.isNotEmpty);
+    return [
+      PopupMenuButton<int>(
+        tooltip: '更多',
+        enabled: !_importing,
+        onSelected: (v) {
+          if (v == 3) {
+            if (hasOverview) {
+              showModalBottomSheet<void>(
+                context: context,
+                builder: (ctx) => SafeArea(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _semesterOverview(ctx, _week),
+                        if (sem == null)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                            child: OutlinedButton.icon(
+                              icon: const Icon(Icons.calendar_today_outlined,
+                                  size: 16),
+                              label: const Text('设置开学周一，按校历筛选课程'),
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                _editSemesterStartMonday(
+                                  context,
+                                  SemesterMeta(
+                                    name: '当前学期',
+                                    startMonday: DateTime.now().subtract(
+                                      Duration(
+                                          days: DateTime.now().weekday - 1),
+                                    ),
+                                    totalWeeks: 20,
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            } else {
+              _editSemesterStartMonday(
+                context,
+                SemesterMeta(
+                  name: '当前学期',
+                  startMonday: DateTime.now().subtract(
+                    Duration(days: DateTime.now().weekday - 1),
+                  ),
+                  totalWeeks: 20,
+                ),
+              );
+            }
+          } else if (v == 0) {
+            _showEduImportGuide();
+          } else if (v == 1) {
+            _editPeriods();
+          } else {
+            _confirmClear();
+          }
+        },
+        itemBuilder: (_) => [
+          PopupMenuItem(
+            value: 3,
+            enabled: !store.isEmpty,
+            child: Text(
+              sem == null ? '设置开学日期 · 学期概览' : '${sem.name} · 学期概览',
+            ),
+          ),
+          const PopupMenuItem(value: 0, child: Text('教务 / 文件导入')),
+          const PopupMenuItem(value: 1, child: Text('作息时间表')),
+          PopupMenuItem(
+            value: 2,
+            enabled: !store.isEmpty,
+            child: const Text('清除课表'),
+          ),
+        ],
+      ),
+    ];
+  }
   Widget _header(BuildContext context, {required bool embedded}) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+      padding: const EdgeInsets.fromLTRB(20, 16, 4, 8),
       child: Row(
         children: [
-          // 修复（审查反馈 8）：页面标题字号原来各页各写一个数字（20/21/24/18），
-          // 统一换成主题里的 pageTitleStyle。
           Expanded(child: _tabBar(context)),
-          if (embedded) ...[
-            ..._actions(context),
-            if (widget.onClose != null)
-              IconButton(
-                tooltip: '关闭',
-                onPressed: widget.onClose,
-                icon: const Icon(Icons.close_rounded),
-              ),
-          ],
+          if (embedded) ..._actions(context),
         ],
       ),
     );
@@ -496,31 +552,6 @@ class _SchedulePageState extends State<SchedulePage> {
                 child: const Text('回到本周')))
       else if (sem != null && now.weekday == DateTime.sunday && now.hour >= 20)
         const SliverToBoxAdapter(child: Center(child: Text('已提前预览下周'))),
-      if (sem != null || all.any((c) => c.credits > 0 || c.weeks.isNotEmpty))
-        SliverToBoxAdapter(
-            child: Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                    icon: const Icon(Icons.info_outline_rounded, size: 16),
-                    label: Text(sem == null ? '学期概览' : '${sem.name} · 学期概览',
-                        maxLines: 1, overflow: TextOverflow.ellipsis),
-                    onPressed: () => showModalBottomSheet<void>(
-                        context: context,
-                        builder: (ctx) => SafeArea(
-                            child: SingleChildScrollView(
-                                child: _semesterOverview(ctx, week))))))),
-      if (sem == null && all.any((c) => c.weeks.isNotEmpty))
-        SliverToBoxAdapter(
-            child: TextButton.icon(
-                icon: const Icon(Icons.calendar_today_outlined),
-                label: const Text('设置开学周一，按校历筛选课程'),
-                onPressed: () => _editSemesterStartMonday(
-                    context,
-                    SemesterMeta(
-                        name: '当前学期',
-                        startMonday: DateTime.now().subtract(
-                            Duration(days: DateTime.now().weekday - 1)),
-                        totalWeeks: 20)))),
       if (week != null && filtered.isEmpty)
         SliverToBoxAdapter(
           child: Padding(
@@ -707,6 +738,7 @@ class _WeekGrid extends StatelessWidget {
 
   static const _axisWidth = 46.0;
   static const _headerHeight = 44.0;
+  static const _sectionGap = 18.0;
   @override
   Widget build(BuildContext context) {
     if (courses.isEmpty) {
@@ -779,16 +811,29 @@ class _WeekGrid extends StatelessWidget {
             fitWidth >= 76 ? fitWidth : (available / 5).clamp(60.0, 76.0);
         final gridHeight =
             (constraints.maxHeight - _headerHeight - 20).clamp(1.0, 2000.0);
-        final pxPerMinute = gridHeight / (maxEnd - minStart);
+        final hasNoonGap = periods.length > 4;
+        final hasEveningGap = periods.length > 8;
         final snapped = courses.every((c) =>
             periods.any((p) => p.$1 == c.start) &&
             periods.any((p) => p.$2 == c.end));
-        double y(int minute, bool end) => snapped
-            ? (periods.indexWhere((p) => (end ? p.$2 : p.$1) == minute) +
-                    (end ? 1 : 0)) *
-                gridHeight /
-                periods.length
-            : (minute - minStart) * pxPerMinute;
+        final totalGap =
+            ((hasNoonGap ? 1 : 0) + (hasEveningGap ? 1 : 0)) * _sectionGap;
+        final usableHeight = (gridHeight - totalGap).clamp(1.0, 2000.0);
+        final pxPerMinute = usableHeight / (maxEnd - minStart);
+        double gapBeforePeriodIndex(int idx) =>
+            (hasNoonGap && idx >= 4 ? _sectionGap : 0) +
+            (hasEveningGap && idx >= 8 ? _sectionGap : 0);
+        double y(int minute, bool end) {
+          if (snapped) {
+            final idx = periods.indexWhere((p) => (end ? p.$2 : p.$1) == minute);
+            final safeIdx = idx < 0 ? 0 : idx;
+            return (safeIdx + (end ? 1 : 0)) * usableHeight / periods.length +
+                gapBeforePeriodIndex(safeIdx);
+          }
+          final extra = (hasNoonGap && minute >= 13 * 60 ? _sectionGap : 0) +
+              (hasEveningGap && minute >= 18 * 60 + 30 ? _sectionGap : 0);
+          return (minute - minStart) * pxPerMinute + extra;
+        }
         final wm = weekMonday;
         final grid = SizedBox(
           width: _axisWidth + dayColumnWidth * 7,
@@ -846,7 +891,8 @@ class _WeekGrid extends StatelessWidget {
                           top: y(time.$1, false) + 8,
                           left: 0,
                           right: 0,
-                          height: y(time.$2, true) - y(time.$1, false),
+                          height: (y(time.$2, true) - y(time.$1, false))
+                              .clamp(1.0, gridHeight),
                           child: Row(children: [
                             SizedBox(
                                 width: _axisWidth,
@@ -865,6 +911,24 @@ class _WeekGrid extends StatelessWidget {
                                     child: Divider(
                                         height: 1, color: context.line)))
                           ])),
+                    if (hasNoonGap)
+                      Positioned(
+                        key: const ValueKey('schedule-gap-4'),
+                        top: y(periods[3].$2, true) + 8,
+                        left: 0,
+                        right: 0,
+                        height: _sectionGap,
+                        child: const SizedBox.expand(),
+                      ),
+                    if (hasEveningGap)
+                      Positioned(
+                        key: const ValueKey('schedule-gap-8'),
+                        top: y(periods[7].$2, true) + 8,
+                        left: 0,
+                        right: 0,
+                        height: _sectionGap,
+                        child: const SizedBox.expand(),
+                      ),
                     for (var d = 0; d <= 7; d++)
                       Positioned(
                         left: _axisWidth + d * dayColumnWidth,
@@ -1017,27 +1081,88 @@ class _CourseBlock extends StatelessWidget {
                         Border.all(color: Colors.white.withValues(alpha: .09))),
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
                 child: LayoutBuilder(builder: (context, b) {
-                  final size = (b.maxHeight / 3.9)
-                      .clamp(1.0, b.maxWidth > 90 ? 13.0 : 10.5);
-                  Widget line(String text, bool title) => Text(
-                      text.isEmpty ? '—' : text,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textScaler: TextScaler.noScaling,
-                      style: TextStyle(
-                          height: 1.17,
-                          color: title ? Colors.white : const Color(0xffe0e0dd),
-                          fontSize: title ? size : size * .91,
-                          fontWeight:
-                              title ? FontWeight.w700 : FontWeight.w400));
+                  final title = courseLabel(course.name);
+                  final teacher = sanitizeTeacher(course.teacher);
+                  final room = roomLabel(course.room);
+                  final compact = b.maxWidth < 80;
+                  final titleSize = compact
+                      ? (b.maxHeight / 4.2).clamp(8.8, 10.8)
+                      : (b.maxHeight / 4.2).clamp(10.0, 12.5);
+                  final teacherSize = compact
+                      ? (titleSize * 0.82).clamp(7.5, 9.0)
+                      : (titleSize * 0.86).clamp(8.8, 10.5);
+                  final roomSize = compact
+                      ? (titleSize * 0.86).clamp(8.0, 9.5)
+                      : (titleSize * 0.90).clamp(9.2, 11.0);
+                  final titleStyle = TextStyle(
+                    height: 1.15,
+                    color: Colors.white,
+                    fontSize: titleSize,
+                    fontWeight: FontWeight.w700,
+                  );
+                  final teacherLineH =
+                      teacher.isEmpty ? 0.0 : teacherSize * 1.15;
+                  final roomLineH = room.isEmpty ? 0.0 : roomSize * 1.15;
+                  final availTitleH =
+                      (b.maxHeight - teacherLineH - roomLineH - 1)
+                          .clamp(0.0, b.maxHeight);
+                  var titleMaxLines = 2;
+                  if (availTitleH < titleSize * 1.15 * 2) {
+                    titleMaxLines = 1;
+                  } else if (compact && title.isNotEmpty) {
+                    final tp = TextPainter(
+                      text: TextSpan(text: title, style: titleStyle),
+                      maxLines: 2,
+                      textDirection: TextDirection.ltr,
+                    )..layout(maxWidth: b.maxWidth);
+                    if (tp.didExceedMaxLines) titleMaxLines = 1;
+                  }
                   return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        line(courseLabel(course.name), true),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (title.isNotEmpty)
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: Text(
+                              title,
+                              maxLines: titleMaxLines,
+                              overflow: TextOverflow.ellipsis,
+                              textScaler: TextScaler.noScaling,
+                              style: titleStyle,
+                            ),
+                          ),
+                        )
+                      else
                         const Spacer(),
-                        line(course.teacher, false),
-                        line(roomLabel(course.room), false)
-                      ]);
+                      if (teacher.isNotEmpty)
+                        Text(
+                          teacher,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textScaler: TextScaler.noScaling,
+                          style: TextStyle(
+                            height: 1.15,
+                            color: const Color(0xffe0e0dd),
+                            fontSize: teacherSize,
+                            fontWeight: FontWeight.w400,
+                          ),
+                        ),
+                      if (room.isNotEmpty)
+                        Text(
+                          room,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textScaler: TextScaler.noScaling,
+                          style: TextStyle(
+                            height: 1.15,
+                            color: const Color(0xffe8e8e4),
+                            fontSize: roomSize,
+                            fontWeight: FontWeight.w400,
+                          ),
+                        ),
+                    ],
+                  );
                 }))));
   }
 }

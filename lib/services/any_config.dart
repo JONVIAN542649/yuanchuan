@@ -726,7 +726,10 @@ class AnyConfigStore extends ChangeNotifier {
   AnyModelRef? _workDefaultModel;
   AnySearchConfig _search = const AnySearchConfig();
   bool _workMode = false, _autoExecute = false;
+  int _workModeEpoch = 0;
+  Future<void> _saveQueue = Future<void>.value();
   bool get workMode => _workMode;
+  int get workModeEpoch => _workModeEpoch;
   String access = '部分访问';
   final Map<String, bool> rules = {
     '只读工具': true,
@@ -795,10 +798,16 @@ class AnyConfigStore extends ChangeNotifier {
   }
 
   bool get autoExecute => _autoExecute;
-  Future<void> setWorkMode(bool value) async {
+  Future<int> setWorkMode(bool value, {int? epoch}) async {
+    if (epoch != null && epoch < _workModeEpoch) {
+      return _workModeEpoch;
+    }
+    final nextEpoch = epoch ?? (_workModeEpoch + 1);
+    _workModeEpoch = nextEpoch;
     _workMode = value;
-    await _save();
     notifyListeners();
+    await _save();
+    return nextEpoch;
   }
 
   Future<void> setAutoExecute(bool value) async {
@@ -1027,7 +1036,13 @@ class AnyConfigStore extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _save() async {
+  Future<void> _save() {
+    final next = _saveQueue.catchError((_) {}).then((_) => _writeSnapshot());
+    _saveQueue = next;
+    return next;
+  }
+
+  Future<void> _writeSnapshot() async {
     final prefs = _prefs ?? await SharedPreferences.getInstance();
     await prefs.setString(
       _prefsKey,

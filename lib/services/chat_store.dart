@@ -62,37 +62,6 @@ class ChatStore extends ChangeNotifier {
   final List<String> _folders = [];
   final Map<String, String> _folderOf = {};
 
-  // ───── T42/T43 新功能：按设备单独设置聊天背景 ─────
-  static const _backgroundMapKey = 'local_file_drop.chat.background';
-  final Map<String, String> _backgroundOf = {};
-
-  /// 当前这台设备聊天页的背景图路径；null = 用默认背景。
-  String? backgroundOf(String deviceId) => _backgroundOf[deviceId];
-
-  /// 设置（或清除，path 传 null）某台设备的聊天背景。
-  Future<void> setBackground(String deviceId, String? path) async {
-    if (path == null) {
-      _backgroundOf.remove(deviceId);
-    } else {
-      _backgroundOf[deviceId] = path;
-    }
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setString(_backgroundMapKey, jsonEncode(_backgroundOf));
-    notifyListeners();
-  }
-
-  void _loadBackgrounds(SharedPreferences preferences) {
-    _backgroundOf.clear();
-    final raw = preferences.getString(_backgroundMapKey);
-    if (raw == null) return;
-    try {
-      final map = jsonDecode(raw) as Map<String, dynamic>;
-      for (final entry in map.entries) {
-        if (entry.value is String) _backgroundOf[entry.key] = entry.value as String;
-      }
-    } catch (_) {}
-  }
-
   List<String> get favoriteFolders => List.unmodifiable(_folders);
 
   /// 收藏所在文件夹；null = 未分类。
@@ -303,7 +272,6 @@ Future<void> favoriteReply(String id,String text)async{
       }
     }
     await _loadFavorites(preferences);
-    _loadBackgrounds(preferences);
     // 引擎里已存在的历史传输记录只作基线，不再生成消息。
     for (final record in transferManager.records) {
       _seenTransferIds.add(record.id);

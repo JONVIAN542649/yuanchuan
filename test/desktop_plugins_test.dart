@@ -127,20 +127,22 @@ void main() {
     expect(find.byTooltip('课表'), findsOneWidget);
     expect(find.text('显示在左栏'), findsNWidgets(3));
 
-    // 在插件管理页直接点击卡片即可打开课表插件。
+    // 在插件管理页直接点击卡片即可打开课表插件（v0.26 已移除顶栏无用关闭按钮）。
     await tester.tap(find.byKey(const ValueKey('plugin-schedule')));
     await tester.pumpAndSettle();
     expect(find.textContaining('还没有课表'), findsOneWidget);
     expect(find.text('今明'), findsNothing);
-    await tester.tap(find.byTooltip('关闭'));
+    expect(find.byTooltip('关闭'), findsNothing);
+    await tester.tap(find.byTooltip('更多').first);
     await tester.pumpAndSettle();
 
     // 点左栏课表图标 → 直接是整周网格视图；T46 已把"今明"切换删掉。
     await tester.tap(find.byTooltip('课表'));
     await tester.pumpAndSettle();
     expect(find.textContaining('还没有课表'), findsOneWidget);
-    // 关闭插件视图回到管理面板。
-    await tester.tap(find.byTooltip('关闭'));
+    expect(find.byTooltip('关闭'), findsNothing);
+    // 点左栏「更多」回到插件管理面板。
+    await tester.tap(find.byTooltip('更多').first);
     await tester.pumpAndSettle();
     expect(find.text('待办'), findsOneWidget); // 仍可添加第二个插件
     expect(find.byKey(const ValueKey('plugin-eye-schedule')), findsOneWidget);

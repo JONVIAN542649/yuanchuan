@@ -162,9 +162,11 @@ if(a<1||b<a||b>11)return null;return (start:a,end:b);
         final metaText = meta.toString();
         final campus = RegExp(r'校区[:：]\s*([^/]+)').firstMatch(metaText)?.group(1)?.trim() ?? '';
         final venue = RegExp(r'场地[:：]\s*([^/]+)').firstMatch(metaText)?.group(1)?.trim() ?? '';
-        final room = [campus, venue].where((s) => s.isNotEmpty).join(' ');
+        final room = sanitizeRoom([campus, venue].where((s) => s.isNotEmpty).join(' '));
         if (teacher.isEmpty) {
-          teacher = RegExp(r'教师[:：]\s*([^/]+)').firstMatch(metaText)?.group(1)?.trim() ?? '';
+          teacher = sanitizeTeacher(RegExp(r'教师[:：]\s*([^/]+)').firstMatch(metaText)?.group(1) ?? '');
+        } else {
+          teacher = sanitizeTeacher(teacher);
         }
         final weekList = parseWeeks(weeksText(metaText)??weeks);
         if(weekList.isEmpty&&!weeks.contains('每周'))throw const ScheduleImportException('无法识别 PDF 周次，请检查后再导入');

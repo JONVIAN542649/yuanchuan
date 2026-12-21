@@ -688,7 +688,6 @@ class _RailState extends State<_Rail> {
   static const _orderKey = 'local_file_drop.desktop.rail_order.v1';
   static const _defaultOrder = <String>[
     'chats',
-    'favorites',
     'ai',
     'downloads',
     'remote',
@@ -774,19 +773,13 @@ class _RailState extends State<_Rail> {
           badge: widget.unread,
           onTap: () => widget.onSelect(_Pane.chats),
         ),
-      'favorites' => _RailButton(
-          icon: Icons.bookmarks_outlined,
-          tooltip: '收藏夹',
-          selected: widget.pane == _Pane.favorites,
-          onTap: () => widget.onSelect(_Pane.favorites),
-        ),
       'ai' => _RailButton(
           icon: Icons.auto_awesome_outlined,
           tooltip: widget.appState.anyConfig.assistantName,
           selected: widget.pane == _Pane.ai,
           onTap: () => widget.onSelect(_Pane.ai),
         ),
-      // 网盘下载 / 远程桌面已改造成插件，由插件列表渲染，这里不再固定出现。
+      // 收藏夹已固定在底部「···」与「设置」之间；网盘下载/远程桌面已插件化。
       _ => const SizedBox.shrink(),
     };
   }
@@ -809,7 +802,7 @@ class _RailState extends State<_Rail> {
     final navIds = <String>{
       for(final id in _order)
         if (id.startsWith('plugin:') ? plugins.containsKey(id) :
-            (id != 'downloads' && id != 'remote' && (isWin || ['chats','favorites','ai'].contains(id)))) id,
+            (id != 'downloads' && id != 'remote' && (isWin || ['chats','ai'].contains(id)))) id,
       ...plugins.keys
     };
     return Container(
@@ -852,8 +845,23 @@ color:context.isDark?const Color(0xff1f1f1f):const Color(0xfffafafa),
               ),
             ))),
           ),
-          if (isWin) _RailButton(icon:Icons.more_horiz,tooltip:'更多',selected:widget.pane==_Pane.plugins&&widget.activePluginId==null,onTap:()=>widget.onSelect(_Pane.plugins)),
-          const SizedBox(height:4),
+          if (isWin) ...[
+            _RailButton(
+              icon: Icons.more_horiz,
+              tooltip: '更多',
+              selected:
+                  widget.pane == _Pane.plugins && widget.activePluginId == null,
+              onTap: () => widget.onSelect(_Pane.plugins),
+            ),
+            const SizedBox(height: 4),
+          ],
+          _RailButton(
+            icon: Icons.bookmarks_outlined,
+            tooltip: '收藏夹',
+            selected: widget.pane == _Pane.favorites,
+            onTap: () => widget.onSelect(_Pane.favorites),
+          ),
+          const SizedBox(height: 4),
           _RailButton(
             icon: Icons.tune_outlined,
             tooltip: '设置',
@@ -1102,7 +1110,6 @@ class _PluginHost extends StatelessWidget {
           child: SchedulePage(
             appState: appState,
             embedded: true,
-            onClose: onBack,
           ),
         ),
       );

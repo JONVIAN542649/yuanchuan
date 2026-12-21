@@ -78,6 +78,7 @@ class _MobileHomeState extends State<MobileHome> {
         appState.anyConfig
       ]),
       builder: (context, _) {
+        final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
         return Scaffold(
           backgroundColor: context.canvas,
           body: SafeArea(
@@ -98,11 +99,12 @@ class _MobileHomeState extends State<MobileHome> {
                     ],
                   ),
                 ),
-                _BottomBar(
-                  index: _tab,
-                  aiLabel: appState.anyConfig.assistantName,
-                  onSelect: (index) => setState(() => _tab = index),
-                ),
+                if (!keyboardOpen)
+                  _BottomBar(
+                    index: _tab,
+                    aiLabel: appState.anyConfig.assistantName,
+                    onSelect: (index) => setState(() => _tab = index),
+                  ),
               ],
             ),
           ),

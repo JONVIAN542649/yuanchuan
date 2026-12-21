@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../services/app_state.dart';
 import '../services/edu_extract.dart';
+import '../services/edu_universities.dart';
 import '../services/edu_webview_bridge.dart';
 import '../theme/app_theme.dart';
 
@@ -26,6 +27,8 @@ class EduWebViewImportPage extends StatefulWidget {
 
 class _EduWebViewImportPageState extends State<EduWebViewImportPage> {
   final _url = TextEditingController(text: EduWebViewBridge.defaultUrl);
+  final _search = TextEditingController();
+  String? _selectedLetter;
   Webview? _webview;
   bool _busy = false;
   bool _importing = false;
@@ -34,8 +37,20 @@ class _EduWebViewImportPageState extends State<EduWebViewImportPage> {
   AppState get app => widget.appState;
 
   @override
+  void initState() {
+    super.initState();
+    _url.addListener(_onUrlChanged);
+  }
+
+  void _onUrlChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    _url.removeListener(_onUrlChanged);
     _url.dispose();
+    _search.dispose();
     final webview = _webview;
     _webview = null;
     if (webview != null) unawaited(webview.close());
@@ -205,9 +220,164 @@ class _EduWebViewImportPageState extends State<EduWebViewImportPage> {
               '说明：只读取你当前已登录页面的表格内容；密码、验证码只在学校官网窗口里输入，不会写入原传，也不会发给任何服务器。',
               style: TextStyle(fontSize: 12, color: context.subtle, height: 1.5),
             ),
+            const SizedBox(height: 14),
+            Divider(height: 1, color: context.line),
+            const SizedBox(height: 14),
+            TextField(
+              key: const ValueKey('edu-univ-search'),
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                isDense: true,
+                prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                suffixIcon: _search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: '清空搜索',
+                        icon: const Icon(Icons.close_rounded, size: 16),
+                        onPressed: () {
+                          _search.clear();
+                          setState(() {});
+                        },
+                      ),
+                hintText: '搜索高校名称、简称或拼音首字母（如 河南工业大学 / haut / zzu / 浙大）',
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  ChoiceChip(
+                    label: const Text('全部'),
+                    selected: _selectedLetter == null,
+                    onSelected: (_) => setState(() => _selectedLetter = null),
+                  ),
+                  const SizedBox(width: 6),
+                  for (final letter in eduUniversityLetters) ...[
+                    ChoiceChip(
+                      label: Text(letter),
+                      selected: _selectedLetter == letter,
+                      onSelected: (selected) => setState(
+                          () => _selectedLetter = selected ? letter : null),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            ..._buildUniversityGroups(context),
           ],
         ),
       ),
     );
+  }
+
+  List<Widget> _buildUniversityGroups(BuildContext context) {
+    final grouped = groupEduUniversities(
+      query: _search.text,
+      letter: _selectedLetter,
+    );
+    if (grouped.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 20),
+          child: Center(
+            child: Text(
+              '未匹配到预设院校，可直接在上方教务网址框输入本校地址',
+              style: TextStyle(fontSize: 12.5, color: context.subtle),
+            ),
+          ),
+        ),
+      ];
+    }
+    final currentUrl = _url.text.trim();
+    return [
+      for (final entry in grouped.entries) ...[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 10, 4, 4),
+          child: Text(
+            entry.key,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: context.subtle,
+            ),
+          ),
+        ),
+        for (final univ in entry.value)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Material(
+              color: currentUrl == univ.url
+                  ? context.chip
+                  : context.surface.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(10),
+              child: ListTile(
+                dense: true,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  side: BorderSide(
+                    color: currentUrl == univ.url
+                        ? context.ink.withValues(alpha: 0.25)
+                        : context.line,
+                  ),
+                ),
+                title: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        univ.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: context.ink,
+                        ),
+                      ),
+                    ),
+                    if (univ.isDefault) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: context.line,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '默认',
+                          style: TextStyle(fontSize: 10, color: context.subtle),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(width: 6),
+                    Text(
+                      univ.system,
+                      style: TextStyle(fontSize: 11, color: context.subtle),
+                    ),
+                  ],
+                ),
+                subtitle: Text(
+                  univ.hostLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: context.subtle),
+                ),
+                onTap: () {
+                  _url.value = TextEditingValue(
+                    text: univ.url,
+                    selection: TextSelection.collapsed(offset: univ.url.length),
+                  );
+                  _setStatus('已填入 ${univ.name} 教务网址');
+                },
+              ),
+            ),
+          ),
+      ],
+    ];
   }
 }

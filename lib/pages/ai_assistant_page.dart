@@ -34,12 +34,14 @@ class AiAssistantPage extends StatefulWidget {
     required this.appState,
     this.embedded = false,
     this.visible = true,
+    this.desktopLayout,
     this.onBack,
     super.key,
   });
 
   final AppState appState;
   final bool embedded, visible;
+  final bool? desktopLayout;
   final VoidCallback? onBack;
 
   @override
@@ -49,6 +51,7 @@ class AiAssistantPage extends StatefulWidget {
 class _AiAssistantPageState extends State<AiAssistantPage>
     with WidgetsBindingObserver {
   int _modeEpoch = 0, _syncEpoch = 0;
+  int? _pendingAckEpoch;
   bool _inSettings = false;
   Timer? _modeDebounce;
   Timer? _pulse, _fade;
@@ -78,9 +81,15 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         !_activeSessionId.startsWith('work-')) {
       return;
     }
-    final epoch = _syncEpoch;
+    final syncEpoch = _syncEpoch;
+    final modeEpoch = _modeEpoch;
+    bool stale() =>
+        !mounted ||
+        syncEpoch != _syncEpoch ||
+        modeEpoch != _modeEpoch ||
+        !_workMode;
     Future<void> tick() async {
-      if (!mounted || epoch != _syncEpoch || _running) return;
+      if (stale() || _running) return;
       final peers = widget.appState.onlineDevices
           .where((d) => d.device.platform.toLowerCase() == 'windows')
           .toList();
@@ -89,24 +98,42 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       bool? result;
       if (_syncTarget != null && peers.any((d) => d.device.id == _syncTarget)) {
         _running = true;
-        result = await widget.appState.transferManager
-            .syncWork(_syncTarget!, _activeSessionId);
-        if (!mounted || epoch != _syncEpoch) return;
-        if (result != null) {
-          for (final id in _sessions.pendingWork.keys
-              .where((id) => id != _activeSessionId)) {
-            final pushed = await widget.appState.transferManager
-                .syncWork(_syncTarget!, id, uploadOnly: true);
-            if (!mounted || epoch != _syncEpoch) return;
-            if (pushed == true) result = true;
+        try {
+          result = await widget.appState.transferManager
+              .syncWork(_syncTarget!, _activeSessionId);
+          if (stale()) return;
+          if (result != null) {
+            for (final id in _sessions.pendingWork.keys
+                .where((id) => id != _activeSessionId)) {
+              final pushed = await widget.appState.transferManager
+                  .syncWork(_syncTarget!, id, uploadOnly: true);
+              if (stale()) return;
+              if (pushed == true) result = true;
+            }
           }
+        } finally {
+          if (syncEpoch == _syncEpoch) _running = false;
         }
-        _running = false;
+        if (stale()) return;
+        // 严禁同步回调反向切换模式或新建工作会话；仅在当前仍是工作模式且本地已有其他会话时就地切换。
         if (!_busy && _sessions.sessionById(_activeSessionId) == null) {
-          await _selectWork(_sessions.workSessions.firstOrNull?.id);
+          final fallback = _sessions.workSessions.firstOrNull;
+          if (fallback != null) {
+            setState(() {
+              _clearMeter();
+              _activeSessionId = fallback.id;
+              _overrideModel = null;
+              _attachments.clear();
+              _following = true;
+              _lastOffset = null;
+            });
+            _restoreDraft();
+            _follow();
+          }
           return;
         }
       }
+      if (stale()) return;
       if (result == true || (!_connected && result != null)) {
         _fade?.cancel();
         setState(() {
@@ -114,7 +141,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
           _synced = true;
         });
         _fade = Timer(const Duration(milliseconds: 1500), () {
-          if (mounted) setState(() => _synced = false);
+          if (!stale()) setState(() => _synced = false);
         });
       } else if (result == null && _connected) {
         setState(() => _connected = false);
@@ -210,49 +237,81 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     if (mounted) _inputFocus.requestFocus();
   }
 
-  Widget _telemetry(int input) => ValueListenableBuilder<int>(
-      valueListenable: _paint,
-      builder: (context, tick, _) {
-        final exact = _reportedTokens != null && _input.text.isEmpty;
-        final prefix = exact ? '' : '估算 ';
-        final approx = _reportedOut == null ? '≈' : '';
-        final used = (_reportedTokens ?? (input + (_busy ? _outTokens : 0))) +
-            estimateTokens(_input.text);
-        final ratio = (used / _config.contextLimit).clamp(0.0, 1.0);
-        final rate = _writing.elapsedMilliseconds < 100
-            ? 0
-            : ((_reportedOut ?? _outTokens) *
-                    1000 /
-                    _writing.elapsedMilliseconds)
-                .round();
-        final color = ratio >= .85
-            ? const Color(0xffd26962)
-            : ratio >= .65
-                ? const Color(0xffc28d42)
-                : context.subtle;
-        return Tooltip(
+  Widget _telemetry(
+    int input, {
+    bool showRing = true,
+    double gap = 10,
+    double ringSize = 15,
+  }) =>
+      ValueListenableBuilder<int>(
+        valueListenable: _paint,
+        builder: (context, tick, _) {
+          final exact = _reportedTokens != null && _input.text.isEmpty;
+          final prefix = exact ? '' : '估算 ';
+          final approx = _reportedOut == null ? '≈' : '';
+          final used = (_reportedTokens ?? (input + (_busy ? _outTokens : 0))) +
+              estimateTokens(_input.text);
+          final ratio = (used / _config.contextLimit).clamp(0.0, 1.0);
+          final rate = _writing.elapsedMilliseconds < 100
+              ? 0
+              : ((_reportedOut ?? _outTokens) *
+                      1000 /
+                      _writing.elapsedMilliseconds)
+                  .round();
+          final cachePct =
+              (_reportedPrompt != null && _reportedPrompt! > 0)
+                  ? (((_reportedCached ?? 0) * 100) / _reportedPrompt!)
+                      .round()
+                      .clamp(0, 100)
+                  : 0;
+          final ringColor = ratio > .85
+              ? const Color(0xffd26962)
+              : ratio >= .60
+                  ? const Color(0xffc9a96e)
+                  : const Color(0xff7aa885);
+          final cacheColor =
+              cachePct > 0 ? const Color(0xff7aa885) : context.subtle;
+          final monoStyle = TextStyle(
+            fontSize: 11.5,
+            color: context.subtle,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          );
+          return Tooltip(
             triggerMode: TooltipTriggerMode.tap,
             message:
-                '$prefix$used / ${_config.contextLimit} tokens · 剩余 ${((1 - ratio) * 100).round()}% · $approx$rate tok/s',
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Text('$approx$rate tok/s',
-                  style: TextStyle(fontSize: 10, color: context.subtle)),
-              const SizedBox(width: 4),
-              SizedBox.square(
-                  dimension: 24,
-                  child: Stack(alignment: Alignment.center, children: [
-                    CircularProgressIndicator(
-                        value: ratio,
-                        strokeWidth: 2,
-                        color: color,
-                        backgroundColor: context.line),
-                    Text('${(ratio * 100).round()}%',
-                        style: TextStyle(color: color, fontSize: 8))
-                  ])),
-              const SizedBox(width: 6)
-            ]));
-      });
-  Widget _access() => PopupMenuButton<String>(
+                '$prefix$used / ${_config.contextLimit} tokens\n剩余 ${((1 - ratio) * 100).round()}%\n速率 $approx$rate tok/s\n缓存命中 $cachePct%',
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('$approx$rate tok/s', style: monoStyle),
+                SizedBox(width: gap),
+                Text(
+                  '$cachePct%',
+                  style: monoStyle.copyWith(color: cacheColor),
+                ),
+                if (showRing) ...[
+                  SizedBox(width: gap),
+                  SizedBox.square(
+                    dimension: ringSize,
+                    child: CircularProgressIndicator(
+                      value: ratio,
+                      strokeWidth: 2.1,
+                      color: ringColor,
+                      backgroundColor: context.line,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    '${(ratio * 100).round()}%',
+                    style: monoStyle.copyWith(color: ringColor),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      );
+  Widget _access({bool compact = false}) => PopupMenuButton<String>(
       tooltip: '访问权限',
       enabled: _desktopLayout,
       initialValue: _config.access,
@@ -265,12 +324,21 @@ class _AiAssistantPageState extends State<AiAssistantPage>
               PopupMenuItem(value: k, child: Text(k))
           ],
       child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+          padding: EdgeInsets.symmetric(
+              horizontal: compact ? 8 : 10, vertical: compact ? 3 : 4),
           decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(30),
+              color: context.surface,
+              borderRadius: BorderRadius.circular(999),
               border: Border.all(color: context.line)),
-          child: Text(_desktopLayout ? _config.access : '完全访问',
-              style: const TextStyle(fontSize: 11))));
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Text(_desktopLayout ? _config.access : '完全访问',
+                style: TextStyle(fontSize: 11.5, color: context.ink)),
+            if (_desktopLayout) ...[
+              const SizedBox(width: 2),
+              Icon(Icons.arrow_drop_down_rounded,
+                  size: 15, color: context.subtle),
+            ],
+          ])));
 
   // T51 修复：聊天消息列表原来没用 SmoothScrollController，鼠标滚轮会一格一格硬跳。
   final _chatScroll = SmoothScrollController();
@@ -286,7 +354,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   final List<AnyAttachment> _attachments = [];
 
   bool get _desktopLayout =>
-      Platform.isWindows && !widget.appState.gateway.isAndroid;
+      widget.desktopLayout ??
+      (Platform.isWindows && !widget.appState.gateway.isAndroid);
   AnyConfigStore get _config => widget.appState.anyConfig;
   AnySessionStore get _sessions => widget.appState.anySessions;
   ReminderStore get _reminderStore =>
@@ -308,11 +377,13 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   final _paint = ValueNotifier<int>(0);
   final _manualExpandedIds = <String>{};
   final _thinking = Stopwatch(), _writing = Stopwatch();
-  int? _reportedTokens, _reportedOut;
+  int? _reportedTokens, _reportedOut, _reportedPrompt, _reportedCached;
   int _outTokens = 0;
   void _clearMeter() {
     _reportedTokens = null;
     _reportedOut = null;
+    _reportedPrompt = null;
+    _reportedCached = null;
     _outTokens = 0;
     _writing
       ..stop()
@@ -366,7 +437,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
               }
             }
           },
-          key: ValueKey(id ?? "active-thought"),
+          key: ValueKey(id != null ? 'thought-$id' : 'active-thought'),
           initiallyExpanded: active || _manualExpandedIds.contains(id),
           tilePadding: EdgeInsets.zero,
           minTileHeight: 42,
@@ -585,16 +656,19 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     _restoreDraft();
     if (_config.workMode) {
       final last = _sessions.workSessions.firstOrNull;
+      _workMode = true;
       if (last == null) {
+        _activeSessionId = 'pending';
         unawaited(_newWorkSession());
       } else {
         _activeSessionId = last.id;
-        _workMode = true;
         _startSync();
         _restoreDraft();
         _follow();
       }
     } else {
+      _workMode = false;
+      _activeSessionId = AnySessionStore.assistantId;
       _follow();
     }
   }
@@ -629,17 +703,26 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   Future<void> _newWorkSession() async {
     if (_busy) return;
     final epoch = ++_modeEpoch;
+    _pendingAckEpoch = epoch;
+    _modeDebounce?.cancel();
+    _stopSync();
     unawaited(widget.appState.draftStore.flush());
     final created = await _sessions.createWorkSession();
     if (!mounted || epoch != _modeEpoch) return;
-    unawaited(_config.setWorkMode(true));
     setState(() {
       _workMode = true;
       _clearMeter();
       _activeSessionId = created.id;
-      _startSync();
       _attachments.clear();
       _overrideModel = null;
+    });
+    unawaited(_config.setWorkMode(true, epoch: epoch).then((ackEpoch) {
+      if (mounted && ackEpoch == _modeEpoch && _pendingAckEpoch == ackEpoch) {
+        _pendingAckEpoch = null;
+      }
+    }));
+    _modeDebounce = Timer(const Duration(milliseconds: 260), () {
+      if (mounted && epoch == _modeEpoch && _workMode) _startSync();
     });
     _restoreDraft();
   }
@@ -764,7 +847,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
 
   Future<void> _switchMode(bool workMode) async {
     if (_busy || _workMode == workMode) return;
+    // 第 1 步：本地乐观提交 + 单调递增 modeSwitchEpoch。
     final epoch = ++_modeEpoch;
+    _pendingAckEpoch = epoch;
     _modeDebounce?.cancel();
     _stopSync();
     final last = workMode ? _sessions.workSessions.firstOrNull : null;
@@ -775,22 +860,28 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       _workMode = workMode;
       _activeSessionId =
           workMode ? last?.id ?? 'pending' : AnySessionStore.assistantId;
+      _following = true;
+      _lastOffset = null;
     });
     unawaited(widget.appState.draftStore.flush());
-    unawaited(_config.setWorkMode(workMode));
+    // 第 2/3 步：串行持久化，仅同 epoch ACK 才释放保护锁。
+    unawaited(_config.setWorkMode(workMode, epoch: epoch).then((ackEpoch) {
+      if (mounted && ackEpoch == _modeEpoch && _pendingAckEpoch == ackEpoch) {
+        _pendingAckEpoch = null;
+      }
+    }));
     if (workMode && last == null) {
       final created = await _sessions.createWorkSession();
-      if (!mounted || epoch != _modeEpoch) return;
+      if (!mounted || epoch != _modeEpoch || !_workMode) return;
       setState(() => _activeSessionId = created.id);
     }
+    // >=250ms 防抖闸门后才允许开启工作模式同步；助手模式保持彻底断流。
     if (workMode) {
-      _modeDebounce = Timer(const Duration(milliseconds: 110), () {
-        if (mounted && epoch == _modeEpoch) _startSync();
+      _modeDebounce = Timer(const Duration(milliseconds: 260), () {
+        if (mounted && epoch == _modeEpoch && _workMode) _startSync();
       });
     }
     _restoreDraft();
-    _following = true;
-    _lastOffset = null;
     _follow();
   }
 
@@ -916,10 +1007,17 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     // T51 修复：清空输入框后立刻把焦点带回去，不用再手动点一下才能继续打字。
     _inputFocus.requestFocus();
     final token = _cancel = AnyCancellation();
-    token.onUsage = (total, out) {
+    token.onUsageDetail = ({
+      required int totalTokens,
+      required int completionTokens,
+      int? promptTokens,
+      int? cachedTokens,
+    }) {
       if (!mounted || token.stopped) return;
-      _reportedTokens = total;
-      _reportedOut = out;
+      _reportedTokens = totalTokens;
+      _reportedOut = completionTokens;
+      if (promptTokens != null) _reportedPrompt = promptTokens;
+      if (cachedTokens != null) _reportedCached = cachedTokens;
       _paint.value++;
     };
     token.onThought = (s) {
@@ -1161,11 +1259,10 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     final p = _chatScroll.position;
     final previous = _lastOffset;
     _lastOffset = p.pixels;
-    if (previous == null) return;
-    if (p.pixels < previous && p.extentAfter > 0) {
+    // reverse: true 模式下 pixels == 0 处于最底部，增大表示向上翻看历史。
+    if (p.pixels > 40 && (previous == null || p.pixels > previous)) {
       _following = false;
-    }
-    if (p.pixels > previous && p.extentAfter <= 40) {
+    } else if (p.pixels <= 40) {
       _following = true;
     }
   }
@@ -1178,9 +1275,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       _queuedFollow = false;
       if (!mounted || !_chatScroll.hasClients || !_following) return;
       final p = _chatScroll.position;
-      if (p.extentAfter > .5) {
-        p.jumpTo(p.maxScrollExtent);
-        _follow();
+      if (p.pixels > .5) {
+        p.jumpTo(0);
       }
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -1270,7 +1366,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                             : () => unawaited(_switchMode(!_workMode)),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 7),
+                              horizontal: 13, vertical: 7),
                           decoration: BoxDecoration(
                             color: context.surface,
                             borderRadius: BorderRadius.circular(999),
@@ -1282,7 +1378,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                               Text(
                                 _workMode ? '工作模式' : '助手模式',
                                 style: TextStyle(
-                                  fontSize: 12.5,
+                                  fontSize: 14.0,
                                   fontWeight: FontWeight.w600,
                                   color: context.ink,
                                 ),
@@ -1365,58 +1461,23 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                 onNotification: (n) {
                                   if (n.depth == 0) {
                                     if (n.direction ==
-                                        ScrollDirection.forward) {
+                                        ScrollDirection.reverse) {
                                       _following = false;
                                     } else if (n.direction ==
-                                            ScrollDirection.reverse ||
-                                        n.metrics.extentAfter <= 40) {
-                                      _following = n.metrics.extentAfter <= 40;
+                                            ScrollDirection.forward ||
+                                        n.metrics.pixels <= 40) {
+                                      _following = n.metrics.pixels <= 40;
                                     }
                                   }
                                   return false;
                                 },
                                 child: ListView(
                                   key: ValueKey(sessionId),
+                                  reverse: true,
                                   controller: _chatScroll,
                                   padding:
                                       const EdgeInsets.fromLTRB(16, 12, 16, 12),
                                   children: [
-                                    for (final m in messages) ...[
-                                      for (final event in _toolHistory[m.id] ??
-                                          const <String>[])
-                                        _toolCard(event),
-                                      if (m.thought.isNotEmpty)
-                                        _reasoning(readableThought(m.thought),
-                                            false, m.id, m.thoughtMs),
-                                      _MessageBubble(
-                                        key: ValueKey(m.id),
-                                        onAction: _busy
-                                            ? null
-                                            : () async {
-                                                if (m.role == 'user') {
-                                                  await _rewind(m);
-                                                  return;
-                                                }
-                                                await widget.appState.chatStore
-                                                    .favoriteReply(
-                                                        m.id, m.content);
-                                                if (context.mounted) {
-                                                  ScaffoldMessenger.of(context)
-                                                      .showSnackBar(
-                                                          const SnackBar(
-                                                              content: Text(
-                                                                  '已加入收藏夹')));
-                                                }
-                                              },
-                                        mine: m.role == 'user',
-                                        content: m.content,
-                                        pendingActions: m.pendingActions,
-                                        onQuote: _quoteSelection,
-                                        onConfirmAction: (action, execute) =>
-                                            unawaited(_confirmAction(sessionId,
-                                                m.id, action, execute)),
-                                      ),
-                                    ],
                                     if (_busy)
                                       ValueListenableBuilder<int>(
                                           valueListenable: _paint,
@@ -1443,161 +1504,456 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                                               const TextStyle(
                                                                   height: 1.5)),
                                                   ])),
+                                    for (final m in messages.reversed)
+                                      Column(
+                                        key: ValueKey('msg-${m.id}'),
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          for (final event
+                                              in _toolHistory[m.id] ??
+                                                  const <String>[])
+                                            _toolCard(event),
+                                          if (m.thought.isNotEmpty)
+                                            _reasoning(
+                                                readableThought(m.thought),
+                                                false,
+                                                m.id,
+                                                m.thoughtMs),
+                                          _MessageBubble(
+                                            key: ValueKey(m.id),
+                                            onAction: _busy || m.role == 'user'
+                                                ? null
+                                                : () async {
+                                                    await widget
+                                                        .appState.chatStore
+                                                        .favoriteReply(
+                                                            m.id, m.content);
+                                                    if (context.mounted) {
+                                                      ScaffoldMessenger.of(
+                                                              context)
+                                                          .showSnackBar(
+                                                              const SnackBar(
+                                                                  content: Text(
+                                                                      '已加入收藏夹')));
+                                                    }
+                                                  },
+                                            mine: m.role == 'user',
+                                            content: m.content,
+                                            pendingActions: m.pendingActions,
+                                            onQuote: _quoteSelection,
+                                            onConfirmAction:
+                                                (action, execute) => unawaited(
+                                                    _confirmAction(
+                                                        sessionId,
+                                                        m.id,
+                                                        action,
+                                                        execute)),
+                                          ),
+                                        ],
+                                      ),
                                   ],
                                 ))),
                   ),
-                  Container(
-                    margin: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
-                    decoration: BoxDecoration(
-                        color: _desktopLayout
-                            ? (context.isDark
-                                ? const Color(0xff141414)
-                                : Colors.white)
-                            : Color.alphaBlend(
-                                context.ink.withValues(alpha: 0.04),
-                                context.surface),
-                        borderRadius: BorderRadius.circular(24),
-                        boxShadow: [
-                          BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.06),
-                              blurRadius: 16,
-                              offset: const Offset(0, 4))
-                        ]),
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (_attachments.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 6),
-                              child: Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
+                  Builder(builder: (context) {
+                    final recentTokens = messages.reversed.take(10).fold<int>(
+                        0, (n, m) => n + estimateTokens(m.content));
+                    AnyChatMessage? lastUser;
+                    for (final m in messages.reversed) {
+                      if (m.role == 'user') {
+                        lastUser = m;
+                        break;
+                      }
+                    }
+                    final rewindEnabled = !_busy && lastUser != null;
+                    Widget buildRewindBtn({bool compact = false}) => Tooltip(
+                          message: '回退',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: rewindEnabled
+                                ? () => unawaited(_rewind(lastUser!))
+                                : null,
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                  horizontal: compact ? 4 : 8, vertical: 4),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  for (var i = 0; i < _attachments.length; i++)
-                                    InputChip(
-                                      avatar: Icon(
-                                        _attachments[i].isImage
-                                            ? Icons.image_outlined
-                                            : Icons.attach_file_rounded,
-                                        size: 15,
-                                      ),
-                                      label: Text(
-                                        _attachments[i].name,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                      onDeleted: _busy
-                                          ? null
-                                          : () => setState(
-                                              () => _attachments.removeAt(i)),
+                                  Icon(
+                                    Icons.undo_rounded,
+                                    size: compact ? 13.5 : 15,
+                                    color: rewindEnabled
+                                        ? context.subtle
+                                        : context.line,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '回退',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: rewindEnabled
+                                          ? context.subtle
+                                          : context.line,
                                     ),
+                                  ),
                                 ],
                               ),
                             ),
-                          if (_matches.isNotEmpty)
-                            SizedBox(
-                                height:
-                                    (_matches.length * 40.0).clamp(40.0, 160.0),
-                                child: ListView.builder(
-                                    controller: _skillScroll,
-                                    itemCount: _matches.length,
-                                    itemExtent: 40,
-                                    itemBuilder: (context, i) {
-                                      final key = _matches[i];
-                                      return InkWell(
-                                          onTap: () => _applySkill(key),
-                                          child: Container(
-                                              alignment: Alignment.centerLeft,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                      horizontal: 12),
-                                              color: i == _selectedSkill
-                                                  ? context.chip
-                                                  : null,
-                                              child: Text('/$key')));
-                                    })),
-                          TextField(
-                              controller: _input,
-                              focusNode: _inputFocus,
-                              minLines: 2,
-                              maxLines: 6,
-                              onChanged: (v) {
-                                widget.appState.draftStore.write(_draftKey, v);
-                                setState(() => _selectedSkill = 0);
+                          ),
+                        );
+
+                    final attachmentsChip = _attachments.isEmpty
+                        ? null
+                        : Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: [
+                                for (var i = 0; i < _attachments.length; i++)
+                                  InputChip(
+                                    avatar: Icon(
+                                      _attachments[i].isImage
+                                          ? Icons.image_outlined
+                                          : Icons.attach_file_rounded,
+                                      size: 15,
+                                    ),
+                                    label: Text(
+                                      _attachments[i].name,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    onDeleted: _busy
+                                        ? null
+                                        : () => setState(
+                                            () => _attachments.removeAt(i)),
+                                  ),
+                              ],
+                            ),
+                          );
+                    final skillMenu = _matches.isEmpty
+                        ? null
+                        : SizedBox(
+                            height:
+                                (_matches.length * 40.0).clamp(40.0, 160.0),
+                            child: ListView.builder(
+                              controller: _skillScroll,
+                              itemCount: _matches.length,
+                              itemExtent: 40,
+                              itemBuilder: (context, i) {
+                                final key = _matches[i];
+                                return InkWell(
+                                  onTap: () => _applySkill(key),
+                                  child: Container(
+                                    alignment: Alignment.centerLeft,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 12),
+                                    color: i == _selectedSkill
+                                        ? context.chip
+                                        : null,
+                                    child: Text('/$key'),
+                                  ),
+                                );
                               },
-                              onSubmitted: (_) => _send(),
-                              textInputAction: _desktopLayout
-                                  ? TextInputAction.newline
-                                  : TextInputAction.send,
-                              decoration: InputDecoration(
+                            ),
+                          );
+
+                    // ───── Android 手机端：方案 A（上置无边框遥测条 + 纯净双行框 + 左对齐「+」与「添加图片」+ 移除「完全访问」）─────
+                    if (!_desktopLayout) {
+                      final mobileModelPill = Builder(
+                        builder: (anchor) => InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: _busy ? null : () => _chooseModel(anchor),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 11, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: context.chip,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: context.line),
+                            ),
+                            child: Text(
+                              '${resolved == null ? "选择模型" : _config.modelDisplayName(resolved.$2)} · ${_config.reasoningLabel}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: context.ink,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            key: const ValueKey('any-mobile-tele-strip'),
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                            child: Row(
+                              children: [
+                                if (_workMode)
+                                  Flexible(
+                                    fit: FlexFit.loose,
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: _telemetry(
+                                        recentTokens,
+                                        gap: 14,
+                                        ringSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                const Spacer(),
+                                buildRewindBtn(compact: true),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            key: const ValueKey('any-input-box'),
+                            margin: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+                            padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+                            decoration: BoxDecoration(
+                              color: Color.alphaBlend(
+                                context.ink.withValues(alpha: 0.04),
+                                context.surface,
+                              ),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: context.line),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (attachmentsChip != null) attachmentsChip,
+                                if (skillMenu != null) skillMenu,
+                                TextField(
+                                  controller: _input,
+                                  focusNode: _inputFocus,
+                                  minLines: 1,
+                                  maxLines: 4,
+                                  style: const TextStyle(fontSize: 14),
+                                  onChanged: (v) {
+                                    widget.appState.draftStore
+                                        .write(_draftKey, v);
+                                    setState(() => _selectedSkill = 0);
+                                  },
+                                  onSubmitted: (_) => _send(),
+                                  textInputAction: TextInputAction.send,
+                                  decoration: InputDecoration(
+                                    hintText: '与 $name 对话',
+                                    filled: false,
+                                    isDense: true,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                        horizontal: 2, vertical: 6),
+                                    border: InputBorder.none,
+                                    enabledBorder: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    IconButton(
+                                      tooltip: '添加文件',
+                                      constraints: const BoxConstraints.tightFor(
+                                          width: 32, height: 32),
+                                      padding: EdgeInsets.zero,
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: _busy
+                                          ? null
+                                          : () => unawaited(
+                                              _pickAttachments(images: false)),
+                                      icon: Icon(Icons.add_rounded,
+                                          size: 19, color: context.subtle),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    IconButton(
+                                      tooltip: '添加图片',
+                                      constraints: const BoxConstraints.tightFor(
+                                          width: 32, height: 32),
+                                      padding: EdgeInsets.zero,
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: _busy
+                                          ? null
+                                          : () => unawaited(
+                                              _pickAttachments(images: true)),
+                                      icon: Icon(Icons.image_outlined,
+                                          size: 18, color: context.subtle),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Align(
+                                        alignment: Alignment.centerRight,
+                                        child: mobileModelPill,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    SizedBox.square(
+                                      dimension: 34,
+                                      child: IconButton(
+                                        tooltip: _busy ? '停止' : '发送',
+                                        padding: EdgeInsets.zero,
+                                        style: IconButton.styleFrom(
+                                          backgroundColor: context.ink,
+                                          foregroundColor: context.canvas,
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(11),
+                                          ),
+                                        ),
+                                        onPressed: _busy ? _stop : _send,
+                                        icon: Icon(
+                                          _busy
+                                              ? Icons.stop_outlined
+                                              : Icons.arrow_upward_rounded,
+                                          size: 18,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    }
+
+                    // ───── PC 电脑端：方案 A（输入框内仅 + 和 ↑，正下方独立极简底条）─────
+                    final modelPill = Builder(
+                      builder: (anchor) => TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: context.ink,
+                          backgroundColor: context.chip,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          minimumSize: const Size(34, 30),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: const StadiumBorder(),
+                        ),
+                        onPressed: _busy ? null : () => _chooseModel(anchor),
+                        child: Text(
+                          '${resolved == null ? "选择模型" : _config.modelDisplayName(resolved.$2)} · ${_config.reasoningLabel}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                      ),
+                    );
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          key: const ValueKey('any-input-box'),
+                          margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+                          padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+                          decoration: BoxDecoration(
+                            color: context.isDark
+                                ? const Color(0xff141414)
+                                : Colors.white,
+                            borderRadius: BorderRadius.circular(24),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.06),
+                                blurRadius: 16,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (attachmentsChip != null) attachmentsChip,
+                              if (skillMenu != null) skillMenu,
+                              TextField(
+                                controller: _input,
+                                focusNode: _inputFocus,
+                                minLines: 2,
+                                maxLines: 6,
+                                onChanged: (v) {
+                                  widget.appState.draftStore
+                                      .write(_draftKey, v);
+                                  setState(() => _selectedSkill = 0);
+                                },
+                                onSubmitted: (_) => _send(),
+                                textInputAction: TextInputAction.newline,
+                                decoration: InputDecoration(
                                   hintText: '与 $name 对话',
                                   filled: false,
                                   contentPadding: const EdgeInsets.symmetric(
                                       horizontal: 12, vertical: 10),
                                   border: InputBorder.none,
                                   enabledBorder: InputBorder.none,
-                                  focusedBorder: InputBorder.none)),
-                          Row(children: [
-                            PopupMenuButton<bool>(
-                                tooltip: '添加附件',
-                                enabled: !_busy,
-                                icon: const Icon(Icons.add_rounded),
-                                onSelected: (images) =>
-                                    unawaited(_pickAttachments(images: images)),
-                                itemBuilder: (_) => const [
+                                  focusedBorder: InputBorder.none,
+                                ),
+                              ),
+                              Row(
+                                children: [
+                                  PopupMenuButton<bool>(
+                                    tooltip: '添加附件',
+                                    enabled: !_busy,
+                                    icon: const Icon(Icons.add_rounded),
+                                    onSelected: (images) => unawaited(
+                                        _pickAttachments(images: images)),
+                                    itemBuilder: (_) => const [
                                       PopupMenuItem(
                                           value: true, child: Text('发送图片')),
                                       PopupMenuItem(
-                                          value: false, child: Text('发送文件'))
-                                    ]),
-                            if (_workMode) ...[
-                              if (MediaQuery.sizeOf(context).width > 560)
-                                const Spacer(),
-                              _telemetry(messages.reversed.take(10).fold<int>(
-                                  0, (n, m) => n + estimateTokens(m.content))),
-                              _access(),
-                              const SizedBox(width: 4)
+                                          value: false, child: Text('发送文件')),
+                                    ],
+                                  ),
+                                  const Spacer(),
+                                  IconButton.filled(
+                                    tooltip: _busy ? '停止' : '发送',
+                                    onPressed: _busy ? _stop : _send,
+                                    icon: Icon(_busy
+                                        ? Icons.stop_outlined
+                                        : Icons.arrow_upward_rounded),
+                                  ),
+                                ],
+                              ),
                             ],
-                            Flexible(
-                                fit: _workMode &&
-                                        MediaQuery.sizeOf(context).width > 560
-                                    ? FlexFit.loose
-                                    : FlexFit.tight,
+                          ),
+                        ),
+                        Padding(
+                          key: const ValueKey('any-bottom-strip'),
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                          child: Row(
+                            children: [
+                              Expanded(
                                 child: Align(
-                                    widthFactor: _workMode ? 1 : null,
-                                    alignment: _workMode
-                                        ? Alignment.centerLeft
-                                        : Alignment.centerRight,
-                                    child: Builder(
-                                        builder: (anchor) => TextButton(
-                                            style: TextButton.styleFrom(
-                                                foregroundColor: context.ink,
-                                                backgroundColor: context.chip,
-                                                padding: const EdgeInsets.symmetric(
-                                                    horizontal: 6),
-                                                minimumSize: const Size(38, 38),
-                                                shape: const StadiumBorder()),
-                                            onPressed: _busy
-                                                ? null
-                                                : () => _chooseModel(anchor),
-                                            child: Text(
-                                                _workMode && MediaQuery.sizeOf(context).width <= 400
-                                                    ? (resolved == null
-                                                        ? '模型'
-                                                        : _config.modelDisplayName(resolved.$2))
-                                                    : '${resolved == null ? "选择模型" : _config.modelDisplayName(resolved.$2)} · ${_config.reasoningLabel}',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis))))),
-                            const SizedBox(width: 6),
-                            IconButton.filled(
-                                tooltip: _busy ? '停止' : '发送',
-                                onPressed: _busy ? _stop : _send,
-                                icon: Icon(_busy
-                                    ? Icons.stop_outlined
-                                    : Icons.arrow_upward_rounded)),
-                          ]),
-                        ]),
-                  ),
+                                  alignment: Alignment.centerLeft,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        _access(),
+                                        const SizedBox(width: 12),
+                                        _telemetry(recentTokens),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              buildRewindBtn(),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                fit: FlexFit.loose,
+                                child: modelPill,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  }),
                 ],
               ),
             ),
@@ -1828,12 +2184,10 @@ class _MessageBubbleState extends State<_MessageBubble> {
                     icon: const Icon(Icons.copy_outlined, size: 17),
                     onPressed: () =>
                         Clipboard.setData(ClipboardData(text: widget.content))),
-                if (widget.onAction != null)
+                if (!mine && widget.onAction != null)
                   IconButton(
-                      tooltip: mine ? '回退' : '加入收藏夹',
-                      icon: Icon(
-                          mine ? Icons.undo_rounded : Icons.bookmark_border,
-                          size: 18),
+                      tooltip: '加入收藏夹',
+                      icon: const Icon(Icons.bookmark_border, size: 18),
                       onPressed: widget.onAction)
               ])
             ]),
