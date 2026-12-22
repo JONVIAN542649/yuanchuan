@@ -90,6 +90,7 @@ class TransferManager extends ChangeNotifier {
     this.applyFavorites,
     this.readSchedule,
     this.onAnyTask,
+    this.onPhoneRpc,
     this.applySchedule,
     this.assistantHistory,
     this.readMemory,
@@ -112,6 +113,8 @@ class TransferManager extends ChangeNotifier {
 
   /// 课表插件：读本机课表载荷 / 合并对端载荷。两者都为 null 表示本端没装课表。
   final Future<void> Function(SecureChannel,Map<String,dynamic>)? onAnyTask;
+  final Future<Map<String, dynamic>> Function(
+      String peerId, Map<String, dynamic> req)? onPhoneRpc;
   final Map<String, dynamic> Function(String peer)? readSchedule;
   final Future<void> Function(String peer, Map<String, dynamic> data)?
       applySchedule;
@@ -934,6 +937,18 @@ class TransferManager extends ChangeNotifier {
             if(!privatePeer||onAnyTask==null)return;
             await onAnyTask!(channel,message.header);
             return;
+          case 'phoneRpcV1':
+            if (!privatePeer || onPhoneRpc == null) {
+              await channel.sendJson('phoneRpcReply', {
+                'ok': false,
+                'code': 'UNAVAILABLE',
+                'message': '对端未启用手机 RPC 服务',
+              });
+              return;
+            }
+            final res = await onPhoneRpc!(channel.peerId, message.header);
+            await channel.sendJson('phoneRpcReply', res);
+            return;
           case 'scheduleV1':
             // 课表插件：与收藏同一套「先对摘要、不同则互换整份」的握手，
             // 但载荷只含课表，不碰凭据、保险箱、收藏。
@@ -1181,6 +1196,58 @@ class TransferManager extends ChangeNotifier {
     }
     await _closeChannel(channel);
     return null;
+  }
+
+  /// 局域网直连双向鉴权 RPC：由电脑 Any 安全调用手机端已授权能力。
+  Future<Map<String, dynamic>> callPhoneRpc(
+    String id,
+    String method,
+    Map<String, dynamic> params,
+  ) async {
+    final trusted = deviceStore.byId(id);
+    if (trusted == null) {
+      return {
+        'ok': false,
+        'code': 'DEVICE_NOT_FOUND',
+        'message': '未找到已配对设备',
+      };
+    }
+    SecureChannel? channel;
+    try {
+      channel = await _openSenderChannel(id, directOnly: true);
+      if (channel == null ||
+          channel.peerId != id ||
+          trusted.publicKey != base64Encode(channel.peerPublicKey) ||
+          !isPrivateLan(channel.socket.remoteAddress)) {
+        return {
+          'ok': false,
+          'code': 'PEER_OFFLINE_OR_UNTRUSTED',
+          'message': '对端离线或未通过局域网双向鉴权',
+        };
+      }
+      await channel.sendJson('phoneRpcV1', {
+        'listenPort': serverPort,
+        'method': method,
+        'params': params,
+      });
+      final reply = await channel.read(timeout: const Duration(seconds: 15));
+      if (reply.type != 'phoneRpcReply') {
+        return {
+          'ok': false,
+          'code': 'BAD_REPLY',
+          'message': '收到异常 RPC 响应',
+        };
+      }
+      return reply.header;
+    } catch (e) {
+      return {
+        'ok': false,
+        'code': 'RPC_FAILED',
+        'message': '$e',
+      };
+    } finally {
+      if (channel != null) await _closeChannel(channel);
+    }
   }
 
   /// 课表同步（发起端）：把本机课表推给对端，并接收对端更晚的一份。

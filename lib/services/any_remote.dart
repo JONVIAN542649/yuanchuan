@@ -14,7 +14,12 @@ Future<String> sendAnyTask(
     void Function(String) tool,
     AskPermission ask) async {
   token.check();
-  token.onStop = channel.socket.destroy;
+  token.onStop = () {
+    unawaited(channel
+        .sendJson('anyCancel', const {})
+        .catchError((_) {})
+        .whenComplete(channel.socket.destroy));
+  };
   try {
     await channel.sendJson('anyTask', {'prompt': prompt, 'effort': effort});
     final text = StringBuffer();
@@ -27,9 +32,27 @@ Future<String> sendAnyTask(
           text.write(value);
           delta(value);
         case 'anyUsage':
-          final pair = value.split(',');
-          if (pair.length == 2) {
-            token.onUsage?.call(int.parse(pair.first), int.parse(pair.last));
+          final parts = value.split(',');
+          if (parts.length == 4) {
+            final total = int.tryParse(parts[0]);
+            final output = int.tryParse(parts[1]);
+            final prompt = int.tryParse(parts[2]);
+            final cached = int.tryParse(parts[3]);
+            if (total != null && output != null) {
+              token.onUsage?.call(total, output);
+              token.onUsageDetail?.call(
+                totalTokens: total,
+                completionTokens: output,
+                promptTokens: prompt != null && prompt >= 0 ? prompt : null,
+                cachedTokens: cached != null && cached >= 0 ? cached : null,
+              );
+            }
+          } else if (parts.length == 2) {
+            final total = int.tryParse(parts.first);
+            final output = int.tryParse(parts.last);
+            if (total != null && output != null) {
+              token.onUsage?.call(total, output);
+            }
           }
         case 'anyThought':
           token.onThought?.call(value);
@@ -88,6 +111,10 @@ Future<void> serveAnyTask(
     try {
       while (!done) {
         final e = await channel.read(timeout: const Duration(minutes: 10));
+        if (e.type == 'anyCancel') {
+          token.stop();
+          break;
+        }
         if (e.type != 'anyDecision') break;
         pending.remove(e.header['id'])?.complete(e.header['approved'] == true);
       }
@@ -102,7 +129,16 @@ Future<void> serveAnyTask(
 
   unawaited(decisions());
   token.onUsage = (total, output) => send('anyUsage', '$total,$output');
-  token.onThought = (s) => send('anyThought', s);
+  token.onUsageDetail = (
+          {required int totalTokens,
+          required int completionTokens,
+          int? promptTokens,
+          int? cachedTokens}) =>
+      send('anyUsage',
+          '$totalTokens,$completionTokens,${promptTokens ?? -1},${cachedTokens ?? -1}');
+  token.onThought = (s) {
+    if (s.isNotEmpty) send('anyThought', s);
+  };
   try {
     final answer = await run(prompt, data['effort'] as String? ?? 'auto', token,
         (s) => send('anyText', s), (s) => send('anyTool', s), (s) async {

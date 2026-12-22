@@ -763,6 +763,29 @@ class _SettingsPageState extends State<SettingsPage>
                   if (mounted) setState(() => _hideRecents = value);
                 },
               ),
+              _SwitchRow(
+                icon: Icons.content_paste_search_outlined,
+                title: '远程剪贴板',
+                help: '允许已配对电脑 Any 在局域网直连下读取/写入手机剪贴板，可随时关闭',
+                value: state.phoneRpc.permissions.clipboardRead &&
+                    state.phoneRpc.permissions.clipboardWrite,
+                onChanged: (value) async {
+                  await state.phoneRpc.update(state.phoneRpc.permissions
+                      .copyWith(clipboardRead: value, clipboardWrite: value));
+                  if (mounted) setState(() {});
+                },
+              ),
+              _SwitchRow(
+                icon: Icons.folder_open_outlined,
+                title: '远程读文件',
+                help: '允许已配对电脑 Any 读取原传共享目录内的文件，可随时关闭',
+                value: state.phoneRpc.permissions.fileRead,
+                onChanged: (value) async {
+                  await state.phoneRpc.update(
+                      state.phoneRpc.permissions.copyWith(fileRead: value));
+                  if (mounted) setState(() {});
+                },
+              ),
             ],
           ),
         ),

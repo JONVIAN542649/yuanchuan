@@ -150,11 +150,21 @@ if(a<1||b<a||b>11)return null;return (start:a,end:b);
             .toList()
           ..sort((a, b) => b.y.compareTo(a.y));
         final meta = StringBuffer(detail.text);
+        var lastMetaY = detail.y;
+        final trailingLabel = RegExp(r'(?:校区|场地|教室|地点|教师|老师|任课教师)[:：]\s*$');
         for (final p in below) {
           if (isDetail(p.text)) break;
           final text = p.text.trim();
-          if (text.contains('/') || text.contains(':') || text.contains('：')) {
+          if (text.isEmpty) continue;
+          final continuesLabel = trailingLabel.hasMatch(meta.toString()) &&
+              (lastMetaY - p.y).abs() <= 16 &&
+              !RegExp(r'^(?:星期|节次|时间段|上午|下午|晚上)').hasMatch(text);
+          if (text.contains('/') ||
+              text.contains(':') ||
+              text.contains('：') ||
+              continuesLabel) {
             meta.write(text);
+            lastMetaY = p.y;
           } else {
             break;
           }

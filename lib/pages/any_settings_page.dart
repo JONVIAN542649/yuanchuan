@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/any_config.dart';
+import '../services/any_mcp.dart';
 import '../services/any_memory.dart';
 import '../theme/app_theme.dart';
 import '../theme/smooth_scroll.dart';
@@ -17,11 +18,13 @@ class AnySettingsPage extends StatefulWidget {
   const AnySettingsPage({
     required this.configStore,
     required this.memoryStore,
+    this.mcpManager,
     super.key,
   });
 
   final AnyConfigStore configStore;
   final AnyMemoryStore memoryStore;
+  final McpClientManager? mcpManager;
 
   @override
   State<AnySettingsPage> createState() => _AnySettingsPageState();
@@ -184,6 +187,10 @@ class _AnySettingsPageState extends State<AnySettingsPage> {
                     ),
                     const SizedBox(height: 12),
                     _WorkSettings(cfg),
+                    if (widget.mcpManager != null) ...[
+                      const SizedBox(height: 12),
+                      _McpSettingsCard(manager: widget.mcpManager!),
+                    ],
                     if (!Platform.isWindows)
                       _CardSection(
                         title: '模型槽位',
@@ -1211,4 +1218,170 @@ class _WorkSettings extends StatelessWidget {
                     })
             ])
       ]));
+}
+
+/// Bug 3 [3] MCP 扩展服务配置与开关面板（stdio + Streamable HTTP / SSE）。
+class _McpSettingsCard extends StatelessWidget {
+  const _McpSettingsCard({required this.manager});
+  final McpClientManager manager;
+
+  Future<void> _addDialog(BuildContext context) async {
+    final idCtrl = TextEditingController();
+    final targetCtrl = TextEditingController();
+    final argsCtrl = TextEditingController();
+    var transport = 'http';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('添加 MCP 服务'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: idCtrl,
+                decoration: const InputDecoration(labelText: '服务标识（英文/数字）'),
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: transport,
+                decoration: const InputDecoration(labelText: '传输协议'),
+                items: const [
+                  DropdownMenuItem(
+                      value: 'http', child: Text('Streamable HTTP / SSE')),
+                  DropdownMenuItem(value: 'stdio', child: Text('本地 stdio')),
+                ],
+                onChanged: (v) => setState(() => transport = v ?? 'http'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: targetCtrl,
+                decoration: InputDecoration(
+                  labelText: transport == 'http' ? '服务 URL' : '可执行命令',
+                  hintText: transport == 'http'
+                      ? 'http://127.0.0.1:8000/mcp'
+                      : 'npx',
+                ),
+              ),
+              if (transport == 'stdio') ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: argsCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '参数（空格分隔）',
+                    hintText: '-y @modelcontextprotocol/server-filesystem',
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('保存并连接'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final id = idCtrl.text.trim();
+    final target = targetCtrl.text.trim();
+    final args = argsCtrl.text
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((s) => s.isNotEmpty)
+        .toList();
+    idCtrl.dispose();
+    targetCtrl.dispose();
+    argsCtrl.dispose();
+    if (ok == true && id.isNotEmpty && target.isNotEmpty) {
+      await manager.upsertServer(McpServerConfig(
+        id: id,
+        transport: transport,
+        enabled: true,
+        url: transport == 'http' ? target : '',
+        command: transport == 'stdio' ? target : '',
+        args: transport == 'stdio' ? args : const [],
+      ));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: manager,
+        builder: (context, _) {
+          final servers = manager.servers;
+          return _CardSection(
+            title: 'MCP 扩展服务',
+            help: '支持标准 stdio 与 Streamable HTTP / SSE；启用后自动注入工具列表。',
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: '刷新全部连接',
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  onPressed: () => unawaited(manager.refreshAll()),
+                ),
+                FilledButton.tonalIcon(
+                  onPressed: () => _addDialog(context),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('添加'),
+                ),
+              ],
+            ),
+            child: servers.isEmpty
+                ? Text(
+                    '尚未添加 MCP 服务，配置文件：mcp_servers.json',
+                    style: TextStyle(fontSize: 13, color: context.subtle),
+                  )
+                : Column(
+                    children: [
+                      for (final srv in servers)
+                        Builder(builder: (context) {
+                          final st = manager.stateOf(srv.id);
+                          final desc = st.connected
+                              ? '已连接 · ${st.tools.length} 个工具'
+                              : (st.error != null
+                                  ? '未连接 · ${st.error}'
+                                  : '已停用');
+                          return ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(srv.id),
+                            subtitle: Text(
+                              '${srv.transport.toUpperCase()} · $desc',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: context.subtle,
+                              ),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Switch(
+                                  value: srv.enabled,
+                                  onChanged: (v) => unawaited(
+                                      manager.toggleServer(srv.id, v)),
+                                ),
+                                IconButton(
+                                  tooltip: '删除',
+                                  icon: const Icon(Icons.delete_outline,
+                                      size: 18),
+                                  onPressed: () =>
+                                      unawaited(manager.removeServer(srv.id)),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                    ],
+                  ),
+          );
+        },
+      );
 }

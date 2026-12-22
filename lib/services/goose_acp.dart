@@ -24,6 +24,8 @@ class GooseAcp {
   int _seq = 0;
   bool _busy = false;
   Future<void>? _starting;
+  Future<void>? _closing;
+  Completer<void>? _turnDone;
   late String _secret;
   _Turn? _turn;
   static const pc = {
@@ -31,8 +33,14 @@ class GooseAcp {
     'file_search',
     'file_read',
     'file_write',
-    'pc_run_command'
+    'pc_run_command',
+    'code_sandbox_run',
+    'gui_inspect',
+    'gui_action',
+    'phone_rpc',
   };
+  static bool isToolAllowed(String name) =>
+      allowed.contains(name) || name.startsWith('mcp__');
   static const allowed = {
     ...pc,
     'schedule_query',
@@ -96,9 +104,10 @@ class GooseAcp {
         .timeout(const Duration(seconds: 12));
   }
 
-  void _fail() {
+  void _fail([Object? error]) {
+    final err = error ?? StateError('Goose ACP 连接已断开');
     for (final c in _pending.values) {
-      if (!c.isCompleted) c.completeError(StateError('Goose ACP 连接已断开'));
+      if (!c.isCompleted) c.completeError(err);
     }
     _pending.clear();
   }
@@ -160,7 +169,8 @@ class GooseAcp {
     if (type == 'tool_call') {
       final meta = u['_meta']?['goose']?['toolCall'];
       if (meta?['extensionName'] == 'yuanchuan' &&
-          allowed.any((n) => meta['toolName'] == 'yuanchuan__$n')) {
+          (allowed.any((n) => meta['toolName'] == 'yuanchuan__$n') ||
+              '${meta['toolName']}'.startsWith('yuanchuan__mcp__'))) {
         turn.approvable.add(u['toolCallId']);
       }
     }
@@ -168,7 +178,9 @@ class GooseAcp {
       final s = u['content']?['text'];
       if (s is! String) return;
       if (type == 'agent_thought_chunk') {
-        turn.token.onThought?.call(s);
+        if (s.isNotEmpty && !turn.receivedDirectThought) {
+          turn.token.onThought?.call(s);
+        }
       } else {
         turn.text.write(s);
         turn.delta(s);
@@ -188,8 +200,21 @@ class GooseAcp {
       required bool auto,
       required void Function(String) delta,
       required void Function(String) tool}) async {
-    if (_busy) throw StateError('电脑正在处理另一项任务');
+    if (_busy) {
+      if (_turn?.token.stopped == true) {
+        await _turnDone?.future
+            .timeout(const Duration(milliseconds: 2500), onTimeout: () {});
+        if (_busy) {
+          await close();
+          _busy = false;
+        }
+      } else {
+        throw StateError('电脑正在处理另一项任务');
+      }
+    }
     _busy = true;
+    final doneCompleter = _turnDone = Completer<void>();
+    var needsClose = false;
     final turn =
         _Turn(provider, model, effort, context, token, ask, auto, delta, tool)
           ..config = config;
@@ -200,11 +225,16 @@ class GooseAcp {
       await Directory(context.effectiveWorkspaceDir).create(recursive: true);
       token.onStop = () {
         if (_turn != turn) return;
-        _send({
-          'method': 'session/cancel',
-          'params': {'sessionId': turn.id}
-        });
-        unawaited(close());
+        // 仅取消当前轮次，避免销毁共享 Goose ACP 进程池引发后续 SocketException。
+        if (turn.id.isNotEmpty) {
+          try {
+            _send({
+              'method': 'session/cancel',
+              'params': {'sessionId': turn.id}
+            });
+          } catch (_) {}
+        }
+        _fail(const HttpException('已停止'));
       };
       final session = await _request('session/new', {
         'cwd': context.effectiveWorkspaceDir,
@@ -229,20 +259,24 @@ class GooseAcp {
       if (res['stopReason'] == 'cancelled') throw StateError('执行已取消');
       return turn.text.isEmpty ? '任务结束，模型未返回正文。' : turn.text.toString();
     } catch (_) {
-      await close();
+      if (!token.stopped) needsClose = true;
       rethrow;
     } finally {
       token.onStop = null;
       _turn = null;
-      if (_proc != null && turn.id.isNotEmpty) {
+      if (!needsClose && _proc != null && turn.id.isNotEmpty) {
         try {
           await _request('session/close', {'sessionId': turn.id})
-              .timeout(const Duration(seconds: 3));
+              .timeout(const Duration(seconds: 2));
         } catch (_) {
-          await close();
+          needsClose = true;
         }
       }
+      if (needsClose) {
+        await close();
+      }
       _busy = false;
+      if (!doneCompleter.isCompleted) doneCompleter.complete();
     }
   }
 
@@ -316,8 +350,9 @@ class GooseAcp {
         return {
           'result': {
             'tools': [
-              for (final schema in t.harness.schemas())
-                if (allowed.contains(schema['function']['name']))
+              for (final schema in t.harness
+                  .schemas(mcpManager: t.context.mcpManager))
+                if (isToolAllowed('${schema['function']['name']}'))
                   {
                     'name': schema['function']['name'],
                     'description': schema['function']['description'],
@@ -330,7 +365,7 @@ class GooseAcp {
         final String name = params['name'];
         final args = Map<String, dynamic>.from(params['arguments'] ?? {});
         try {
-          if (!allowed.contains(name) || _turn != t) throw StateError('工具不可用');
+          if (!isToolAllowed(name) || _turn != t) throw StateError('工具不可用');
           t.token.check();
           t.tool(name);
           if ((t.config != null
@@ -369,7 +404,8 @@ class GooseAcp {
   Future<void> _complete(_Turn t, HttpResponse r, Json msg) async {
     final tools = [
       for (final tool in msg['tools'] ?? [])
-        if (allowed.any((n) => tool['function']['name'] == 'yuanchuan__$n'))
+        if (allowed.any((n) => tool['function']['name'] == 'yuanchuan__$n') ||
+            '${tool['function']['name']}'.startsWith('yuanchuan__mcp__'))
           tool
     ];
     final stream = msg['stream'] == true;
@@ -400,6 +436,17 @@ class GooseAcp {
         tools.isEmpty) {
       throw StateError('Goose 未能连接原传工具，请重新打开工作对话');
     }
+    final originalOnThought = t.token.onThought;
+    final proxyToken = AnyCancellation()
+      ..onUsage = t.token.onUsage
+      ..onUsageDetail = t.token.onUsageDetail
+      ..onThought = (s) {
+        if (s.isNotEmpty) {
+          t.receivedDirectThought = true;
+          originalOnThought?.call(s);
+        }
+      };
+    unawaited(t.token.onCancelled.then((_) => proxyToken.stop()));
     final answer = await defaultAnyCompletion(
         t.provider,
         t.model,
@@ -414,9 +461,9 @@ class GooseAcp {
               if (m['role'] != 'system') m
           ],
           if (tools.isNotEmpty) 'tools': tools,
-          if (t.effort != 'auto') 'reasoning_effort': t.effort
+          ...normalizeReasoningParams(t.provider, t.model, t.effort),
         },
-        cancellation: t.token,
+        cancellation: proxyToken,
         onDelta: stream ? (s) => emit({'content': s}) : null);
     final calls = answer['tool_calls'] as List? ?? [];
     for (final c in calls) {
@@ -447,7 +494,11 @@ class GooseAcp {
     }
   }
 
-  Future<void> close() async {
+  Future<void> close() => _closing ??= _closeInternal().whenComplete(() {
+        _closing = null;
+      });
+
+  Future<void> _closeInternal() async {
     final proc = _proc, server = _server, root = _root;
     _proc = null;
     _server = null;
@@ -490,6 +541,7 @@ class _Turn {
       cancellation: token,
       completion: defaultAnyCompletion);
   final approvable = <String>{};
+  bool receivedDirectThought = false;
   String id = '';
   final key = DateTime.now().microsecondsSinceEpoch.toString();
   final text = StringBuffer();

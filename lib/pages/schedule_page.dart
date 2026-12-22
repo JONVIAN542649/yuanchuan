@@ -1135,31 +1135,38 @@ class _CourseBlock extends StatelessWidget {
                         )
                       else
                         const Spacer(),
-                      if (teacher.isNotEmpty)
-                        Text(
-                          teacher,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textScaler: TextScaler.noScaling,
-                          style: TextStyle(
-                            height: 1.15,
-                            color: const Color(0xffe0e0dd),
-                            fontSize: teacherSize,
-                            fontWeight: FontWeight.w400,
-                          ),
-                        ),
-                      if (room.isNotEmpty)
-                        Text(
-                          room,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textScaler: TextScaler.noScaling,
-                          style: TextStyle(
-                            height: 1.15,
-                            color: const Color(0xffe8e8e4),
-                            fontSize: roomSize,
-                            fontWeight: FontWeight.w400,
-                          ),
+                      if (teacher.isNotEmpty || room.isNotEmpty)
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (teacher.isNotEmpty)
+                              Text(
+                                teacher,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textScaler: TextScaler.noScaling,
+                                style: TextStyle(
+                                  height: 1.15,
+                                  color: const Color(0xffe0e0dd),
+                                  fontSize: teacherSize,
+                                  fontWeight: FontWeight.w400,
+                                ),
+                              ),
+                            if (room.isNotEmpty)
+                              Text(
+                                room,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textScaler: TextScaler.noScaling,
+                                style: TextStyle(
+                                  height: 1.15,
+                                  color: const Color(0xffe8e8e4),
+                                  fontSize: roomSize,
+                                  fontWeight: FontWeight.w400,
+                                ),
+                              ),
+                          ],
                         ),
                     ],
                   );

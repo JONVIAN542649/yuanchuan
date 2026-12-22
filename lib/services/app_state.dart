@@ -16,10 +16,12 @@ import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import '../reminders/store.dart' show ReminderStore,reminderStore;
 import 'any_config.dart';
-import 'any_harness.dart' show AnyCompletionFn,AnyToolContext;
+import 'any_harness.dart' show AnyCancellation, AnyCompletionFn, AnyToolContext;
+import 'any_mcp.dart';
 import 'goose_acp.dart';
 import 'any_remote.dart';
 import 'any_memory.dart';
+import 'phone_rpc.dart';
 import 'any_session_store.dart';
 import 'auto_sync.dart';
 import 'chat_store.dart';
@@ -172,6 +174,8 @@ class AppState extends ChangeNotifier {
   final DraftStore draftStore = DraftStore();
   final goose = GooseAcp();
   bool _remoteBusy = false;
+  AnyCancellation? _activeRemoteToken;
+  Completer<void>? _remoteDone;
   Future<bool> confirmAny(String title, String details) async {
     final context = navigatorKey.currentState?.overlay?.context;
     if (context == null || _disposed) return false;
@@ -199,8 +203,23 @@ class AppState extends ChangeNotifier {
     SecureChannel channel,
     Map<String, dynamic> data,
   ) async {
-    if (_remoteBusy) return;
+    if (_remoteBusy) {
+      if (_activeRemoteToken?.stopped == true) {
+        await _remoteDone?.future
+            .timeout(const Duration(seconds: 3), onTimeout: () {});
+      }
+      if (_remoteBusy) {
+        try {
+          await channel.sendJson(
+            'anyError',
+            {'text': '电脑正在处理上一条任务，请稍候重试'},
+          );
+        } catch (_) {}
+        return;
+      }
+    }
     _remoteBusy = true;
+    final done = _remoteDone = Completer<void>();
     try {
       await serveAnyTask(channel, data, (
         prompt,
@@ -210,15 +229,20 @@ class AppState extends ChangeNotifier {
         tool,
         ask,
       ) async {
+        _activeRemoteToken = token;
         final peer = deviceStore.byId(channel.peerId);
         final resolved = anyConfig.resolveModel(workMode: true);
         if (peer == null || resolved == null) throw StateError('未配置电脑工作模型');
         token.check();
         final auto = anyConfig.autoExecute;
-        if (!await confirmAny(
-          '来自「${peer.name}」的工作请求',
-          '使用电脑模型，课表与待办可直接编辑。${auto ? "已开启自动执行，允许文件操作和 PowerShell。" : "按电脑访问权限设置执行。"}\n\n$prompt',
-        )) {
+        final confirmed = await Future.any<bool>([
+          confirmAny(
+            '来自「${peer.name}」的工作请求',
+            '使用电脑模型，课表与待办可直接编辑。${auto ? "已开启自动执行，允许文件操作和 PowerShell。" : "按电脑访问权限设置执行。"}\n\n$prompt',
+          ),
+          token.onCancelled.then((_) => false),
+        ]);
+        if (!confirmed) {
           throw StateError('未授权');
         }
         token.check();
@@ -237,7 +261,11 @@ class AppState extends ChangeNotifier {
             memoryStore: anyMemory,
             searchConfig: anyConfig.search,
             scheduleStore: scheduleStore,
-            chatStore:maybeChatStore, sendToPeer:sendTextByPeerQuery,workspaceDir: anyWorkspaceDir,
+            chatStore:maybeChatStore,
+            sendToPeer:sendTextByPeerQuery,
+            workspaceDir: anyWorkspaceDir,
+            mcpManager: mcpClient,
+            callPhoneRpc: callPhoneRpcByQuery,
           ),
           token: token,
           ask: (s) async =>
@@ -248,12 +276,38 @@ class AppState extends ChangeNotifier {
         );
       });
     } finally {
+      _activeRemoteToken = null;
       _remoteBusy = false;
+      if (!done.isCompleted) done.complete();
     }
   }
 
   final AnyConfigStore anyConfig = AnyConfigStore();
   final AnySessionStore anySessions = AnySessionStore();
+  final McpClientManager mcpClient = McpClientManager();
+  final PhoneRpcService phoneRpc = PhoneRpcService();
+
+  Future<Map<String, dynamic>> callPhoneRpcByQuery(
+    String peerQuery,
+    String method,
+    Map<String, dynamic> params,
+  ) async {
+    final q = peerQuery.trim().toLowerCase();
+    final candidates = deviceStore.devices
+        .where((d) =>
+            d.id.toLowerCase() == q ||
+            d.name.toLowerCase().contains(q) ||
+            (q.isEmpty && d.platform.toLowerCase() == 'android'))
+        .toList();
+    if (candidates.isEmpty) {
+      return {
+        'ok': false,
+        'code': 'DEVICE_NOT_FOUND',
+        'message': '未找到匹配的已配对手机：$peerQuery',
+      };
+    }
+    return transferManager.callPhoneRpc(candidates.first.id, method, params);
+  }
   AnyMemoryStore? _anyMemory;
   String? _anyWorkspaceDir;
 
@@ -915,6 +969,8 @@ class AppState extends ChangeNotifier {
       await _loadFontScale();
       await draftStore.load();
       await anyConfig.load();
+      await phoneRpc.load();
+      unawaited(mcpClient.load(autoConnect: Platform.isWindows));
       if (Platform.isWindows && !_disposed) {
         unawaited(goose.start().catchError((Object _)=>goose.close()));
       }
@@ -970,6 +1026,11 @@ class AppState extends ChangeNotifier {
             chatStore.attachFavorite(peer, id, record),
         applyFavorites: (peer, data) => chatStore.mergeFavorites(peer, data),
         onAnyTask: Platform.isWindows ? _acceptAnyTask : null,
+        onPhoneRpc: (peerId, req) => phoneRpc.handleRequest(
+          req,
+          sharedDir: _anyWorkspaceDir ?? Directory.systemTemp.path,
+          secrets: anyConfig.activeSecretValues,
+        ),
         readSchedule: (peer) => scheduleStore.payload(),
         applySchedule: (peer, data) => scheduleStore.merge(peer, data),
         assistantHistory:anySessions,

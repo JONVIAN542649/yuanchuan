@@ -8,6 +8,8 @@ import 'dart:typed_data' show BytesBuilder;
 // ignore: deprecated_member_use
 import 'work_markdown.dart';
 // ignore: deprecated_member_use
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
@@ -23,6 +25,13 @@ import '../services/app_state.dart';
 import '../theme/app_theme.dart';
 import '../theme/smooth_scroll.dart';
 import 'any_settings_page.dart';
+import 'streaming_text.dart';
+
+/// Bug 4 三态意图优先滚动状态机：
+/// - [followingBottom]: 处于底部，新内容到达时自动跟随；
+/// - [userScrolledUp]: 用户主动向上滚/滑（哪怕 1px），立即解绑，严禁自动回吸；
+/// - [explicitResume]: 用户显式点击「回到底部」或手动滚回 <= 16px，动画完成后切回 [followingBottom]。
+enum _ScrollFollowState { followingBottom, userScrolledUp, explicitResume }
 
 /// 独立「Any」页面（双端统一）：
 /// - 左：模式切换胶囊（助理 / 工作）与工作模式历史会话列表；
@@ -89,7 +98,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         modeEpoch != _modeEpoch ||
         !_workMode;
     Future<void> tick() async {
-      if (stale() || _running) return;
+      // 流式输出期间暂停非关键后台同步，确保 60fps 动效流畅。
+      if (stale() || _running || _busy) return;
       final peers = widget.appState.onlineDevices
           .where((d) => d.device.platform.toLowerCase() == 'windows')
           .toList();
@@ -116,7 +126,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         }
         if (stale()) return;
         // 严禁同步回调反向切换模式或新建工作会话；仅在当前仍是工作模式且本地已有其他会话时就地切换。
-        if (!_busy && _sessions.sessionById(_activeSessionId) == null) {
+        if (!(_busy && _busySessionId == _activeSessionId) &&
+            _sessions.sessionById(_activeSessionId) == null) {
           final fallback = _sessions.workSessions.firstOrNull;
           if (fallback != null) {
             setState(() {
@@ -124,8 +135,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
               _activeSessionId = fallback.id;
               _overrideModel = null;
               _attachments.clear();
-              _following = true;
-              _lastOffset = null;
+              _resetScrollFollow();
             });
             _restoreDraft();
             _follow();
@@ -227,7 +237,6 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   }
 
   Future<void> _shortcutNew() async {
-    if (_busy) return;
     final needsSession = _workMode || _sessions.workSessions.isNotEmpty;
     if (!_workMode) {
       await _switchMode(true);
@@ -235,6 +244,69 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     }
     if (needsSession) await _newWorkSession();
     if (mounted) _inputFocus.requestFocus();
+  }
+
+  void _showTelemetryPopover(
+    BuildContext anchor, {
+    required String prefix,
+    required int used,
+    required int limit,
+    required int remainPct,
+    required int rate,
+    required int cachePct,
+  }) {
+    final box = anchor.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final at = box.localToGlobal(Offset.zero);
+    final size = MediaQuery.sizeOf(anchor);
+    final left = at.dx.clamp(12.0, (size.width - 232.0).clamp(12.0, size.width));
+    final bottom = (size.height - at.dy + 8.0).clamp(12.0, size.height - 140.0);
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder: (ctx) => Stack(
+        children: [
+          Positioned(
+            left: left,
+            bottom: bottom,
+            child: Material(
+              key: const ValueKey('any-telemetry-popover'),
+              elevation: 10,
+              color: ctx.surface,
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                width: 220,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: ctx.line),
+                ),
+                child: DefaultTextStyle(
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.55,
+                    color: ctx.ink,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('$prefix$used / $limit tokens'),
+                      Text('剩余上下文：$remainPct%',
+                          style: TextStyle(color: ctx.subtle)),
+                      Text('输出速率：$rate tok/s'),
+                      Text('缓存命中：$cachePct%'),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _telemetry(
@@ -248,7 +320,6 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         builder: (context, tick, _) {
           final exact = _reportedTokens != null && _input.text.isEmpty;
           final prefix = exact ? '' : '估算 ';
-          final approx = _reportedOut == null ? '≈' : '';
           final used = (_reportedTokens ?? (input + (_busy ? _outTokens : 0))) +
               estimateTokens(_input.text);
           final ratio = (used / _config.contextLimit).clamp(0.0, 1.0);
@@ -264,6 +335,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                       .round()
                       .clamp(0, 100)
                   : 0;
+          final remainPct = ((1 - ratio) * 100).round();
           final ringColor = ratio > .85
               ? const Color(0xffd26962)
               : ratio >= .60
@@ -276,37 +348,51 @@ class _AiAssistantPageState extends State<AiAssistantPage>
             color: context.subtle,
             fontFeatures: const [FontFeature.tabularFigures()],
           );
-          return Tooltip(
-            triggerMode: TooltipTriggerMode.tap,
-            message:
-                '$prefix$used / ${_config.contextLimit} tokens\n剩余 ${((1 - ratio) * 100).round()}%\n速率 $approx$rate tok/s\n缓存命中 $cachePct%',
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('$approx$rate tok/s', style: monoStyle),
-                SizedBox(width: gap),
-                Text(
-                  '$cachePct%',
-                  style: monoStyle.copyWith(color: cacheColor),
-                ),
-                if (showRing) ...[
-                  SizedBox(width: gap),
-                  SizedBox.square(
-                    dimension: ringSize,
-                    child: CircularProgressIndicator(
-                      value: ratio,
-                      strokeWidth: 2.1,
-                      color: ringColor,
-                      backgroundColor: context.line,
+          return Builder(
+            builder: (anchor) => InkWell(
+              key: const ValueKey('any-telemetry-trigger'),
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => _showTelemetryPopover(
+                anchor,
+                prefix: prefix,
+                used: used,
+                limit: _config.contextLimit,
+                remainPct: remainPct,
+                rate: rate,
+                cachePct: cachePct,
+              ),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('$rate tok/s', style: monoStyle),
+                    SizedBox(width: gap),
+                    Text(
+                      '$cachePct%',
+                      style: monoStyle.copyWith(color: cacheColor),
                     ),
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    '${(ratio * 100).round()}%',
-                    style: monoStyle.copyWith(color: ringColor),
-                  ),
-                ],
-              ],
+                    if (showRing) ...[
+                      SizedBox(width: gap),
+                      SizedBox.square(
+                        dimension: ringSize,
+                        child: CircularProgressIndicator(
+                          value: ratio,
+                          strokeWidth: 2.1,
+                          color: ringColor,
+                          backgroundColor: context.line,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        '${(ratio * 100).round()}%',
+                        style: monoStyle.copyWith(color: ringColor),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
           );
         },
@@ -350,6 +436,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   String _activeSessionId = AnySessionStore.assistantId;
   AnyModelRef? _overrideModel;
   bool _busy = false;
+  String? _busySessionId;
   String _streamingText = '';
   final List<AnyAttachment> _attachments = [];
 
@@ -373,9 +460,18 @@ class _AiAssistantPageState extends State<AiAssistantPage>
           dense: true,
           leading: const Icon(Icons.build_outlined, size: 16),
           title: Text(s)));
-  bool _following = true;
+  _ScrollFollowState _scrollState = _ScrollFollowState.followingBottom;
+  final ValueNotifier<bool> _showJumpBottom = ValueNotifier<bool>(false);
+  void _resetScrollFollow() {
+    _scrollState = _ScrollFollowState.followingBottom;
+    _lastOffset = null;
+    if (_showJumpBottom.value) _showJumpBottom.value = false;
+  }
+
   final _paint = ValueNotifier<int>(0);
   final _manualExpandedIds = <String>{};
+  bool _thinkingLive = false;
+  bool? _activeThoughtManualExpanded;
   final _thinking = Stopwatch(), _writing = Stopwatch();
   int? _reportedTokens, _reportedOut, _reportedPrompt, _reportedCached;
   int _outTokens = 0;
@@ -391,13 +487,19 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   }
 
   void _recordDelta(String delta) {
+    if (delta.isEmpty) return;
     _thinking.stop();
+    _thinkingLive = false;
     _writing.start();
     _streamingText += delta;
     _outTokens = estimateTokens(_streamingText);
   }
 
   String _thought = '', _shown = '';
+  String _thoughtPrefix = '', _thoughtShown = '';
+  final List<StreamingChunk> _liveAnswerChunks = [];
+  final List<StreamingChunk> _liveThoughtChunks = [];
+  int _chunkSeq = 0;
   int? _frame;
   void _cancelFrame() {
     if (_frame != null) {
@@ -406,57 +508,107 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     _frame = null;
   }
 
+  void _compactChunks(
+    List<StreamingChunk> chunks,
+    void Function(String) appendPrefix,
+    int nowMs,
+  ) {
+    while (chunks.isNotEmpty &&
+        (nowMs - chunks.first.createdAtMs >= 190 || chunks.length > 16)) {
+      appendPrefix(chunks.removeAt(0).text);
+    }
+  }
+
+  int _nextChunkEnd(String full, int currentLen, int backlog) {
+    final step = backlog > 180
+        ? 4
+        : backlog > 80
+            ? 3
+            : backlog > 24
+                ? 2
+                : 1;
+    var end = (currentLen + step).clamp(0, full.length);
+    if (end < full.length && (full.codeUnitAt(end) & 0xfc00) == 0xdc00) {
+      end++;
+    }
+    return end;
+  }
+
   void _drawNext() {
     if (_frame != null || !mounted) return;
     _frame = WidgetsBinding.instance.scheduleFrameCallback((_) {
       _frame = null;
       if (!mounted || !_busy) return;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final thoughtRest = _thought.length - _thoughtShown.length;
+      if (thoughtRest > 0) {
+        final end = _nextChunkEnd(_thought, _thoughtShown.length, thoughtRest);
+        final piece = _thought.substring(_thoughtShown.length, end);
+        _thoughtShown = _thought.substring(0, end);
+        _liveThoughtChunks.add(
+          StreamingChunk(id: ++_chunkSeq, text: piece, createdAtMs: nowMs),
+        );
+      }
+      _compactChunks(_liveThoughtChunks, (s) => _thoughtPrefix += s, nowMs);
+
       final rest = _streamingText.length - _shown.length;
       if (rest > 0) {
-        var end = _shown.length + (rest / 6).ceil().clamp(1, rest);
-        if (end < _streamingText.length &&
-            (_streamingText.codeUnitAt(end) & 0xfc00) == 0xdc00) {
-          end++;
-        }
+        final end = _nextChunkEnd(_streamingText, _shown.length, rest);
+        final piece = _streamingText.substring(_shown.length, end);
         _shown = _streamingText.substring(0, end);
+        _liveAnswerChunks.add(
+          StreamingChunk(id: ++_chunkSeq, text: piece, createdAtMs: nowMs),
+        );
       }
+      _compactChunks(_liveAnswerChunks, (s) => _shownPrefix += s, nowMs);
+
       _paint.value++;
       _follow();
-      if (_shown.length < _streamingText.length) _drawNext();
+      final pendingAnim =
+          _liveAnswerChunks.isNotEmpty || _liveThoughtChunks.isNotEmpty;
+      if (_shown.length < _streamingText.length ||
+          _thoughtShown.length < _thought.length ||
+          pendingAnim) {
+        _drawNext();
+      }
     });
   }
 
-  Widget _reasoning(String text, bool active, [String? id, int ms = 0]) =>
-      ExpansionTile(
-          onExpansionChanged: (expanded) {
-            if (id != null) {
-              if (expanded) {
-                _manualExpandedIds.add(id);
-              } else {
-                _manualExpandedIds.remove(id);
-              }
+  String _shownPrefix = '';
+
+  Widget _reasoning(String text, bool active, [String? id, int ms = 0]) {
+    final isLive = active && id == null;
+    final expanded = isLive
+        ? (_activeThoughtManualExpanded ?? _thinkingLive)
+        : _manualExpandedIds.contains(id);
+    final label = isLive && _thinkingLive
+        ? '思考中'
+        : '思考过程 · ${(ms / 1000).toStringAsFixed(1)}s';
+    return ThinkingStreamCard(
+      key: ValueKey(id != null ? 'thought-$id' : 'active-thought'),
+      title: label,
+      leading: _InfinityMark(animated: isLive && _thinkingLive),
+      expanded: expanded,
+      active: isLive && _thinkingLive,
+      textStyle: TextStyle(color: context.subtle, fontSize: 13, height: 1.5),
+      staticText: isLive ? null : text,
+      livePrefix: isLive ? _thoughtPrefix : '',
+      liveChunks: isLive ? List.of(_liveThoughtChunks) : const [],
+      onToggle: () {
+        setState(() {
+          if (isLive) {
+            _activeThoughtManualExpanded = !expanded;
+          } else if (id != null) {
+            if (_manualExpandedIds.contains(id)) {
+              _manualExpandedIds.remove(id);
+            } else {
+              _manualExpandedIds.add(id);
             }
-          },
-          key: ValueKey(id != null ? 'thought-$id' : 'active-thought'),
-          initiallyExpanded: active || _manualExpandedIds.contains(id),
-          tilePadding: EdgeInsets.zero,
-          minTileHeight: 42,
-          title: Row(children: [
-            _InfinityMark(animated: active),
-            const SizedBox(width: 8),
-            Text(active ? '思考中' : '思考过程 · ${(ms / 1000).toStringAsFixed(1)}s',
-                style: const TextStyle(fontSize: 13))
-          ]),
-          children: [
-            Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                    active && text.length > 100
-                        ? text.substring(text.length - 100)
-                        : text,
-                    maxLines: active ? 3 : null,
-                    style: TextStyle(color: context.subtle, fontSize: 13)))
-          ]);
+          }
+        });
+      },
+    );
+  }
 
   AnyHarness get _harness {
     final token = _cancel;
@@ -473,27 +625,41 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   }
 
   Future<void> _stop() async {
+    final targetSession = _busySessionId ?? _activeSessionId;
     final text = _streamingText;
+    final thought = _thought;
+    final thoughtMs = _thinking.elapsedMilliseconds;
+    final tools = List<String>.of(_toolEvents);
     _cancel?.stop();
     _cancel = null;
     _cancelFrame();
+    _thinking.stop();
+    _writing.stop();
     setState(() {
       _busy = false;
+      _busySessionId = null;
+      _thinkingLive = false;
+      _activeThoughtManualExpanded = null;
       _streamingText = '';
+      _shown = '';
+      _shownPrefix = '';
+      _thought = '';
+      _thoughtPrefix = '';
+      _thoughtShown = '';
+      _liveAnswerChunks.clear();
+      _liveThoughtChunks.clear();
     });
-    if (text.isNotEmpty || _thought.isNotEmpty || _toolEvents.isNotEmpty) {
+    if (text.isNotEmpty || thought.isNotEmpty || tools.isNotEmpty) {
       final stoppedId = 'stopped-${DateTime.now().microsecondsSinceEpoch}';
-      _thinking.stop();
-      _writing.stop();
-      if (_toolEvents.isNotEmpty) {
-        _toolHistory[stoppedId] = List.of(_toolEvents);
+      if (tools.isNotEmpty) {
+        _toolHistory[stoppedId] = tools;
       }
       await _sessions.appendMessage(
-          _activeSessionId,
+          targetSession,
           AnyChatMessage(
               id: stoppedId,
-              thought: _thought,
-              thoughtMs: _thinking.elapsedMilliseconds,
+              thought: thought,
+              thoughtMs: thoughtMs,
               role: 'assistant',
               content: text.isEmpty ? '已停止' : text,
               timestamp: DateTime.now()));
@@ -501,7 +667,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   }
 
   Future<void> _rewind(AnyChatMessage m) async {
-    if (_busy) return;
+    if (_busy && _busySessionId == _activeSessionId) return;
     await _sessions.rewind(_activeSessionId, m.id);
     if (!mounted) return;
     _input.text = m.originalText ?? m.content;
@@ -643,6 +809,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         listPeers: () =>
             [for (final d in widget.appState.devices) d.device.name],
         workspaceDir: widget.appState.anyWorkspaceDir,
+        mcpManager: widget.appState.mcpClient,
+        callPhoneRpc: widget.appState.callPhoneRpcByQuery,
       );
 
   @override
@@ -685,6 +853,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     _skillScroll.dispose();
     _inputFocus.dispose();
     _paint.dispose();
+    _showJumpBottom.dispose();
     _chatScroll.removeListener(_trackPosition);
     _chatScroll.dispose();
     super.dispose();
@@ -701,7 +870,6 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   }
 
   Future<void> _newWorkSession() async {
-    if (_busy) return;
     final epoch = ++_modeEpoch;
     _pendingAckEpoch = epoch;
     _modeDebounce?.cancel();
@@ -786,7 +954,6 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   }
 
   Future<void> _pickAttachments({required bool images}) async {
-    if (_busy) return;
     final gateway = widget.appState.gateway;
     final items =
         images ? await gateway.pickImages() : await gateway.pickFiles();
@@ -846,7 +1013,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   }
 
   Future<void> _switchMode(bool workMode) async {
-    if (_busy || _workMode == workMode) return;
+    if (_workMode == workMode) return;
     // 第 1 步：本地乐观提交 + 单调递增 modeSwitchEpoch。
     final epoch = ++_modeEpoch;
     _pendingAckEpoch = epoch;
@@ -860,8 +1027,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       _workMode = workMode;
       _activeSessionId =
           workMode ? last?.id ?? 'pending' : AnySessionStore.assistantId;
-      _following = true;
-      _lastOffset = null;
+      _resetScrollFollow();
     });
     unawaited(widget.appState.draftStore.flush());
     // 第 2/3 步：串行持久化，仅同 epoch ACK 才释放保护锁。
@@ -894,7 +1060,6 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   }
 
   Future<void> _selectWork(String? id) async {
-    if (_busy) return;
     _drawerKey.currentState?.closeDrawer();
     if (id == null) {
       await _newWorkSession();
@@ -911,8 +1076,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       _startSync();
       _overrideModel = null;
       _attachments.clear();
-      _following = true;
-      _lastOffset = null;
+      _resetScrollFollow();
     });
     _restoreDraft();
     _follow();
@@ -921,7 +1085,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   Future<void> _deleteWork(AnySession item) async {
     final list = _sessions.workSessions;
     final index = list.indexWhere((e) => e.id == item.id);
-    if (index < 0 || _busy) return;
+    if (index < 0) return;
     final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -935,7 +1099,10 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                       onPressed: () => Navigator.pop(ctx, true),
                       child: const Text('删除')),
                 ]));
-    if (!mounted || ok != true || _busy) return;
+    if (!mounted || ok != true) return;
+    if (_busy && _busySessionId == item.id) {
+      await _stop();
+    }
     final active = item.id == _activeSessionId;
     await _sessions.deleteSession(item.id);
     if (!mounted) return;
@@ -955,6 +1122,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         builder: (_) => AnySettingsPage(
           configStore: _config,
           memoryStore: widget.appState.anyMemory,
+          mcpManager: widget.appState.mcpClient,
         ),
       ),
     );
@@ -1021,17 +1189,20 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       _paint.value++;
     };
     token.onThought = (s) {
-      if (!mounted || token.stopped) return;
+      if (!mounted || token.stopped || s.isEmpty) return;
       _thinking.start();
+      _thinkingLive = true;
       _thought = readableThought(_thought + s);
       _drawNext();
     };
-    _following = true;
-    _lastOffset = null;
+    _resetScrollFollow();
     setState(() {
       _toolEvents.clear();
       _attachments.clear();
       _busy = true;
+      _busySessionId = sessionId;
+      _thinkingLive = false;
+      _activeThoughtManualExpanded = null;
       _thinking
         ..stop()
         ..reset();
@@ -1040,6 +1211,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         ..reset();
       _clearMeter();
       _shown = _streamingText = _thought = '';
+      _shownPrefix = _thoughtPrefix = _thoughtShown = '';
+      _liveAnswerChunks.clear();
+      _liveThoughtChunks.clear();
     });
     _follow();
     widget.appState.draftStore.clear(_draftKey);
@@ -1083,11 +1257,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         _drawNext();
       }
 
-      final work = _workMode &&
-          app.anyCompletion == null &&
-          attachments.every((a) => a.text != null);
-      if (_workMode && !work && attachments.isNotEmpty) {
-        tool('含图片的对话使用本机模型');
+      final work = _workMode && app.anyCompletion == null;
+      if (_workMode && attachments.any((a) => a.isImage)) {
+        tool('已附加图片（支持多模态视觉 / OCR 解析）');
       }
       final task = [
         _config.expandSkill(text),
@@ -1110,14 +1282,55 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       String? answer;
       if (work && target != null && !_desktopLayout) {
         if (task.length > 64000) throw const FormatException('远程任务过长，请缩短文本或附件');
-        final channel = app.onlineDevices.any((d) => d.device.id == target)
-            ? await app.transferManager
+        final online = app.onlineDevices.any((d) => d.device.id == target);
+        if (online) {
+          var receivedAny = false;
+          void remoteDelta(String s) {
+            receivedAny = true;
+            delta(s);
+          }
+
+          void remoteTool(String s) {
+            receivedAny = true;
+            tool(s);
+          }
+
+          for (var attempt = 0; attempt < 2; attempt++) {
+            final channel = await app.transferManager
                 .openAnyChannel(target)
-                .catchError((_) => null)
-            : null;
-        if (channel != null) {
-          answer = await sendAnyTask(channel, task, _config.reasoningEffort,
-              token, delta, tool, (s) => app.confirmAny('允许电脑执行？', s));
+                .catchError((_) => null);
+            if (channel == null) {
+              if (attempt == 0) {
+                tool('电脑离线，已切换到本机对话');
+              }
+              break;
+            }
+            try {
+              answer = await sendAnyTask(
+                channel,
+                task,
+                _config.reasoningEffort,
+                token,
+                remoteDelta,
+                remoteTool,
+                (s) => app.confirmAny('允许电脑执行？', s),
+              );
+              break;
+            } catch (err) {
+              final isConnErr = err is SocketException ||
+                  err is HttpException &&
+                      err.message.toLowerCase().contains('connection closed');
+              if (attempt == 0 &&
+                  isConnErr &&
+                  !receivedAny &&
+                  _thought.isEmpty &&
+                  !token.stopped) {
+                app.transferManager.stopWorkSync();
+                continue;
+              }
+              rethrow;
+            }
+          }
         } else {
           tool('电脑离线，已切换到本机对话');
         }
@@ -1192,17 +1405,24 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       );
     } catch (e) {
       if (token.stopped) return;
+      _writing.stop();
+      _thinking.stop();
+      final errId = 'a-${DateTime.now().microsecondsSinceEpoch}';
+      if (_toolEvents.isNotEmpty) _toolHistory[errId] = List.of(_toolEvents);
+      final partial = _streamingText.trim();
       await _sessions.appendMessage(
         sessionId,
         AnyChatMessage(
-          id: 'a-${DateTime.now().microsecondsSinceEpoch}',
+          id: errId,
           role: 'assistant',
-          content: '请求失败：$e',
+          thought: _thought,
+          thoughtMs: _thinking.elapsedMilliseconds,
+          content: partial.isEmpty ? '请求失败：$e' : '$partial\n\n请求中断：$e',
           timestamp: DateTime.now(),
         ),
       );
     } finally {
-      if (mounted && !token.stopped) {
+      if (mounted && _cancel == token) {
         _cancelFrame();
         _cancel = null;
         _follow();
@@ -1210,7 +1430,17 @@ class _AiAssistantPageState extends State<AiAssistantPage>
           _writing.stop();
           _thinking.stop();
           _busy = false;
+          _busySessionId = null;
+          _thinkingLive = false;
+          _activeThoughtManualExpanded = null;
           _streamingText = '';
+          _shown = '';
+          _shownPrefix = '';
+          _thought = '';
+          _thoughtPrefix = '';
+          _thoughtShown = '';
+          _liveAnswerChunks.clear();
+          _liveThoughtChunks.clear();
         });
       }
     }
@@ -1259,21 +1489,60 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     final p = _chatScroll.position;
     final previous = _lastOffset;
     _lastOffset = p.pixels;
+    if (_scrollState == _ScrollFollowState.explicitResume) {
+      if (p.pixels <= 1.0) {
+        _scrollState = _ScrollFollowState.followingBottom;
+        _showJumpBottom.value = false;
+      }
+      return;
+    }
     // reverse: true 模式下 pixels == 0 处于最底部，增大表示向上翻看历史。
-    if (p.pixels > 40 && (previous == null || p.pixels > previous)) {
-      _following = false;
-    } else if (p.pixels <= 40) {
-      _following = true;
+    // 任意 > 0.5px 的上滑立即脱离贴底锁定，绝不在 40px 内暴力回吸。
+    if (p.pixels > (previous ?? 0.0) + 0.5) {
+      _scrollState = _ScrollFollowState.userScrolledUp;
+    } else if (_scrollState == _ScrollFollowState.userScrolledUp &&
+        previous != null &&
+        p.pixels < previous &&
+        p.pixels <= 16.0) {
+      _scrollState = _ScrollFollowState.followingBottom;
+    }
+    final shouldShow =
+        _scrollState == _ScrollFollowState.userScrolledUp && p.pixels > 16.0;
+    if (_showJumpBottom.value != shouldShow) {
+      _showJumpBottom.value = shouldShow;
+    }
+  }
+
+  Future<void> _jumpToBottom() async {
+    if (!_chatScroll.hasClients) return;
+    _scrollState = _ScrollFollowState.explicitResume;
+    _showJumpBottom.value = false;
+    await _chatScroll.animateTo(
+      0,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+    if (mounted) {
+      _scrollState = _ScrollFollowState.followingBottom;
+      _lastOffset = _chatScroll.hasClients ? _chatScroll.position.pixels : 0;
     }
   }
 
   bool _queuedFollow = false;
   void _follow() {
-    if (!_following || _queuedFollow) return;
+    if (_scrollState != _ScrollFollowState.followingBottom || _queuedFollow) {
+      return;
+    }
     _queuedFollow = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _queuedFollow = false;
-      if (!mounted || !_chatScroll.hasClients || !_following) return;
+      if (!mounted ||
+          !_chatScroll.hasClients ||
+          _scrollState != _ScrollFollowState.followingBottom) {
+        return;
+      }
       final p = _chatScroll.position;
       if (p.pixels > .5) {
         p.jumpTo(0);
@@ -1322,7 +1591,6 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                     if (_workMode) ...[
                       if (!_desktopLayout)
                         PopupMenuButton<String>(
-                            enabled: !_busy,
                             tooltip: '执行设备',
                             icon: Icon(_computer == null
                                 ? Icons.smartphone
@@ -1346,12 +1614,12 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                 ]),
                       IconButton(
                         tooltip: '工作对话列表',
-                        onPressed: _busy ? null : _openWorkSessions,
+                        onPressed: _openWorkSessions,
                         icon: const _WorkListIcon(),
                       ),
                       IconButton(
                         tooltip: '新建对话',
-                        onPressed: _busy ? null : _newWorkSession,
+                        onPressed: _newWorkSession,
                         icon: Icon(Icons.add_comment_outlined,
                             color: context.ink),
                       ),
@@ -1361,9 +1629,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                       message: _workMode ? '切到助手模式' : '切到工作模式',
                       child: InkWell(
                         borderRadius: BorderRadius.circular(999),
-                        onTap: _busy
-                            ? null
-                            : () => unawaited(_switchMode(!_workMode)),
+                        onTap: () => unawaited(_switchMode(!_workMode)),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 13, vertical: 7),
@@ -1452,109 +1718,205 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                               ),
                             ),
                           )
-                        : NotificationListener<ScrollMetricsNotification>(
-                            onNotification: (n) {
-                              if (n.depth == 0) _follow();
-                              return false;
-                            },
-                            child: NotificationListener<UserScrollNotification>(
-                                onNotification: (n) {
-                                  if (n.depth == 0) {
-                                    if (n.direction ==
-                                        ScrollDirection.reverse) {
-                                      _following = false;
-                                    } else if (n.direction ==
-                                            ScrollDirection.forward ||
-                                        n.metrics.pixels <= 40) {
-                                      _following = n.metrics.pixels <= 40;
+                        : Stack(
+                            children: [
+                              Listener(
+                                onPointerSignal: (event) {
+                                  if (event is PointerScrollEvent &&
+                                      event.scrollDelta.dy < 0) {
+                                    _scrollState =
+                                        _ScrollFollowState.userScrolledUp;
+                                    if (_chatScroll.hasClients &&
+                                        _chatScroll.position.pixels > 16.0) {
+                                      _showJumpBottom.value = true;
                                     }
                                   }
-                                  return false;
                                 },
-                                child: ListView(
-                                  key: ValueKey(sessionId),
-                                  reverse: true,
-                                  controller: _chatScroll,
-                                  padding:
-                                      const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                                  children: [
-                                    if (_busy)
-                                      ValueListenableBuilder<int>(
-                                          valueListenable: _paint,
-                                          builder: (context, _, child) =>
-                                              Column(
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment.start,
-                                                  children: [
-                                                    for (final event
-                                                        in _toolEvents)
-                                                      _toolCard(event),
-                                                    if (_thought.isNotEmpty)
-                                                      _reasoning(_thought, true)
-                                                    else if (_shown.isEmpty)
-                                                      const Row(children: [
-                                                        _InfinityMark(
-                                                            animated: true),
-                                                        SizedBox(width: 8),
-                                                        Text('思考中')
-                                                      ]),
-                                                    if (_shown.isNotEmpty)
-                                                      Text(_shown,
-                                                          style:
-                                                              const TextStyle(
-                                                                  height: 1.5)),
-                                                  ])),
-                                    for (final m in messages.reversed)
-                                      Column(
-                                        key: ValueKey('msg-${m.id}'),
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.stretch,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          for (final event
-                                              in _toolHistory[m.id] ??
-                                                  const <String>[])
-                                            _toolCard(event),
-                                          if (m.thought.isNotEmpty)
-                                            _reasoning(
-                                                readableThought(m.thought),
-                                                false,
-                                                m.id,
-                                                m.thoughtMs),
-                                          _MessageBubble(
-                                            key: ValueKey(m.id),
-                                            onAction: _busy || m.role == 'user'
-                                                ? null
-                                                : () async {
-                                                    await widget
-                                                        .appState.chatStore
-                                                        .favoriteReply(
-                                                            m.id, m.content);
-                                                    if (context.mounted) {
-                                                      ScaffoldMessenger.of(
-                                                              context)
-                                                          .showSnackBar(
-                                                              const SnackBar(
-                                                                  content: Text(
-                                                                      '已加入收藏夹')));
-                                                    }
-                                                  },
-                                            mine: m.role == 'user',
-                                            content: m.content,
-                                            pendingActions: m.pendingActions,
-                                            onQuote: _quoteSelection,
-                                            onConfirmAction:
-                                                (action, execute) => unawaited(
-                                                    _confirmAction(
-                                                        sessionId,
-                                                        m.id,
-                                                        action,
-                                                        execute)),
+                                child: NotificationListener<
+                                    ScrollMetricsNotification>(
+                                  onNotification: (n) {
+                                    if (n.depth == 0) _follow();
+                                    return false;
+                                  },
+                                  child: NotificationListener<
+                                      UserScrollNotification>(
+                                    onNotification: (n) {
+                                      if (n.depth == 0 &&
+                                          n.direction ==
+                                              ScrollDirection.reverse) {
+                                        _scrollState =
+                                            _ScrollFollowState.userScrolledUp;
+                                        if (n.metrics.pixels > 16.0) {
+                                          _showJumpBottom.value = true;
+                                        }
+                                      }
+                                      return false;
+                                    },
+                                    child: ListView(
+                                      key: ValueKey(sessionId),
+                                      reverse: true,
+                                      controller: _chatScroll,
+                                      padding: const EdgeInsets.fromLTRB(
+                                          16, 12, 16, 12),
+                                      children: [
+                                        if (_busy &&
+                                            _busySessionId == sessionId)
+                                          ValueListenableBuilder<int>(
+                                              valueListenable: _paint,
+                                              builder: (context, _, child) =>
+                                                  Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        for (final event
+                                                            in _toolEvents)
+                                                          _toolCard(event),
+                                                        if (_thought.isNotEmpty)
+                                                          _reasoning(
+                                                              _thought,
+                                                              true,
+                                                              null,
+                                                              _thinking
+                                                                  .elapsedMilliseconds)
+                                                        else if (_shown.isEmpty)
+                                                          const Row(children: [
+                                                            _InfinityMark(
+                                                                animated: true),
+                                                            SizedBox(width: 8),
+                                                            Text('思考中')
+                                                          ]),
+                                                        if (_shown.isNotEmpty)
+                                                          StreamingFadeText(
+                                                            prefix:
+                                                                _shownPrefix,
+                                                            chunks: List.of(
+                                                                _liveAnswerChunks),
+                                                            active: true,
+                                                            showCursorDot: true,
+                                                            style:
+                                                                const TextStyle(
+                                                              height: 1.5,
+                                                            ),
+                                                          ),
+                                                      ])),
+                                        for (final m in messages.reversed)
+                                          Column(
+                                            key: ValueKey('msg-${m.id}'),
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.stretch,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              for (final event
+                                                  in _toolHistory[m.id] ??
+                                                      const <String>[])
+                                                _toolCard(event),
+                                              if (m.thought.isNotEmpty)
+                                                _reasoning(
+                                                    readableThought(m.thought),
+                                                    false,
+                                                    m.id,
+                                                    m.thoughtMs),
+                                              _MessageBubble(
+                                                key: ValueKey(m.id),
+                                                onAction: m.role == 'user'
+                                                    ? null
+                                                    : () async {
+                                                        await widget
+                                                            .appState.chatStore
+                                                            .favoriteReply(m.id,
+                                                                m.content);
+                                                        if (context.mounted) {
+                                                          ScaffoldMessenger.of(
+                                                                  context)
+                                                              .showSnackBar(
+                                                                  const SnackBar(
+                                                                      content: Text(
+                                                                          '已加入收藏夹')));
+                                                        }
+                                                      },
+                                                mine: m.role == 'user',
+                                                content: m.content,
+                                                pendingActions:
+                                                    m.pendingActions,
+                                                onQuote: _quoteSelection,
+                                                onConfirmAction:
+                                                    (action, execute) =>
+                                                        unawaited(
+                                                            _confirmAction(
+                                                                sessionId,
+                                                                m.id,
+                                                                action,
+                                                                execute)),
+                                              ),
+                                            ],
                                           ),
-                                        ],
-                                      ),
-                                  ],
-                                ))),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                bottom: 10,
+                                left: 0,
+                                right: 0,
+                                child: ValueListenableBuilder<bool>(
+                                  valueListenable: _showJumpBottom,
+                                  builder: (context, visible, _) => visible
+                                      ? Center(
+                                          child: Material(
+                                            key: const ValueKey(
+                                                'any-jump-bottom'),
+                                            color: context.surface,
+                                            elevation: 4,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                            child: InkWell(
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                              onTap: () =>
+                                                  unawaited(_jumpToBottom()),
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 14,
+                                                        vertical: 7),
+                                                decoration: BoxDecoration(
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                          999),
+                                                  border: Border.all(
+                                                      color: context.line),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Text(
+                                                      '回到底部',
+                                                      style: TextStyle(
+                                                        fontSize: 12,
+                                                        color: context.ink,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                    Icon(
+                                                      Icons
+                                                          .arrow_downward_rounded,
+                                                      size: 14,
+                                                      color: context.ink,
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                              ),
+                            ],
+                          ),
                   ),
                   Builder(builder: (context) {
                     final recentTokens = messages.reversed.take(10).fold<int>(
@@ -1566,7 +1928,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                         break;
                       }
                     }
-                    final rewindEnabled = !_busy && lastUser != null;
+                    final rewindEnabled =
+                        !(_busy && _busySessionId == sessionId) &&
+                            lastUser != null;
                     Widget buildRewindBtn({bool compact = false}) => Tooltip(
                           message: '回退',
                           child: InkWell(
@@ -1623,10 +1987,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                       _attachments[i].name,
                                       overflow: TextOverflow.ellipsis,
                                     ),
-                                    onDeleted: _busy
-                                        ? null
-                                        : () => setState(
-                                            () => _attachments.removeAt(i)),
+                                    onDeleted: () => setState(
+                                        () => _attachments.removeAt(i)),
                                   ),
                               ],
                             ),
@@ -1658,12 +2020,12 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                             ),
                           );
 
-                    // ───── Android 手机端：方案 A（上置无边框遥测条 + 纯净双行框 + 左对齐「+」与「添加图片」+ 移除「完全访问」）─────
+                    // ───── Android 手机端：工作模式保留 4 项无边框遥测条，助手模式彻底移除 ─────
                     if (!_desktopLayout) {
                       final mobileModelPill = Builder(
                         builder: (anchor) => InkWell(
                           borderRadius: BorderRadius.circular(999),
-                          onTap: _busy ? null : () => _chooseModel(anchor),
+                          onTap: () => _chooseModel(anchor),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 11, vertical: 6),
@@ -1688,12 +2050,12 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Padding(
-                            key: const ValueKey('any-mobile-tele-strip'),
-                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                            child: Row(
-                              children: [
-                                if (_workMode)
+                          if (_workMode)
+                            Padding(
+                              key: const ValueKey('any-mobile-tele-strip'),
+                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                              child: Row(
+                                children: [
                                   Flexible(
                                     fit: FlexFit.loose,
                                     child: FittedBox(
@@ -1706,11 +2068,11 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                       ),
                                     ),
                                   ),
-                                const Spacer(),
-                                buildRewindBtn(compact: true),
-                              ],
+                                  const Spacer(),
+                                  buildRewindBtn(compact: true),
+                                ],
+                              ),
                             ),
-                          ),
                           Container(
                             key: const ValueKey('any-input-box'),
                             margin: const EdgeInsets.fromLTRB(12, 2, 12, 8),
@@ -1762,10 +2124,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                           width: 32, height: 32),
                                       padding: EdgeInsets.zero,
                                       visualDensity: VisualDensity.compact,
-                                      onPressed: _busy
-                                          ? null
-                                          : () => unawaited(
-                                              _pickAttachments(images: false)),
+                                      onPressed: () => unawaited(
+                                          _pickAttachments(images: false)),
                                       icon: Icon(Icons.add_rounded,
                                           size: 19, color: context.subtle),
                                     ),
@@ -1776,10 +2136,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                           width: 32, height: 32),
                                       padding: EdgeInsets.zero,
                                       visualDensity: VisualDensity.compact,
-                                      onPressed: _busy
-                                          ? null
-                                          : () => unawaited(
-                                              _pickAttachments(images: true)),
+                                      onPressed: () => unawaited(
+                                          _pickAttachments(images: true)),
                                       icon: Icon(Icons.image_outlined,
                                           size: 18, color: context.subtle),
                                     ),
@@ -1834,7 +2192,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           shape: const StadiumBorder(),
                         ),
-                        onPressed: _busy ? null : () => _chooseModel(anchor),
+                        onPressed: () => _chooseModel(anchor),
                         child: Text(
                           '${resolved == null ? "选择模型" : _config.modelDisplayName(resolved.$2)} · ${_config.reasoningLabel}',
                           maxLines: 1,
@@ -1895,7 +2253,6 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                 children: [
                                   PopupMenuButton<bool>(
                                     tooltip: '添加附件',
-                                    enabled: !_busy,
                                     icon: const Icon(Icons.add_rounded),
                                     onSelected: (images) => unawaited(
                                         _pickAttachments(images: images)),
@@ -1934,16 +2291,20 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         _access(),
-                                        const SizedBox(width: 12),
-                                        _telemetry(recentTokens),
+                                        if (_workMode) ...[
+                                          const SizedBox(width: 12),
+                                          _telemetry(recentTokens),
+                                        ],
                                       ],
                                     ),
                                   ),
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              buildRewindBtn(),
-                              const SizedBox(width: 6),
+                              if (_workMode) ...[
+                                buildRewindBtn(),
+                                const SizedBox(width: 6),
+                              ],
                               Flexible(
                                 fit: FlexFit.loose,
                                 child: modelPill,
@@ -2003,7 +2364,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
             key: _drawerKey,
             backgroundColor: context.canvas,
             body: body,
-            drawerEnableOpenDragGesture: !_busy,
+            drawerEnableOpenDragGesture: true,
             drawer: _workMode
                 ? Drawer(
                     width: MediaQuery.sizeOf(context).width * .8,
@@ -2279,7 +2640,7 @@ class _WorkHistoryState extends State<_WorkHistory> {
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.add),
                     title: const Text('新建对话'),
-                    onTap: widget.busy ? null : () => widget.select(null)),
+                    onTap: () => widget.select(null)),
                 TextField(
                     controller: _search,
                     onChanged: (_) => setState(() {}),
@@ -2310,9 +2671,8 @@ class _WorkHistoryState extends State<_WorkHistory> {
                         selectedTileColor: context.chip,
                         title: Text(s.title,
                             maxLines: 1, overflow: TextOverflow.ellipsis),
-                        onTap: widget.busy ? null : () => widget.select(s.id),
+                        onTap: () => widget.select(s.id),
                         trailing: PopupMenuButton<String>(
-                            enabled: !widget.busy,
                             icon: const Icon(Icons.more_horiz),
                             onSelected: (v) async {
                               if (v == 'pin') {

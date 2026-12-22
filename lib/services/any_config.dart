@@ -762,9 +762,14 @@ class AnyConfigStore extends ChangeNotifier {
     if (access == '完全访问') return true;
     if (name == 'send_to_peer' ||
         name == 'todo_delete' ||
+        name == 'gui_action' ||
+        name == 'phone_rpc' ||
+        name == 'code_sandbox_run' ||
         (name == 'schedule_edit' && args['action'] == 'delete')) {
       return false;
     }
+    if (name == 'gui_inspect') return rules['只读工具'] == true;
+    if (name.startsWith('mcp__')) return rules['只读工具'] == true;
     if (name == 'file_write') return rules['新建和修改文件'] == true;
     if (name != 'pc_run_command') return rules['只读工具'] == true;
     final cmd = (args['command'] ?? '').toString().trim();
@@ -825,6 +830,13 @@ class AnyConfigStore extends ChangeNotifier {
   List<AnyProvider> get providers => List.unmodifiable(_providers);
   AnyModelRef? get assistantDefaultModel => _assistantDefaultModel;
   AnyModelRef? get workDefaultModel => _workDefaultModel;
+  /// 供输出脱敏拦截器使用的已知明文密钥集合（仅内存只读，不落盘日志）。
+  List<String> get activeSecretValues => [
+        for (final p in _providers)
+          if (p.apiKey.trim().length >= 8) p.apiKey.trim(),
+        if (_search.apiKey.trim().length >= 8) _search.apiKey.trim(),
+      ];
+
   AnySearchConfig get search => _search;
 
   /// 思考强度：auto / low / medium / high；不是外壳，会随聊天请求真实发送。

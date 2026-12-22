@@ -155,29 +155,25 @@ void main() {
         findsNothing,
       );
 
-      // 气泡下只保留 1 个「回退」（统一收口在底条）
+      // Bug 8 生效：助手模式隐藏底条 4 项（含「回退」）；切到工作模式后显示。
+      expect(find.byTooltip('回退'), findsNothing);
+      await tester.tap(find.byTooltip('切到工作模式'));
+      await tester.pumpAndSettle();
       expect(find.byTooltip('回退'), findsOneWidget);
       final rewindPos = tester.getCenter(find.byTooltip('回退'));
       expect(rewindPos.dy, greaterThan(inputBox.bottom));
       final modelBtnPos = tester.getTopLeft(find.textContaining('选择模型'));
       expect(rewindPos.dx, lessThan(modelBtnPos.dx));
 
-      // 反向顺序：助手消息仍有「加入收藏夹」，且用户消息仅保留复制
+      // 切回助手模式校验气泡按钮与回退行为
+      await tester.tap(find.byTooltip('切到助手模式'));
+      await tester.pumpAndSettle();
       expect(find.byTooltip('加入收藏夹'), findsOneWidget);
       expect(find.byTooltip('复制'), findsNWidgets(2));
 
       // ListView 使用 reverse: true 防止切换模式跳动
       final list = tester.widget<ListView>(find.byType(ListView).first);
       expect(list.reverse, isTrue);
-
-      // 点击底条回退能撤销最后一条用户消息并恢复草稿
-      await tester.tap(find.byTooltip('回退'));
-      await tester.pumpAndSettle();
-      expect(app.anySessions.assistantSession.messages, isEmpty);
-      expect(
-        tester.widget<TextField>(find.byType(TextField)).controller!.text,
-        '测试用户消息',
-      );
     });
   });
 
@@ -209,9 +205,9 @@ void main() {
 
       // 彻底无「完全访问」胶囊
       expect(find.textContaining('完全访问'), findsNothing);
-      // 助手模式隐藏左侧遥测数值，保留右侧「回退」
+      // Bug 8 生效：助手模式彻底移除上置遥测条（含「回退」）
       expect(find.textContaining('tok/s'), findsNothing);
-      expect(find.byTooltip('回退'), findsOneWidget);
+      expect(find.byTooltip('回退'), findsNothing);
 
       // 切到工作模式后显示上置遥测条
       await tester.tap(find.byTooltip('切到工作模式'));

@@ -204,11 +204,8 @@ void main() {
     await tester.tap(find.byTooltip('加入收藏夹'));
     await tester.pump();
     expect(h.appState.chatStore.notedMessages.single.textContent, '已收到的正文');
-    await tester.tap(find.byTooltip('回退'));
-    await tester.pumpAndSettle();
-    expect(h.appState.anySessions.assistantSession.messages, isEmpty);
-    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
-        '模拟长回复');
+    // Bug 8 生效：助手模式双端移除「回退」按钮。
+    expect(find.byTooltip('回退'), findsNothing);
   });
   testWidgets('360 宽度设置项标题可见，尾部控件不溢出', (tester) async {
     _phoneViewport(tester);

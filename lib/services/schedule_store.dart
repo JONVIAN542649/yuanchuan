@@ -20,6 +20,8 @@ class ScheduleStore extends ChangeNotifier {
   /// 本机设备 id，拼进 revision 里区分两端。
   final String localDeviceId;
 
+  static const int currentSchemaVersion = 2;
+  static const _schemaVersionKey = 'local_file_drop.schedule.schema_version';
   static const _coursesKey = 'local_file_drop.schedule.courses';
   static const _revisionKey = 'local_file_drop.schedule.revision';
   static const _syncedKey = 'local_file_drop.schedule.synced';
@@ -42,7 +44,10 @@ class ScheduleStore extends ChangeNotifier {
   final Set<String> _syncing = {};
   String? _lastMergeNote;
   bool _loaded = false;
+  bool _schemaMigrated = false;
   SharedPreferences? _preferences;
+
+  bool get schemaMigrated => _schemaMigrated;
 
   List<ScheduleCourse> get courses => List.unmodifiable(_courses);
   SemesterMeta? get semester => _semester;
@@ -259,8 +264,74 @@ class ScheduleStore extends ChangeNotifier {
         });
       } catch (_) {}
     }
+    final storedVersion = preferences.getInt(_schemaVersionKey) ?? 1;
+    var needsPersist = false;
+    if (storedVersion < currentSchemaVersion) {
+      final beforeCount = _courses.length;
+      final beforeJson = jsonEncode([for (final c in _courses) c.toJson()]);
+      _courses = _sanitizeAndDedupeCourses(_courses);
+      final afterJson = jsonEncode([for (final c in _courses) c.toJson()]);
+      _schemaMigrated =
+          _courses.length != beforeCount || afterJson != beforeJson;
+      needsPersist = true;
+    }
     _loaded = true;
+    if (needsPersist) {
+      await _persist();
+    } else {
+      await preferences.setInt(_schemaVersionKey, currentSchemaVersion);
+    }
     notifyListeners();
+  }
+
+  /// 清洗脏占位符并按 (规范化课名, 星期, 起止时间, 周次) 去重，保留教师/教室最完整的记录。
+  static List<ScheduleCourse> _sanitizeAndDedupeCourses(
+      List<ScheduleCourse> raw) {
+    final map = <String, ScheduleCourse>{};
+    for (final item in raw) {
+      final cleaned = ScheduleCourse(
+        name: item.name,
+        weekday: item.weekday,
+        start: item.start,
+        end: item.end,
+        room: item.room,
+        weeks: item.weeks,
+        teacher: item.teacher,
+        credits: item.credits,
+        note: item.note,
+      );
+      final key =
+          '${courseLabel(cleaned.name)}|${cleaned.weekday}|${cleaned.start}|${cleaned.end}|${cleaned.weeks.join(",")}';
+      final existing = map[key];
+      if (existing == null) {
+        map[key] = cleaned;
+        continue;
+      }
+      final existingScore = (existing.teacher.isNotEmpty ? 1 : 0) +
+          (existing.room.isNotEmpty ? 1 : 0);
+      final cleanedScore = (cleaned.teacher.isNotEmpty ? 1 : 0) +
+          (cleaned.room.isNotEmpty ? 1 : 0);
+      if (cleanedScore > existingScore) {
+        map[key] = cleaned;
+      } else if (cleanedScore == existingScore) {
+        final mergedTeacher =
+            existing.teacher.isNotEmpty ? existing.teacher : cleaned.teacher;
+        final mergedRoom =
+            existing.room.isNotEmpty ? existing.room : cleaned.room;
+        map[key] = ScheduleCourse(
+          name: existing.name,
+          weekday: existing.weekday,
+          start: existing.start,
+          end: existing.end,
+          room: mergedRoom,
+          weeks: existing.weeks,
+          teacher: mergedTeacher,
+          credits: existing.credits > 0 ? existing.credits : cleaned.credits,
+          note: existing.note.isNotEmpty ? existing.note : cleaned.note,
+        );
+      }
+    }
+    return map.values.toList()..sort(ScheduleParser.compareCourses);
   }
 
   bool get _ready => _loaded;
@@ -491,7 +562,40 @@ class ScheduleStore extends ChangeNotifier {
     final order = compareRevision(remoteRevision, _revision);
     if (order <= 0) return false;
     final hadContent = _courses.isNotEmpty;
-    _courses = remoteCourses;
+    // 合并远端课程时，若同一时段的远端记录缺失教师/教室而本地已有非空值，保留本地更完整字段避免回归空白。
+    final mergedRemote = <ScheduleCourse>[];
+    for (final rc in remoteCourses) {
+      if (rc.teacher.isNotEmpty && rc.room.isNotEmpty) {
+        mergedRemote.add(rc);
+        continue;
+      }
+      ScheduleCourse? match;
+      for (final lc in _courses) {
+        if (courseLabel(lc.name) == courseLabel(rc.name) &&
+            lc.weekday == rc.weekday &&
+            lc.start == rc.start &&
+            lc.end == rc.end) {
+          match = lc;
+          break;
+        }
+      }
+      if (match == null) {
+        mergedRemote.add(rc);
+      } else {
+        mergedRemote.add(ScheduleCourse(
+          name: rc.name,
+          weekday: rc.weekday,
+          start: rc.start,
+          end: rc.end,
+          room: rc.room.isNotEmpty ? rc.room : match.room,
+          weeks: rc.weeks,
+          teacher: rc.teacher.isNotEmpty ? rc.teacher : match.teacher,
+          credits: rc.credits,
+          note: rc.note,
+        ));
+      }
+    }
+    _courses = _sanitizeAndDedupeCourses(mergedRemote);
     if (incoming.containsKey('semester')) _semester = parsedSemester;
     if (parsedExams != null) _exams = parsedExams;
     if (parsedGrades != null) _grades = parsedGrades;
@@ -564,5 +668,6 @@ class ScheduleStore extends ChangeNotifier {
     await preferences.setString(_revisionKey, _revision);
     await preferences.setBool(_clearedKey, _cleared);
     await preferences.setString(_syncedKey, jsonEncode(_synced));
+    await preferences.setInt(_schemaVersionKey, currentSchemaVersion);
   }
 }

@@ -87,8 +87,19 @@
       for (var j = 1; j < lines.length; j++) {
         var l = lines[j];
         if (!l || l === nameLines[0]) continue;
-        if(/^(?:教师|老师|任课教师)[:：]/.test(l)){var t=l.split(/[:：]/).pop().trim();if(!isNonTeacher(t))teacher=t;continue;}
-        if(/^(?:场地|教室|上课地点|地点)[:：]/.test(l)){var rm=l.split(/[:：]/).pop().trim();if(rm&&!/^(?:[\-—–_\s]+|无|待定|未排)$/.test(rm))room=rm;continue;}
+        // 先提取同行内嵌的 校区/场地/教师 字段，避免被 isWeeksLine 提前 continue 跳过。
+        var tInline = l.match(/(?:教师|老师|任课教师)[:：]\s*([^/,\s;；]+)/);
+        if (tInline) {
+          var tVal = tInline[1].trim();
+          if (!isNonTeacher(tVal)) teacher = teacher || tVal;
+        }
+        var rInline = l.match(/(?:场地|教室|上课地点|地点)[:：]\s*([^/;；]+)/);
+        if (rInline) {
+          var rVal = rInline[1].trim();
+          if (rVal && !/^(?:[\-—–_\s]+|无|待定|未排)$/.test(rVal)) room = room || rVal;
+        }
+        if (/^(?:教师|老师|任课教师)[:：]/.test(l)) continue;
+        if (/^(?:场地|教室|上课地点|地点)[:：]/.test(l)) continue;
         if (isWeeksLine(l) && /周|单|双/.test(l)) { var ws=parseWeeks(l); if(ws.length)weeks=ws;continue; }
         if (isNonTeacher(l) && !/(教室|楼|馆|室|场|中心|机房|阶梯|校区)/.test(l)) continue;
         if (/\d/.test(l) || /(教室|楼|馆|室|场|中心|机房|阶梯|校区)/.test(l)) { room = room || l; continue; }
