@@ -44,11 +44,17 @@ grep -Fq 'source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/include/boost/locale" P
 sed -i 's@/include/boost/locale" PREFIX "headers"@/include/boost" PREFIX "headers"@' "$locale_cmake"
 cmake -S "$source_dir" -B "$out/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF \
   "-DFETCHCONTENT_SOURCE_DIR_BOOST:PATH=$(cygpath -m "$boost_source")"
+grep -Fq -- '-DSUNSHINE_TRAY=0' "$out/build/build.ninja" ||
+  { echo 'Missing headless Apollo compile definition' >&2; exit 1; }
 cmake --build "$out/build" --parallel 2 -- -k 0
 cpack --config "$out/build/CPackConfig.cmake" -G ZIP -B "$out/dist"
 exe=$(find "$out/build" -type f -name sunshine.exe -print -quit)
 test -n "$exe"
 LC_ALL=C grep -aq 'actions/yuanchuan-cursor-style' "$exe"
+if LC_ALL=C grep -aFq 'System tray created' "$exe"; then
+  echo 'Unexpected Apollo tray initialization in runtime' >&2
+  exit 1
+fi
 objdump -p "$exe" | grep 'DLL Name:' > "$out/runtime-dlls.txt"
 (
   cd "$out"

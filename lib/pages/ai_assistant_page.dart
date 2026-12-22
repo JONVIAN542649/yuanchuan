@@ -22,6 +22,7 @@ import '../services/any_remote.dart';
 import '../services/any_harness.dart';
 import '../services/any_session_store.dart';
 import '../services/app_state.dart';
+import '../theme/app_motion.dart';
 import '../theme/app_theme.dart';
 import '../theme/smooth_scroll.dart';
 import 'any_settings_page.dart';
@@ -261,7 +262,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     final size = MediaQuery.sizeOf(anchor);
     final left = at.dx.clamp(12.0, (size.width - 232.0).clamp(12.0, size.width));
     final bottom = (size.height - at.dy + 8.0).clamp(12.0, size.height - 140.0);
-    showDialog<void>(
+    showMotionDialog<void>(
       context: context,
       barrierColor: Colors.transparent,
       builder: (ctx) => Stack(
@@ -777,7 +778,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     final box = anchor.findRenderObject() as RenderBox;
     final at = box.localToGlobal(Offset.zero);
     final size = MediaQuery.sizeOf(anchor);
-    showDialog<void>(
+    showMotionDialog<void>(
         context: context,
         barrierColor: Colors.transparent,
         builder: (c) => Stack(children: [
@@ -1029,6 +1030,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
           workMode ? last?.id ?? 'pending' : AnySessionStore.assistantId;
       _resetScrollFollow();
     });
+    if (workMode && _desktopLayout && !_sessions.expanded) {
+      unawaited(_sessions.setExpanded(true));
+    }
     unawaited(widget.appState.draftStore.flush());
     // 第 2/3 步：串行持久化，仅同 epoch ACK 才释放保护锁。
     unawaited(_config.setWorkMode(workMode, epoch: epoch).then((ackEpoch) {
@@ -1086,7 +1090,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     final list = _sessions.workSessions;
     final index = list.indexWhere((e) => e.id == item.id);
     if (index < 0) return;
-    final ok = await showDialog<bool>(
+    final ok = await showMotionDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
                 title: const Text('删除对话？'),
@@ -1118,7 +1122,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     _inSettings = true;
     _stopSync();
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      motionPageRoute<void>(
+        context,
         builder: (_) => AnySettingsPage(
           configStore: _config,
           memoryStore: widget.appState.anyMemory,
@@ -1588,68 +1593,96 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                   ),
                 Row(
                   children: [
-                    if (_workMode) ...[
-                      if (!_desktopLayout)
-                        PopupMenuButton<String>(
-                            tooltip: '执行设备',
-                            icon: Icon(_computer == null
-                                ? Icons.smartphone
-                                : Icons.desktop_windows_outlined),
-                            onSelected: (s) => setState(() {
-                                  _computer = s.isEmpty ? null : s;
-                                  _startSync();
-                                }),
-                            itemBuilder: (_) => [
-                                  CheckedPopupMenuItem(
-                                      value: '',
-                                      checked: _computer == null,
-                                      child: const Text('本机对话')),
-                                  for (final d in widget.appState.onlineDevices)
-                                    if (d.device.platform.toLowerCase() ==
-                                        'windows')
-                                      CheckedPopupMenuItem(
-                                          value: d.device.id,
-                                          checked: _computer == d.device.id,
-                                          child: Text(d.device.name))
-                                ]),
-                      IconButton(
-                        tooltip: '工作对话列表',
-                        onPressed: _openWorkSessions,
-                        icon: const _WorkListIcon(),
-                      ),
-                      IconButton(
-                        tooltip: '新建对话',
-                        onPressed: _newWorkSession,
-                        icon: Icon(Icons.add_comment_outlined,
-                            color: context.ink),
-                      ),
-                    ],
+                    AnimatedSwitcher(
+                      duration: motionDurationOf(context),
+                      switchInCurve: Curves.linear,
+                      switchOutCurve: Curves.linear,
+                      layoutBuilder: motionSwitcherLayoutBuilder,
+                      transitionBuilder: motionSwitcherTransition,
+                      child: _workMode
+                          ? Row(
+                              key: const ValueKey('mode-work-actions'),
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (!_desktopLayout)
+                                  PopupMenuButton<String>(
+                                      tooltip: '执行设备',
+                                      icon: Icon(_computer == null
+                                          ? Icons.smartphone
+                                          : Icons.desktop_windows_outlined),
+                                      onSelected: (s) => setState(() {
+                                            _computer = s.isEmpty ? null : s;
+                                            _startSync();
+                                          }),
+                                      itemBuilder: (_) => [
+                                            CheckedPopupMenuItem(
+                                                value: '',
+                                                checked: _computer == null,
+                                                child: const Text('本机对话')),
+                                            for (final d
+                                                in widget.appState.onlineDevices)
+                                              if (d.device.platform
+                                                      .toLowerCase() ==
+                                                  'windows')
+                                                CheckedPopupMenuItem(
+                                                    value: d.device.id,
+                                                    checked:
+                                                        _computer == d.device.id,
+                                                    child: Text(d.device.name))
+                                          ]),
+                                IconButton(
+                                  tooltip: '工作对话列表',
+                                  onPressed: _openWorkSessions,
+                                  icon: const _WorkListIcon(),
+                                ),
+                                IconButton(
+                                  tooltip: '新建对话',
+                                  onPressed: _newWorkSession,
+                                  icon: Icon(Icons.add_comment_outlined,
+                                      color: context.ink),
+                                ),
+                              ],
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey('mode-assistant-actions')),
+                    ),
                     const Spacer(),
                     Tooltip(
                       message: _workMode ? '切到助手模式' : '切到工作模式',
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(999),
-                        onTap: () => unawaited(_switchMode(!_workMode)),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 13, vertical: 7),
-                          decoration: BoxDecoration(
-                            color: context.surface,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: context.line),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                _workMode ? '工作模式' : '助手模式',
-                                style: TextStyle(
-                                  fontSize: 14.0,
-                                  fontWeight: FontWeight.w600,
-                                  color: context.ink,
+                      child: MotionPressable(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: () => unawaited(_switchMode(!_workMode)),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 13, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: context.surface,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: context.line),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                AnimatedSwitcher(
+                                  duration: motionDurationOf(context),
+                                  switchInCurve: Curves.linear,
+                                  switchOutCurve: Curves.linear,
+                                  layoutBuilder: motionSwitcherLayoutBuilder,
+                                  transitionBuilder: motionSwitcherTransition,
+                                  child: Text(
+                                    _workMode ? '工作模式' : '助手模式',
+                                    key: ValueKey(
+                                        _workMode ? 'mode-work' : 'mode-assistant'),
+                                    style: TextStyle(
+                                      fontSize: 14.0,
+                                      fontWeight: FontWeight.w600,
+                                      color: context.ink,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -2145,7 +2178,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                     Expanded(
                                       child: Align(
                                         alignment: Alignment.centerRight,
-                                        child: mobileModelPill,
+                                        child: MotionPressable(
+                                            child: mobileModelPill),
                                       ),
                                     ),
                                     const SizedBox(width: 8),
@@ -2264,12 +2298,13 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                     ],
                                   ),
                                   const Spacer(),
-                                  IconButton.filled(
-                                    tooltip: _busy ? '停止' : '发送',
-                                    onPressed: _busy ? _stop : _send,
-                                    icon: Icon(_busy
-                                        ? Icons.stop_outlined
-                                        : Icons.arrow_upward_rounded),
+                                  MotionPressable(
+                                    child: IconButton.filled(
+                                        tooltip: _busy ? '停止' : '发送',
+                                        onPressed: _busy ? _stop : _send,
+                                        icon: Icon(_busy
+                                            ? Icons.stop_outlined
+                                            : Icons.arrow_upward_rounded)),
                                   ),
                                 ],
                               ),
@@ -2305,8 +2340,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                 buildRewindBtn(),
                                 const SizedBox(width: 6),
                               ],
-                              Flexible(
-                                fit: FlexFit.loose,
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 260),
                                 child: modelPill,
                               ),
                             ],
@@ -2342,10 +2378,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                     final width = (box.maxWidth * .31).clamp(194.0, 270.0);
                     return Row(children: [
                       AnimatedContainer(
-                          duration: MediaQuery.disableAnimationsOf(context)
-                              ? Duration.zero
-                              : const Duration(milliseconds: 180),
-                          curve: Curves.easeOutCubic,
+                          duration: motionDurationOf(context),
+                          curve: motionCurveOf(context),
                           width: open ? width : 0,
                           child: ClipRect(
                               child: OverflowBox(
@@ -2584,7 +2618,7 @@ class _WorkHistoryState extends State<_WorkHistory> {
 
   Future<void> _rename(AnySession s) async {
     var draft = s.title;
-    final ok = await showDialog<bool>(
+    final ok = await showMotionDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('重命名对话'),

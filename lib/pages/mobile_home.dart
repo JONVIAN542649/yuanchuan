@@ -6,6 +6,7 @@ import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import '../services/app_state.dart';
 import '../services/plugin_registry.dart';
+import '../theme/app_motion.dart';
 import '../theme/app_theme.dart';
 import 'ai_assistant_page.dart';
 import 'devices_page.dart' show openChat;
@@ -45,7 +46,7 @@ class _MobileHomeState extends State<MobileHome> {
     appState.onUpdateAvailable = (release) {
       if (_updateShown || !mounted) return;
       _updateShown = true;
-      showDialog<bool>(
+      showMotionDialog<bool>(
         context: context,
         builder: (_) => UpdateDialog(
             release: release, beforeInstall: widget.appState.flushPending),
@@ -152,7 +153,8 @@ class _HomeTab extends StatelessWidget {
                   tooltip: '收藏夹',
                   onPressed: () => Navigator.push(
                       context,
-                      MaterialPageRoute<void>(
+                      motionPageRoute<void>(
+                        context,
                         builder: (_) => MobileFavorites(appState.chatStore),
                       )),
                   icon: Icon(Icons.bookmark_border_rounded, color: context.ink),
@@ -162,7 +164,8 @@ class _HomeTab extends StatelessWidget {
                   tooltip: '插件',
                   onPressed: () => Navigator.push(
                       context,
-                      MaterialPageRoute<void>(
+                      motionPageRoute<void>(
+                          context,
                           builder: (_) =>
                               PluginManagerPage(appState: appState))),
                   icon: Icon(Icons.grid_view_outlined, color: context.ink),
@@ -357,10 +360,10 @@ class _QuickPluginCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
         button: true,
-        child: Pressable(
-          scale: 0.94,
-          onTap: onTap,
-          child: Container(
+        child: MotionPressable(
+        scale: 0.94,
+        onTap: onTap,
+        child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
             decoration: BoxDecoration(
               color: context.surface,
@@ -470,7 +473,7 @@ class _BarItem extends StatelessWidget {
       button: true,
       selected: selected,
       label: label,
-      child: Pressable(
+      child: MotionPressable(
         scale: 0.94,
         onTap: onTap,
         child: SizedBox.expand(
@@ -490,7 +493,8 @@ class _BarItem extends StatelessWidget {
                   )),
               const SizedBox(height: 2),
               AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
+                duration: motionDurationOf(context),
+                curve: motionCurveOf(context),
                 width: selected ? 16 : 0,
                 height: 2.5,
                 decoration: BoxDecoration(

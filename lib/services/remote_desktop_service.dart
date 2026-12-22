@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'dart:ffi';
+
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -134,8 +135,116 @@ class RemoteDesktopService extends ChangeNotifier {
     return restored;
   }
 
+  @visibleForTesting
+  static String buildSunshineConfig(String safeName) => [
+        'origin_web_ui_allowed = pc',
+        'address_family = ipv4',
+        'upnp = disabled',
+        // Apollo v0.4.6 ignores system_tray. This hides only tray controls.
+        'hide_tray_controls = enabled',
+        // 同理，不要弹"有新预发布版本"这种带着 Sunshine/Apollo 字样的提示。
+        'notify_pre_releases = disabled',
+        // Apollo selects the hardware encoder compatible with the display adapter.
+        // Force DXGI Desktop Duplication so the patched stream cursor compositor attaches.
+        'capture = ddx',
+        'qsv_preset = veryfast',
+        'nvenc_preset = 1',
+        'min_threads = 2',
+        'lan_encryption_mode = 1',
+        'file_state = yuan_state.json',
+        'sunshine_name = $safeName',
+      ].join('\n');
+
+  static const _apolloEnvironment = {
+    'YUANCHUAN_STREAM_CURSOR': '1',
+    'YUANCHUAN_NO_TRAY': '1',
+  };
+
+  Timer? _trayTimer;
+
+  @visibleForTesting
+  bool get traySweepActive => _trayTimer?.isActive ?? false;
+
+  @visibleForTesting
+  void startTraySweep(VoidCallback sweep) {
+    _trayTimer?.cancel();
+    sweep();
+    _trayTimer = Timer.periodic(const Duration(milliseconds: 50), (timer) {
+      if (timer.tick >= 100) {
+        timer.cancel();
+        // Explorer restarts can trigger another NIM_ADD during residency.
+        _trayTimer = Timer.periodic(const Duration(seconds: 3), (_) => sweep());
+      }
+      sweep();
+    });
+  }
+
+  @visibleForTesting
+  static bool isApolloTray(int pid, int owner, String windowClass) =>
+      pid > 0 && owner == pid && windowClass.toUpperCase() == 'TRAY';
+
+  // Pinned LizardByte/tray uses a hidden top-level TRAY window and uID 0.
+  // The old runtime can only be cleaned up after NIM_ADD, so a flash is possible.
+  static void _removeTrayIcons(int pid) {
+    using((arena) {
+      final owner = arena<Uint32>();
+      final name = arena<Uint16>(256).cast<Utf16>();
+      final nid = arena<win.NOTIFYICONDATA>();
+      nid.ref.cbSize = sizeOf<win.NOTIFYICONDATA>();
+
+      int inspect(int hwnd, int _) {
+        if (win.GetWindowThreadProcessId(hwnd, owner) == 0 ||
+            owner.value != pid) {
+          return 1;
+        }
+        final length = win.GetClassName(hwnd, name, 256);
+        if (length == 0 ||
+            !isApolloTray(
+              pid,
+              owner.value,
+              name.toDartString(length: length),
+            )) {
+          return 1;
+        }
+        nid.ref.hWnd = hwnd;
+        for (var id = 0; id <= 4; id++) {
+          if (win.GetWindowThreadProcessId(hwnd, owner) == 0 ||
+              owner.value != pid) {
+            break;
+          }
+          nid.ref.uID = id;
+          win.Shell_NotifyIcon(win.NIM_DELETE, nid);
+        }
+        return 1;
+      }
+
+      final callback = NativeCallable<win.WNDENUMPROC>.isolateLocal(
+        inspect,
+        exceptionalReturn: 1,
+      );
+      try {
+        win.EnumWindows(callback.nativeFunction, 0);
+      } finally {
+        callback.close();
+      }
+      final trayClass = 'TRAY'.toNativeUtf16(allocator: arena);
+      var hwnd = 0;
+      while ((hwnd = win.FindWindowEx(
+            win.HWND_MESSAGE,
+            hwnd,
+            trayClass,
+            nullptr,
+          )) !=
+          0) {
+        inspect(hwnd, 0);
+      }
+    });
+  }
+
   void stop() {
     _generation++;
+    _trayTimer?.cancel();
+    _trayTimer = null;
     final child = _process;
     _process = null;
     allowedDevice = null;
@@ -211,63 +320,59 @@ class RemoteDesktopService extends ChangeNotifier {
       }
       final state = File(p.join(config, 'yuan_state.json'));
       if (await state.exists()) await state.delete();
-      await File(p.join(config, 'sunshine.conf')).writeAsString([
-        'origin_web_ui_allowed = pc',
-        'address_family = ipv4',
-        'upnp = disabled',
-        // 用户原始设计是把 Apollo 完全内置、不暴露成一个独立软件：它自己的托盘图标会让人
-        // 以为电脑上多装了一个叫 Apollo/Sunshine 的东西。Apollo 自己的配置文档里就有这个
-        // 开关（system_tray，默认 enabled），官方支持关掉，不是绕过限制硬藏窗口。
-        'system_tray = disabled',
-        // 同理，不要弹"有新预发布版本"这种带着 Sunshine/Apollo 字样的提示。
-        'notify_pre_releases = disabled',
-        // Apollo selects the hardware encoder compatible with the display adapter.
-        // Force DXGI Desktop Duplication so the patched stream cursor compositor attaches.
-        'capture = ddx',
-        'qsv_preset = veryfast',
-        'nvenc_preset = 1',
-        'min_threads = 2',
-        'lan_encryption_mode = 1',
-        'file_state = yuan_state.json',
-        'sunshine_name = ${_safeName()}',
-      ].join('\n'));
-      await File(p.join(config, 'apps.json')).writeAsString(jsonEncode({
-        'env': {},
-        'apps': [
-          {
-            'name': 'Desktop',
-            'image-path': 'desktop.png',
-            'allow-client-commands': false
-          }
-        ]
-      }));
+      await File(p.join(config, 'sunshine.conf'))
+          .writeAsString(buildSunshineConfig(_safeName()));
+      await File(p.join(config, 'apps.json')).writeAsString(
+        jsonEncode({
+          'env': {},
+          'apps': [
+            {
+              'name': 'Desktop',
+              'image-path': 'desktop.png',
+              'allow-client-commands': false,
+            },
+          ],
+        }),
+      );
       final random = Random.secure();
-      _password =
-          base64Url.encode(List.generate(30, (_) => random.nextInt(256)));
-      final setup = await Process.run(exe, ['--creds', 'yuan', _password],
-              workingDirectory: dir, stdoutEncoding: null, stderrEncoding: null)
-          .timeout(const Duration(seconds: 15));
+      _password = base64Url.encode(
+        List.generate(30, (_) => random.nextInt(256)),
+      );
+      final setup = await Process.run(
+        exe,
+        ['--creds', 'yuan', _password],
+        environment: _apolloEnvironment,
+        workingDirectory: dir,
+        stdoutEncoding: null,
+        stderrEncoding: null,
+      ).timeout(const Duration(seconds: 15));
       if (setup.exitCode != 0 || !await state.exists()) {
         throw StateError('初始化内置远控失败');
       }
       if (generation != _generation) return;
-      final child = await Process.start(exe, [],
-          workingDirectory: dir,
-          environment: const {'YUANCHUAN_STREAM_CURSOR': '1'});
+      final child = await Process.start(
+        exe,
+        [],
+        workingDirectory: dir,
+        environment: _apolloEnvironment,
+      );
       if (generation != _generation) {
         child.kill();
         return;
       }
       _process = child;
       _attach(child);
+      startTraySweep(() => _removeTrayIcons(child.pid));
       unawaited(child.stdout.drain<void>());
       unawaited(child.stderr.drain<void>());
-      unawaited(child.exitCode.then((code) {
-        if (_process == child) {
-          error = '远控已退出（$code），请检查屏幕、显卡和端口占用';
-          stop();
-        }
-      }));
+      unawaited(
+        child.exitCode.then((code) {
+          if (_process == child) {
+            error = '远控已退出（$code），请检查屏幕、显卡和端口占用';
+            stop();
+          }
+        }),
+      );
       for (var i = 0; i < 60; i++) {
         if (_process != child) return;
         if (await _webAlive()) {

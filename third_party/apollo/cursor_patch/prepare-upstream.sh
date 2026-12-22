@@ -12,3 +12,8 @@ git -C "$upstream" apply --check "$here/apollo-v0.4.6-stream-cursor.patch" "$her
 test ! -e "$upstream/src/cursor_style.h" && test ! -e "$upstream/src/cursor_style_state.h"
 git -C "$upstream" apply "$here/apollo-v0.4.6-stream-cursor.patch" "$here/apollo-openssl-compat.patch"
 cp "$here/cursor_style.h" "$here/cursor_style_state.h" "$upstream/src/"
+# Apollo v0.4.6 overrides command-line -D values with a normal variable.
+# Compile out run_tray, end_tray and all session notification updates.
+constants="$upstream/cmake/prep/constants.cmake"
+grep -Eq '^set\(SUNSHINE_TRAY 1\)[[:space:]]*$' "$constants"
+sed -i 's/^set(SUNSHINE_TRAY 1)/set(SUNSHINE_TRAY 0)/' "$constants"

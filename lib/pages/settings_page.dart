@@ -12,6 +12,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 
 import '../services/hotkey.dart';
+import '../theme/app_motion.dart';
 import '../theme/app_theme.dart';
 import '../theme/fonts.dart';
 import '../theme/smooth_scroll.dart';
@@ -112,7 +113,7 @@ class _SettingsPageState extends State<SettingsPage>
           const SnackBar(content: Text('当前已是最新版本')),
         );
       } else {
-        await showDialog<bool>(
+        await showMotionDialog<bool>(
           context: context,
           builder: (_) => UpdateDialog(
               release: release, beforeInstall: widget.appState.flushPending),
@@ -205,7 +206,7 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   Future<void> _recordHotkey() async {
-    final result = await showDialog<(int, int)>(
+    final result = await showMotionDialog<(int, int)>(
       context: context,
       builder: (_) => const _HotkeyRecorder(),
     );
@@ -884,7 +885,7 @@ class _SettingsPageState extends State<SettingsPage>
 
 /// 点左下角头像弹出的“个人资料”窗口：换头像、改昵称。
 Future<void> showProfileDialog(BuildContext context, AppState appState) =>
-    showDialog<void>(
+    showMotionDialog<void>(
       context: context,
       builder: (_) => _ProfileDialog(appState: appState),
     );
@@ -1119,7 +1120,7 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
 
   /// 没有可信旧版标记时，原传不能猜测或自动重置，只提供 Windows 手动恢复说明。
   void _showCursorRecoveryHelp() {
-    showDialog<void>(
+    showMotionDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('手动恢复 Windows 光标'),

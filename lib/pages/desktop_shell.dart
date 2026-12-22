@@ -23,6 +23,7 @@ import '../services/update_service.dart';
 import '../services/tray_service.dart';
 import '../services/window_presenter.dart';
 import '../theme/app_theme.dart';
+import '../theme/app_motion.dart';
 import 'ai_assistant_page.dart';
 import 'devices_page.dart' show ChatMoreButton, showPairingDialog, firewallBanner;
 import 'image_viewer.dart';
@@ -120,7 +121,7 @@ class _DesktopShellState extends State<DesktopShell> {
   Future<void> _openUpdate() async {
     final release = app.desktopUpdate;
     if (release == null) return;
-    final skipped = await showDialog<bool>(
+    final skipped = await showMotionDialog<bool>(
       context: context,
       builder: (_) => UpdateDialog(
         release: release,
@@ -156,7 +157,7 @@ class _DesktopShellState extends State<DesktopShell> {
       updateFailedOnLaunch = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        showDialog<void>(
+        showMotionDialog<void>(
           context: context,
           builder: (dialogContext) => AlertDialog(
             title: const Text('自动更新没有成功'),
@@ -305,8 +306,8 @@ class _DesktopShellState extends State<DesktopShell> {
                   // 拖动时不加动画（跟手）；松手吸附 / 收起时才有过渡。
                   duration: _resizing
                       ? Duration.zero
-                      : const Duration(milliseconds: 260),
-                  curve: _ease,
+                      : motionDurationOf(context),
+                  curve: motionCurveOf(context),
                   width: _listWidth,
                   // 收起时列表宽度缩到 0，内容保持原宽被裁掉（不会挤成一团）；
                   // 头像同时出现在最左边的栏里。
@@ -366,20 +367,11 @@ color:context.canvas,
                           color: context.line.withValues(alpha: 0.6)),
                     ),
                     child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 300),
-                    switchInCurve: _ease,
-                    switchOutCurve: Curves.easeInCubic,
+                    duration: motionDurationOf(context),
+                    switchInCurve: Curves.linear,
+                    switchOutCurve: Curves.linear,
                     layoutBuilder: _stackLayout,
-                    transitionBuilder: (child, animation) => FadeTransition(
-                      opacity: animation,
-                      child: SlideTransition(
-                        position: Tween(
-                                begin: const Offset(0.015, 0),
-                                end: Offset.zero)
-                            .animate(animation),
-                        child: child,
-                      ),
-                    ),
+                    transitionBuilder: motionSwitcherTransition,
                     child: selected == null
                         ? const _NoSelection(key: ValueKey('none'))
                         : DesktopChat(
@@ -440,17 +432,11 @@ color:context.canvas,
             ),
             Expanded(
               child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 340),
-                switchInCurve: _ease,
-                switchOutCurve: Curves.easeInCubic,
+                duration: motionDurationOf(context),
+                switchInCurve: Curves.linear,
+                switchOutCurve: Curves.linear,
                 layoutBuilder: _stackLayout,
-                transitionBuilder: (child, animation) => FadeTransition(
-                  opacity: animation,
-                  child: ScaleTransition(
-                    scale: Tween(begin: 0.985, end: 1.0).animate(animation),
-                    child: child,
-                  ),
-                ),
+                transitionBuilder: motionSwitcherTransition,
                 child: content,
               ),
             ),
@@ -2320,7 +2306,7 @@ class _DesktopChatState extends State<DesktopChat> {
                       _IconAction(
                         icon: Icons.folder_open_rounded,
                         tooltip: '手机最新',
-                        onTap: () => unawaited(showDialog<void>(
+                        onTap: () => unawaited(showMotionDialog<void>(
                           context: context,
                           builder: (_) => PhoneRecentDialog(
                             appState: app,
@@ -2552,7 +2538,7 @@ Future<void> showUnusedSheet(
     BuildContext context, AppState app, DiscoveredDevice device) async {
   final store = app.chatStore;
   final picked = <String>{};
-  final jumpTo = await showDialog<String>(
+  final jumpTo = await showMotionDialog<String>(
     context: context,
     builder: (dialogContext) => AnimatedBuilder(
       animation: store,
@@ -3198,7 +3184,7 @@ Future<void> editMessageNote(
   final controller = TextEditingController(text: message.note ?? '');
   final store = app.chatStore;
   String? folder = store.folderOf(message.id);
-  final result = await showDialog<(String, String?)>(
+  final result = await showMotionDialog<(String, String?)>(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (dialogContext, setLocal) => AlertDialog(
@@ -3307,7 +3293,7 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
 
   Future<String?> _askName(String title, {String initial = ''}) {
     final controller = TextEditingController(text: initial);
-    return showDialog<String>(
+    return showMotionDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(title),
@@ -4065,7 +4051,7 @@ Future<void> _deviceMenu(
   if (!context.mounted || value == null) return;
   final id = device.device.id;
   if (value == 'clear') {
-    final ok = await showDialog<bool>(
+    final ok = await showMotionDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text('清空和「${device.device.name}」的聊天记录？'),
@@ -4096,7 +4082,7 @@ Future<void> _deviceMenu(
   if (value == 'remark') {
     final controller =
         TextEditingController(text: app.deviceStore.remarkOf(id) ?? '');
-    final remark = await showDialog<String>(
+    final remark = await showMotionDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('设置备注'),
@@ -4122,7 +4108,7 @@ Future<void> _deviceMenu(
     if (remark != null) await app.setRemark(id, remark);
     return;
   }
-  final confirmed = await showDialog<bool>(
+  final confirmed = await showMotionDialog<bool>(
     context: context,
     builder: (dialogContext) => AlertDialog(
       title: Text('删除「${device.device.name}」？'),
