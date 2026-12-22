@@ -1,3 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:shared_preferences/shared_preferences.dart';
+
 /// 高校教务系统官方入口目录（按 A–Z 字母分组，支持中文名/简称/拼音首字母/域名检索）。
 class EduUniversity {
   const EduUniversity({
@@ -7,6 +13,10 @@ class EduUniversity {
     required this.url,
     required this.system,
     this.isDefault = false,
+    this.province = '',
+    this.level = '',
+    this.alias = '',
+    this.isRemembered = false,
   });
 
   final String letter;
@@ -16,8 +26,26 @@ class EduUniversity {
   final String system;
   final bool isDefault;
 
+  /// 省份（如「河南省」），全量目录加载后填充。
+  final String province;
+
+  /// 层次：本科 / 专科 / 成人。
+  final String level;
+
+  /// 曾用名/别名（如旧校名），参与检索。
+  final String alias;
+
+  /// 是否来自用户「常用 / 已记忆院校」。
+  final bool isRemembered;
+
+  bool get hasUrl => url.trim().isNotEmpty;
+
   /// 去掉协议前缀的紧凑域名显示。
   String get hostLabel => url.replaceFirst(RegExp(r'^https?://'), '');
+
+  /// 内置 WebView 辅助检索地址：`<校名> 教务系统`。
+  String get auxiliarySearchUrl =>
+      EduUniversityDirectory.auxiliarySearchUrl(name);
 
   bool matches(String rawQuery) {
     final q = rawQuery.trim().toLowerCase();
@@ -25,7 +53,10 @@ class EduUniversity {
     return name.toLowerCase().contains(q) ||
         pinyin.toLowerCase().contains(q) ||
         url.toLowerCase().contains(q) ||
-        system.toLowerCase().contains(q);
+        system.toLowerCase().contains(q) ||
+        province.toLowerCase().contains(q) ||
+        level.toLowerCase().contains(q) ||
+        alias.toLowerCase().contains(q);
   }
 }
 
@@ -76,13 +107,313 @@ List<String> get eduUniversityLetters =>
 Map<String, List<EduUniversity>> groupEduUniversities({
   String query = '',
   String? letter,
+  List<EduUniversity>? source,
 }) {
   final grouped = <String, List<EduUniversity>>{};
-  for (final u in eduUniversities) {
+  for (final u in source ?? eduUniversities) {
     if (letter != null && letter.isNotEmpty && u.letter != letter) continue;
     if (!u.matches(query)) continue;
     grouped.putIfAbsent(u.letter, () => []).add(u);
   }
   final sortedKeys = grouped.keys.toList()..sort();
   return {for (final k in sortedKeys) k: grouped[k]!};
+}
+
+/// 全量高校目录加载器：压缩索引资源 + 种子表 + 用户自定义「已记忆」入口。
+class EduUniversityDirectory {
+  EduUniversityDirectory._();
+
+  static const String assetPath = 'assets/edu/universities.json.gz';
+  static const String prefsKey = 'yuanchuan.edu.remembered_entries.v1';
+  static const String _searchBase = 'https://www.bing.com/search?q=';
+  static const int _maxRemembered = 60;
+
+  static List<EduUniversity> _base = List.unmodifiable(eduUniversities);
+  static List<EduUniversity>? _cache;
+  static Future<List<EduUniversity>>? _loading;
+  static bool _baseLoaded = false;
+
+  /// 同步可用的当前目录（未加载完成时返回种子表或上次加载结果）。
+  static List<EduUniversity> get cached => _cache ?? _base;
+
+  /// 压缩全量资源是否已成功加载。
+  static bool get isBaseLoaded => _baseLoaded;
+
+  /// 辅助检索地址：在内置 WebView 中搜索 `<校名> 教务系统`。
+  static String auxiliarySearchUrl(String schoolName) =>
+      '$_searchBase${Uri.encodeQueryComponent('${schoolName.trim()} 教务系统')}';
+
+  /// 清空内存缓存（测试用）。
+  static void resetCache() {
+    _cache = null;
+    _loading = null;
+    _base = List.unmodifiable(eduUniversities);
+    _baseLoaded = false;
+  }
+
+  /// 异步加载全量目录（rootBundle + gzip 解压 + 内存缓存 + 合并种子表与自定义记忆表）。
+  static Future<List<EduUniversity>> load({bool force = false}) async {
+    if (!force && _cache != null) return _cache!;
+    if (!force && _loading != null) return _loading!;
+    final future = _loadInternal();
+    _loading = future;
+    try {
+      final result = await future;
+      _cache = result;
+      return result;
+    } finally {
+      if (identical(_loading, future)) _loading = null;
+    }
+  }
+
+  static Future<List<EduUniversity>> _loadInternal() async {
+    final base = await _loadBase();
+    final remembered = await loadRemembered();
+    return _merge(base, remembered);
+  }
+
+  static Future<List<EduUniversity>> _loadBase() async {
+    if (_baseLoaded) return _base;
+    final parsed = <EduUniversity>[];
+    try {
+      final data = await rootBundle.load(assetPath);
+      final bytes =
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      final text = utf8.decode(gzip.decode(bytes));
+      final decoded = jsonDecode(text);
+      if (decoded is List) {
+        for (final item in decoded) {
+          final entry = _parseEntry(item, isRemembered: false);
+          if (entry != null) parsed.add(entry);
+        }
+      }
+    } catch (_) {
+      parsed.clear();
+    }
+    if (parsed.isNotEmpty) {
+      _base = _mergeSeedAndAsset(parsed);
+      _baseLoaded = true;
+    }
+    return _base;
+  }
+
+  static EduUniversity? _parseEntry(Object? item, {required bool isRemembered}) {
+    if (item is! Map) return null;
+    final name = (item['name'] ?? '').toString().trim();
+    final url = _normalizeUrl((item['url'] ?? '').toString());
+    if (name.isEmpty) return null;
+    final letterRaw = (item['letter'] ?? '').toString().trim().toUpperCase();
+    final letter = (letterRaw.length == 1 && _isLetter(letterRaw))
+        ? letterRaw
+        : _letterFromPinyin((item['pinyin'] ?? '').toString());
+    return EduUniversity(
+      letter: letter,
+      name: name,
+      pinyin: (item['pinyin'] ?? '').toString(),
+      url: url,
+      system: (item['system'] ?? '').toString(),
+      province: (item['province'] ?? '').toString(),
+      level: (item['level'] ?? '').toString(),
+      alias: (item['alias'] ?? '').toString(),
+      isRemembered: isRemembered,
+    );
+  }
+
+  static bool _isLetter(String c) {
+    final code = c.codeUnitAt(0);
+    return code >= 65 && code <= 90;
+  }
+
+  static String _letterFromPinyin(String pinyin) {
+    final token = pinyin.trim().split(RegExp(r'\s+')).first;
+    if (token.isEmpty) return 'Z';
+    final c = token[0].toUpperCase();
+    return (c.codeUnitAt(0) >= 65 && c.codeUnitAt(0) <= 90) ? c : 'Z';
+  }
+
+  static List<EduUniversity> _mergeSeedAndAsset(
+      List<EduUniversity> assetList) {
+    final byName = <String, EduUniversity>{};
+    for (final u in assetList) {
+      byName[u.name] = u;
+    }
+    for (final seed in eduUniversities) {
+      final full = byName[seed.name];
+      final pinyin = _mergePinyin(seed.pinyin, full?.pinyin ?? '');
+      byName[seed.name] = EduUniversity(
+        letter: seed.letter,
+        name: seed.name,
+        pinyin: pinyin,
+        url: seed.url.isNotEmpty ? seed.url : (full?.url ?? ''),
+        system: seed.system.isNotEmpty ? seed.system : (full?.system ?? ''),
+        isDefault: seed.isDefault,
+        province: full?.province ?? seed.province,
+        level: full?.level ?? seed.level,
+        alias: full?.alias ?? seed.alias,
+      );
+    }
+    final list = byName.values.toList()
+      ..sort((a, b) {
+        final c = a.letter.compareTo(b.letter);
+        if (c != 0) return c;
+        final p = a.pinyin.compareTo(b.pinyin);
+        return p != 0 ? p : a.name.compareTo(b.name);
+      });
+    return List.unmodifiable(list);
+  }
+
+  static String _mergePinyin(String a, String b) {
+    final tokens = <String>{};
+    for (final token in '$a $b'.split(RegExp(r'\s+'))) {
+      if (token.isNotEmpty) tokens.add(token);
+    }
+    return tokens.join(' ');
+  }
+
+  static List<EduUniversity> _merge(
+    List<EduUniversity> base,
+    List<EduUniversity> remembered,
+  ) {
+    final names = remembered.map((u) => u.name).toSet();
+    final urls = remembered
+        .map((u) => _urlKey(u.url))
+        .where((u) => u.isNotEmpty)
+        .toSet();
+    final rest = base
+        .where((u) =>
+            !names.contains(u.name) &&
+            !(u.url.isNotEmpty && urls.contains(_urlKey(u.url))))
+        .toList();
+    return List.unmodifiable([...remembered, ...rest]);
+  }
+
+  static Future<List<EduUniversity>> loadRemembered() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(prefsKey);
+      if (raw == null || raw.trim().isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      final out = <EduUniversity>[];
+      for (final item in decoded) {
+        final entry = _parseEntry(item, isRemembered: true);
+        if (entry != null && entry.url.isNotEmpty) out.add(entry);
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 保存常用教务入口（置顶 + 本地持久化）。
+  static Future<EduUniversity?> remember({
+    required String name,
+    required String url,
+    String system = '',
+    String pinyin = '',
+    String province = '',
+    String level = '',
+    String letter = '',
+  }) async {
+    final cleanUrl = _normalizeUrl(url);
+    if (cleanUrl.isEmpty) return null;
+    EduUniversity? match;
+    for (final u in cached) {
+      if (_urlKey(u.url) == _urlKey(cleanUrl) ||
+          (name.trim().isNotEmpty && u.name == name.trim())) {
+        match = u;
+        break;
+      }
+    }
+    var cleanName = name.trim();
+    if (cleanName.isEmpty) {
+      cleanName = match?.name ?? _hostFromUrl(cleanUrl);
+    }
+    final finalPinyin = _mergePinyin(
+      match?.pinyin ?? '',
+      pinyin,
+    );
+    final finalLetter = letter.trim().isNotEmpty
+        ? letter.trim().toUpperCase()
+        : (match?.letter ?? _letterFromPinyin(finalPinyin));
+    final entry = EduUniversity(
+      letter: finalLetter,
+      name: cleanName,
+      pinyin: finalPinyin,
+      url: cleanUrl,
+      system: system.isNotEmpty ? system : (match?.system ?? ''),
+      province: province.isNotEmpty ? province : (match?.province ?? ''),
+      level: level.isNotEmpty ? level : (match?.level ?? ''),
+      alias: match?.alias ?? '',
+      isRemembered: true,
+    );
+    final existing = [...await loadRemembered()];
+    existing.removeWhere((u) =>
+        u.name == entry.name || _urlKey(u.url) == _urlKey(entry.url));
+    existing.insert(0, entry);
+    final trimmed = existing.take(_maxRemembered).toList();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        prefsKey,
+        jsonEncode([
+          for (final u in trimmed)
+            {
+              'name': u.name,
+              'url': u.url,
+              'system': u.system,
+              'pinyin': u.pinyin,
+              'province': u.province,
+              'level': u.level,
+              'letter': u.letter,
+              'alias': u.alias,
+            }
+        ]),
+      );
+    } catch (_) {
+      // 持久化失败时仍保留本次会话的内存置顶条目。
+    }
+    final base = await _loadBase();
+    _cache = _merge(base, trimmed);
+    return entry;
+  }
+
+  /// 按网址记忆：优先匹配目录中的院校名，否则用域名兜底。
+  static Future<EduUniversity?> rememberByUrl(String rawUrl,
+      {String? preferredName}) async {
+    final cleanUrl = _normalizeUrl(rawUrl);
+    if (cleanUrl.isEmpty) return null;
+    EduUniversity? match;
+    for (final u in cached) {
+      if (_urlKey(u.url) == _urlKey(cleanUrl)) {
+        match = u;
+        break;
+      }
+    }
+    final name = (preferredName != null && preferredName.trim().isNotEmpty)
+        ? preferredName.trim()
+        : (match?.name ?? _hostFromUrl(cleanUrl));
+    return remember(name: name, url: cleanUrl);
+  }
+
+  static String _normalizeUrl(String raw) {
+    var u = raw.trim();
+    if (u.isEmpty) return '';
+    if (!u.contains('://')) u = 'https://$u';
+    return u;
+  }
+
+  static String _urlKey(String url) {
+    final u = _normalizeUrl(url).toLowerCase();
+    return u.endsWith('/') ? u.substring(0, u.length - 1) : u;
+  }
+
+  static String _hostFromUrl(String url) {
+    try {
+      final uri = Uri.parse(url);
+      return uri.host.isEmpty ? url : uri.host;
+    } catch (_) {
+      return url;
+    }
+  }
 }

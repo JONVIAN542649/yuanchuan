@@ -1,7 +1,7 @@
 name: local_file_drop
 description: 原传 - 个人局域网原文件互传工具
 publish_to: none
-version: 0.27.0+75
+version: 0.28.0+76
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
@@ -39,6 +39,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/edu/universities.json.gz
   fonts:
     # 内置衬线字体：Claude（电脑）的正文 / Grok（手机）的标题都用它，
     # 不依赖系统装没装宋体，两端效果一致。
