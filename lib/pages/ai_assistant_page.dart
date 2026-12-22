@@ -71,6 +71,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       _foreground = true;
   String? _syncTarget;
   void _stopSync() {
+    if (_syncTarget != null) widget.appState.stopAnyMirror();
     _syncEpoch++;
     _pulse?.cancel();
     _fade?.cancel();
@@ -83,7 +84,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
 
   void _startSync() {
     _stopSync();
-    if (_inSettings ||
+    _bindComputer();
+    if (_manualLocalOnly ||
+        _inSettings ||
         !Platform.isAndroid ||
         !widget.visible ||
         !_workMode ||
@@ -104,20 +107,32 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       final peers = widget.appState.onlineDevices
           .where((d) => d.device.platform.toLowerCase() == 'windows')
           .toList();
-      _syncTarget ??=
-          _computer ?? (peers.length == 1 ? peers.first.device.id : null);
+      _syncTarget = _computer;
       bool? result;
       if (_syncTarget != null && peers.any((d) => d.device.id == _syncTarget)) {
+        unawaited(
+          widget.appState.transferManager.watchWork(
+            _syncTarget!,
+            _activeSessionId,
+            widget.appState.mirrorFrame,
+          ),
+        );
         _running = true;
         try {
-          result = await widget.appState.transferManager
-              .syncWork(_syncTarget!, _activeSessionId);
+          result = await widget.appState.transferManager.syncWork(
+            _syncTarget!,
+            _activeSessionId,
+          );
           if (stale()) return;
           if (result != null) {
-            for (final id in _sessions.pendingWork.keys
-                .where((id) => id != _activeSessionId)) {
-              final pushed = await widget.appState.transferManager
-                  .syncWork(_syncTarget!, id, uploadOnly: true);
+            for (final id in _sessions.pendingWork.keys.where(
+              (id) => id != _activeSessionId,
+            )) {
+              final pushed = await widget.appState.transferManager.syncWork(
+                _syncTarget!,
+                id,
+                uploadOnly: true,
+              );
               if (stale()) return;
               if (pushed == true) result = true;
             }
@@ -453,7 +468,68 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       _workMode ? 'any:work:$_activeSessionId' : 'any:assistant';
 
   AnyCancellation? _cancel;
+  String? _busyTurnId;
   String? _computer;
+  bool _manualLocalOnly = false;
+  bool _offline = false;
+  void _bindComputer() {
+    final app = widget.appState;
+    if (!_workMode || _desktopLayout || _manualLocalOnly) {
+      _computer = null;
+      _offline = false;
+      return;
+    }
+    final peers = app.onlineDevices
+        .where(
+          (d) =>
+              d.device.platform.toLowerCase() == 'windows' &&
+              app.deviceStore.byId(d.device.id)?.publicKey ==
+                  d.device.publicKey,
+        )
+        .map((d) => d.device.id);
+    final last = app.lastAnyComputer;
+    final next = peers.contains(last) ? last : peers.firstOrNull;
+    if (next != null) {
+      app.lastAnyComputer = next;
+      _offline = false;
+    } else if (_computer != null) {
+      _offline = true;
+    }
+    _computer = next;
+  }
+
+  void _devicesChanged() {
+    final before = _computer;
+    _bindComputer();
+    if (before != _computer && mounted) {
+      setState(() {});
+      _startSync();
+    }
+  }
+
+  String? _followedTurn;
+  void _mirrorChanged() {
+    final live = widget.appState.anyLive.value;
+    if (!mounted || !_workMode || live == null || _busy || !widget.visible) {
+      return;
+    }
+    if (_followedTurn != live.turnId) {
+      _followedTurn = live.turnId;
+      if (_activeSessionId != live.sessionId &&
+          _input.text.isEmpty &&
+          _attachments.isEmpty &&
+          _sessions.sessionById(live.sessionId) != null) {
+        setState(() {
+          _activeSessionId = live.sessionId;
+          _overrideModel = null;
+          _clearMeter();
+        });
+        _restoreDraft();
+      }
+    }
+    if (live.sessionId == _activeSessionId) _follow();
+  }
+
   final _toolEvents = <String>[];
   final _toolHistory = <String, List<String>>{};
   Widget _toolCard(String s) => Card(
@@ -651,7 +727,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       _liveThoughtChunks.clear();
     });
     if (text.isNotEmpty || thought.isNotEmpty || tools.isNotEmpty) {
-      final stoppedId = 'stopped-${DateTime.now().microsecondsSinceEpoch}';
+      final stoppedId = 'a-$_busyTurnId';
       if (tools.isNotEmpty) {
         _toolHistory[stoppedId] = tools;
       }
@@ -817,6 +893,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   @override
   void initState() {
     super.initState();
+    widget.appState.addListener(_devicesChanged);
+    widget.appState.anyLive.addListener(_mirrorChanged);
     WidgetsBinding.instance.addObserver(this);
     _foreground =
         (WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed) ==
@@ -826,6 +904,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     if (_config.workMode) {
       final last = _sessions.workSessions.firstOrNull;
       _workMode = true;
+      _bindComputer();
       if (last == null) {
         _activeSessionId = 'pending';
         unawaited(_newWorkSession());
@@ -845,6 +924,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   @override
   void dispose() {
     _modeDebounce?.cancel();
+    widget.appState.removeListener(_devicesChanged);
+    widget.appState.anyLive.removeListener(_mirrorChanged);
     WidgetsBinding.instance.removeObserver(this);
     _stopSync();
     _cancel?.stop();
@@ -880,6 +961,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     if (!mounted || epoch != _modeEpoch) return;
     setState(() {
       _workMode = true;
+      _bindComputer();
       _clearMeter();
       _activeSessionId = created.id;
       _attachments.clear();
@@ -1026,6 +1108,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       _attachments.clear();
       _clearMeter();
       _workMode = workMode;
+      _bindComputer();
       _activeSessionId =
           workMode ? last?.id ?? 'pending' : AnySessionStore.assistantId;
       _resetScrollFollow();
@@ -1171,30 +1254,48 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       return;
     }
     final resolved = _currentModel();
-    final sessionId =
-        _workMode ? _activeSessionId : AnySessionStore.assistantId;
+    final sessionId = _workMode
+        ? _activeSessionId
+        : AnySessionStore.assistantId;
     final now = DateTime.now();
     final attachments = List<AnyAttachment>.of(_attachments);
 
     _input.clear();
     // T51 修复：清空输入框后立刻把焦点带回去，不用再手动点一下才能继续打字。
     _inputFocus.requestFocus();
-    final token = _cancel = AnyCancellation();
-    token.onUsageDetail = ({
-      required int totalTokens,
-      required int completionTokens,
-      int? promptTokens,
-      int? cachedTokens,
-    }) {
-      if (!mounted || token.stopped) return;
-      _reportedTokens = totalTokens;
-      _reportedOut = completionTokens;
-      if (promptTokens != null) _reportedPrompt = promptTokens;
-      if (cachedTokens != null) _reportedCached = cachedTokens;
-      _paint.value++;
-    };
+    _bindComputer();
+    final app = widget.appState;
+    final target = _computer;
+    final turnId = _busyTurnId = now.microsecondsSinceEpoch.toString();
+    final envelope = AnyDeviceEnvelope(
+      sourceDevice: _desktopLayout ? 'windows_pc' : 'android',
+      deviceName: app.anyDeviceName,
+      pcBridgeOnline: target != null,
+      bridgeTargetName: app.deviceStore.byId(target ?? '')?.name,
+    );
+    final token = _cancel = AnyCancellation()..envelope = envelope;
+    AnyStreamLedger? local;
+    void publish(String kind, String value) {
+      if (local?.finished == false) local!.record(kind, value);
+    }
+
+    token.onUsageDetail =
+        ({
+          required int totalTokens,
+          required int completionTokens,
+          int? promptTokens,
+          int? cachedTokens,
+        }) {
+          if (!mounted || token.stopped) return;
+          _reportedTokens = totalTokens;
+          _reportedOut = completionTokens;
+          if (promptTokens != null) _reportedPrompt = promptTokens;
+          if (cachedTokens != null) _reportedCached = cachedTokens;
+          _paint.value++;
+        };
     token.onThought = (s) {
       if (!mounted || token.stopped || s.isEmpty) return;
+      publish('thinking_delta', s);
       _thinking.start();
       _thinkingLive = true;
       _thought = readableThought(_thought + s);
@@ -1236,8 +1337,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                 'name': a.name,
                 'text': a.text,
                 'isImage': a.isImage,
-                'dataUrl': a.dataUrl
-              }
+                'dataUrl': a.dataUrl,
+              },
           ],
           id: 'u-${now.microsecondsSinceEpoch}',
           role: 'user',
@@ -1248,30 +1349,47 @@ class _AiAssistantPageState extends State<AiAssistantPage>
 
       if (!mounted || token.stopped) return;
       _follow();
-      final app = widget.appState;
-      final target = _computer;
+      final ledger = AnyStreamLedger(
+        sessionId: sessionId,
+        turnId: turnId,
+        envelope: envelope,
+        userText: displayText,
+      );
+      if (sessionId.startsWith("work-") && _desktopLayout && resolved != null) {
+        local = ledger;
+        app.publishWork(ledger);
+      }
+      token.onToolResult = (s) {
+        if (!mounted || token.stopped) return;
+        publish('tool_result', s);
+        _toolEvents.add(s);
+        _drawNext();
+      };
       void delta(String s) {
         if (!mounted || token.stopped) return;
+        publish('text_delta', s);
         _recordDelta(s);
         _drawNext();
       }
 
       void tool(String s) {
         if (!mounted || token.stopped) return;
+        publish('tool_call', s);
         _toolEvents.add(s);
         _drawNext();
       }
 
-      final work = _workMode && app.anyCompletion == null;
+      final work = sessionId.startsWith('work-') && app.anyCompletion == null;
       if (_workMode && attachments.any((a) => a.isImage)) {
         tool('已附加图片（支持多模态视觉 / OCR 解析）');
       }
       final task = [
         _config.expandSkill(text),
         for (final a in attachments)
-          if (a.text != null) '附件 · ${a.name}\n${a.text}'
+          if (a.text != null) '附件 · ${a.name}\n${a.text}',
       ].join('\n');
-      final historyBefore = _sessions
+      final historyBefore =
+          _sessions
               .sessionById(sessionId)
               ?.messages
               .reversed
@@ -1282,62 +1400,42 @@ class _AiAssistantPageState extends State<AiAssistantPage>
           [];
       final prompt = [
         for (final m in historyBefore) '${m.role}: ${m.content}',
-        task
+        task,
       ].join('\n');
       String? answer;
       if (work && target != null && !_desktopLayout) {
         if (task.length > 64000) throw const FormatException('远程任务过长，请缩短文本或附件');
-        final online = app.onlineDevices.any((d) => d.device.id == target);
-        if (online) {
-          var receivedAny = false;
-          void remoteDelta(String s) {
-            receivedAny = true;
-            delta(s);
-          }
-
-          void remoteTool(String s) {
-            receivedAny = true;
-            tool(s);
-          }
-
-          for (var attempt = 0; attempt < 2; attempt++) {
-            final channel = await app.transferManager
-                .openAnyChannel(target)
-                .catchError((_) => null);
-            if (channel == null) {
-              if (attempt == 0) {
-                tool('电脑离线，已切换到本机对话');
-              }
-              break;
-            }
-            try {
-              answer = await sendAnyTask(
-                channel,
-                task,
-                _config.reasoningEffort,
-                token,
-                remoteDelta,
-                remoteTool,
-                (s) => app.confirmAny('允许电脑执行？', s),
-              );
-              break;
-            } catch (err) {
-              final isConnErr = err is SocketException ||
-                  err is HttpException &&
-                      err.message.toLowerCase().contains('connection closed');
-              if (attempt == 0 &&
-                  isConnErr &&
-                  !receivedAny &&
-                  _thought.isEmpty &&
-                  !token.stopped) {
-                app.transferManager.stopWorkSync();
-                continue;
-              }
-              rethrow;
-            }
+        final channel = await app.transferManager
+            .openAnyChannel(target)
+            .catchError((_) => null);
+        if (channel == null) {
+          _stopSync();
+          tool('电脑已离线，切换为手机端能力');
+          token.envelope = AnyDeviceEnvelope(
+            sourceDevice: 'android',
+            deviceName: app.anyDeviceName,
+            pcBridgeOnline: false,
+          );
+          if (mounted) {
+            setState(() {
+              _computer = null;
+              _offline = true;
+            });
           }
         } else {
-          tool('电脑离线，已切换到本机对话');
+          answer = await sendAnyTask(
+            channel,
+            task,
+            _config.reasoningEffort,
+            token,
+            delta,
+            tool,
+            (s) => app.confirmAny('允许电脑执行？', s),
+            ledger: ledger,
+            reconnect: () => app.transferManager
+                .openAnyChannel(target)
+                .catchError((_) => null),
+          );
         }
       }
       if (resolved == null && answer == null) {
@@ -1360,17 +1458,18 @@ class _AiAssistantPageState extends State<AiAssistantPage>
           : history.sublist(0, history.length - 1);
       if (work && _desktopLayout && resolved != null) {
         answer = await app.goose.run(
-            provider: resolved.$1,
-            model: resolved.$2,
-            effort: _config.reasoningEffort,
-            prompt: prompt,
-            context: _toolContext,
-            token: token,
-            ask: (s) => app.confirmAny('允许电脑操作？', s),
-            config: _config,
-            auto: _config.autoExecute,
-            delta: delta,
-            tool: tool);
+          provider: resolved.$1,
+          model: resolved.$2,
+          effort: _config.reasoningEffort,
+          prompt: prompt,
+          context: _toolContext,
+          token: token,
+          ask: (s) => app.confirmAny('允许电脑操作？', s),
+          config: _config,
+          auto: _config.autoExecute,
+          delta: delta,
+          tool: tool,
+        );
       }
       final result = answer != null
           ? AnyTurnResult(content: answer)
@@ -1384,14 +1483,11 @@ class _AiAssistantPageState extends State<AiAssistantPage>
               ctx: _toolContext,
               reasoningEffort: _config.reasoningEffort,
               attachments: attachments,
-              onDelta: (delta) {
-                if (!mounted || token.stopped) return;
-                _recordDelta(delta);
-                _drawNext();
-              },
+              onDelta: delta,
             );
       if (token.stopped || !mounted) return;
-      final id = 'a-${DateTime.now().microsecondsSinceEpoch}';
+      publish('done', result.content);
+      final id = 'a-$turnId';
       _writing.stop();
       _thinking.stop();
       if (_toolEvents.isNotEmpty) _toolHistory[id] = List.of(_toolEvents);
@@ -1412,7 +1508,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       if (token.stopped) return;
       _writing.stop();
       _thinking.stop();
-      final errId = 'a-${DateTime.now().microsecondsSinceEpoch}';
+      publish('error', '请求失败：$e');
+      final errId = 'a-$turnId';
       if (_toolEvents.isNotEmpty) _toolHistory[errId] = List.of(_toolEvents);
       final partial = _streamingText.trim();
       await _sessions.appendMessage(
@@ -1427,6 +1524,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         ),
       );
     } finally {
+      publish('error', '已停止');
       if (mounted && _cancel == token) {
         _cancelFrame();
         _cancel = null;
@@ -1559,11 +1657,12 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([_config, _sessions]),
+      animation: Listenable.merge([_config, _sessions,widget.appState.anyLive]),
       builder: (context, _) {
         final name = _config.assistantName;
         final sessionId =
             _workMode ? _activeSessionId : AnySessionStore.assistantId;
+        final live=widget.appState.anyLive.value;
         final messages = _sessions.sessionById(sessionId)?.messages ??
             const <AnyChatMessage>[];
 
@@ -1611,6 +1710,11 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                           ? Icons.smartphone
                                           : Icons.desktop_windows_outlined),
                                       onSelected: (s) => setState(() {
+                                            _manualLocalOnly = s.isEmpty;
+                                            _offline = false;
+                                            if (s.isNotEmpty) {
+                                              widget.appState.lastAnyComputer = s;
+                                            }
                                             _computer = s.isEmpty ? null : s;
                                             _startSync();
                                           }),
@@ -1708,16 +1812,25 @@ class _AiAssistantPageState extends State<AiAssistantPage>
               child: Column(
                 children: [
                   header,
-                  if (_workMode && Platform.isAndroid)
+                  if (_workMode &&
+                      !_desktopLayout &&
+                      (_computer != null || _offline))
+                    Text(
+                      _computer != null ? 'PC 已桥接' : '电脑已离线，切换为手机端能力',
+                      style: TextStyle(color: context.subtle, fontSize: 11),
+                    )
+                  else if (_workMode && Platform.isAndroid && !_manualLocalOnly)
                     AnimatedSize(
-                        duration: const Duration(milliseconds: 180),
-                        child: AnimatedOpacity(
-                            duration: const Duration(milliseconds: 220),
-                            opacity: _synced || !_connected ? 1 : 0,
-                            child: Text(
-                                !_connected ? '电脑未连接，当前展示本地缓存' : '工作对话已同步',
-                                style: TextStyle(
-                                    color: context.subtle, fontSize: 11)))),
+                      duration: const Duration(milliseconds: 180),
+                      child: AnimatedOpacity(
+                        duration: const Duration(milliseconds: 220),
+                        opacity: _synced || !_connected ? 1 : 0,
+                        child: Text(
+                          !_connected ? '电脑未连接，当前展示本地缓存' : '工作对话已同步',
+                          style: TextStyle(color: context.subtle, fontSize: 11),
+                        ),
+                      ),
+                    ),
                   Divider(height: 1, color: context.line),
                   Expanded(
                     child: messages.isEmpty && !_busy
@@ -1792,6 +1905,25 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                       padding: const EdgeInsets.fromLTRB(
                                           16, 12, 16, 12),
                                       children: [
+                                        if (live != null &&
+                                            live.sessionId == sessionId &&
+                                            !messages.any(
+                                              (m) => m.id == 'a-${live.turnId}',
+                                            )) ...[
+                                          for (final event in live.tools)
+                                            _toolCard(event),
+                                          if (live.thought.isNotEmpty)
+                                            _reasoning(
+                                              readableThought(
+                                                live.thought.toString(),
+                                              ),
+                                              true,
+                                              null,
+                                              0,
+                                            ),
+                                          if (live.answer.isNotEmpty)
+                                            Text(live.answer.toString()),
+                                        ],
                                         if (_busy &&
                                             _busySessionId == sessionId)
                                           ValueListenableBuilder<int>(

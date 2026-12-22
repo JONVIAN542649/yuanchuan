@@ -11,6 +11,7 @@ import '../models/schedule_models.dart';
 import '../reminders/time_parser.dart' show resolveTime;
 import '../reminders/store.dart';
 import 'any_config.dart';
+import 'any_remote.dart' show AnyDeviceEnvelope;
 import 'any_gui.dart';
 import 'any_mcp.dart';
 import 'any_memory.dart';
@@ -186,6 +187,8 @@ String _extractReasoningChunk(Object? container) {
 
 /// OpenAI 兼容请求（优先 SSE 流式；不支持流式或返回 JSON 时自动回退）。
 class AnyCancellation {
+  AnyDeviceEnvelope? envelope;
+  void Function(String)? onToolResult;
   final Set<HttpClient> _clients = {};
   HttpClient? get client => _clients.isEmpty ? null : _clients.last;
   set client(HttpClient? value) {
@@ -1218,7 +1221,7 @@ Windows 完全访问跳过沙箱，允许任意路径读写、命令和软件启
     final messages = <Map<String, dynamic>>[
       {
         'role': 'system',
-        'content': buildSystemPrompt(
+        'content': (cancellation?.envelope?.toSystemContext() ?? '') + buildSystemPrompt(
           assistantName: assistantName,
           workMode: workMode,
           ctx: ctx,

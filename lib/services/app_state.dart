@@ -148,7 +148,110 @@ class PairingOffer {
   }
 }
 
+class AnyLiveTurn {
+  AnyLiveTurn(this.sessionId, this.turnId);
+  final String sessionId, turnId;
+  int lastSeq = 0;
+  bool gap = false;
+  final tools = <String>[];
+  final thought = StringBuffer(), answer = StringBuffer();
+}
+
+class AnyLiveNotifier extends ChangeNotifier {
+  AnyLiveTurn? value;
+  void show(AnyLiveTurn? turn) {
+    value = turn;
+    notifyListeners();
+  }
+}
+
 class AppState extends ChangeNotifier {
+  final anyLive = AnyLiveNotifier();
+  final _mirrored = <String, AnyLiveTurn>{};
+  String? lastAnyComputer;
+  void stopAnyMirror() => _transferManager?.stopMirror();
+  void publishWork(AnyStreamLedger log) => _transferManager?.publishWork(log);
+  String get anyDeviceName =>
+      _transferManager?.identity.name ?? defaultDeviceName;
+
+  void mirrorFrame(Map<String, dynamic> frame) {
+    final String session = frame['sessionId'], turn = frame['turnId'];
+    if (_disposed || !session.startsWith('work-')) return;
+    final time = DateTime.fromMillisecondsSinceEpoch(frame['timestampMs']);
+    final old = anySessions.sessionById(session);
+    if (old?.messages.any((m) => m.id == 'a-$turn') == true) {
+      _mirrored.remove(turn);
+      if (anyLive.value?.turnId == turn) anyLive.show(null);
+      return;
+    }
+    void merge(String role, String content, [String thought = '']) {
+      final message = AnyChatMessage(
+        id: role == 'user' ? 'u-$turn' : 'a-$turn',
+        role: role,
+        content: content,
+        thought: thought,
+        timestamp: time,
+      );
+      final entry =
+          old ??
+          AnySession(
+            id: session,
+            title: content.isEmpty
+                ? '新对话'
+                : String.fromCharCodes(content.runes.take(18)),
+            createdAt: time,
+            updatedAt: time,
+          );
+      unawaited(
+        anySessions.mergeWork({
+          'sessions': [
+            entry.copyWith(messages: [message], updatedAt: time).toJson(),
+          ],
+          'deleted': [],
+          'rewound': [],
+        }, session),
+      );
+    }
+
+    if (frame.containsKey('userText')) {
+      if (_mirrored.containsKey(turn)) return;
+      if (_mirrored.length >= 16) _mirrored.remove(_mirrored.keys.first);
+      merge('user', frame['userText']);
+      anyLive.show(_mirrored[turn] = AnyLiveTurn(session, turn));
+      return;
+    }
+    final live = _mirrored[turn];
+    if (live == null) return;
+    final e = AnyStreamEvent.fromJson(frame);
+    if (e.eventSeq <= live.lastSeq) return;
+    if (e.eventSeq != live.lastSeq + 1) live.gap = true;
+    live.lastSeq = e.eventSeq;
+    switch (e.kind) {
+      case 'thinking_delta':
+        live.thought.write(e.text);
+      case 'text_delta':
+        live.answer.write(e.text);
+      case 'tool_call':
+      case 'tool_result':
+        live.tools.add(e.text);
+      case 'done':
+      case 'error':
+        merge(
+          'assistant',
+          e.kind == 'error'
+              ? '${live.answer}\n${e.text}'
+              : live.gap || live.answer.isEmpty
+              ? e.text
+              : live.answer.toString(),
+          live.thought.toString(),
+        );
+        _mirrored.remove(turn);
+        if (anyLive.value == live) anyLive.show(null);
+        return;
+    }
+    anyLive.show(live);
+  }
+
   AppState(
       {bool startSilent = false,
       List<PluginDescriptor>? pluginCatalog,
@@ -203,17 +306,22 @@ class AppState extends ChangeNotifier {
     SecureChannel channel,
     Map<String, dynamic> data,
   ) async {
+    final turns = transferManager.remoteTurns;
+    final turn = data['turnId'];
+    if (turn is String && turns.containsKey((channel.peerId, turn))) {
+      await resumeAnyTask(channel, data, turns[(channel.peerId, turn)]);
+      return;
+    }
     if (_remoteBusy) {
       if (_activeRemoteToken?.stopped == true) {
-        await _remoteDone?.future
-            .timeout(const Duration(seconds: 3), onTimeout: () {});
+        await _remoteDone?.future.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {},
+        );
       }
       if (_remoteBusy) {
         try {
-          await channel.sendJson(
-            'anyError',
-            {'text': '电脑正在处理上一条任务，请稍候重试'},
-          );
+          await channel.sendJson('anyError', {'text': '电脑正在处理上一条任务，请稍候重试'});
         } catch (_) {}
         return;
       }
@@ -221,60 +329,60 @@ class AppState extends ChangeNotifier {
     _remoteBusy = true;
     final done = _remoteDone = Completer<void>();
     try {
-      await serveAnyTask(channel, data, (
-        prompt,
-        effort,
-        token,
-        delta,
-        tool,
-        ask,
-      ) async {
-        _activeRemoteToken = token;
-        final peer = deviceStore.byId(channel.peerId);
-        final resolved = anyConfig.resolveModel(workMode: true);
-        if (peer == null || resolved == null) throw StateError('未配置电脑工作模型');
-        token.check();
-        final auto = anyConfig.autoExecute;
-        final confirmed = await Future.any<bool>([
-          confirmAny(
-            '来自「${peer.name}」的工作请求',
-            '使用电脑模型，课表与待办可直接编辑。${auto ? "已开启自动执行，允许文件操作和 PowerShell。" : "按电脑访问权限设置执行。"}\n\n$prompt',
-          ),
-          token.onCancelled.then((_) => false),
-        ]);
-        if (!confirmed) {
-          throw StateError('未授权');
-        }
-        token.check();
-        if (deviceStore.byId(channel.peerId)?.publicKey != peer.publicKey) {
-          throw StateError('配对已解除');
-        }
-        return goose.run(
-          provider: resolved.$1,
-          model: resolved.$2,
-          effort: anyReasoningEffortOptions.any((e) => e.$1 == effort)
-              ? effort
-              : 'auto',
-          prompt: prompt,
-          context: AnyToolContext(
-            reminderStore: aiReminderStore ?? reminderStore,
-            memoryStore: anyMemory,
-            searchConfig: anyConfig.search,
-            scheduleStore: scheduleStore,
-            chatStore:maybeChatStore,
-            sendToPeer:sendTextByPeerQuery,
-            workspaceDir: anyWorkspaceDir,
-            mcpManager: mcpClient,
-            callPhoneRpc: callPhoneRpcByQuery,
-          ),
-          token: token,
-          ask: (s) async =>
-              await ask(s) && !token.stopped && await confirmAny('允许远程操作？', s),
-          config:anyConfig,auto: auto,
-          delta: delta,
-          tool: tool,
-        );
-      });
+      await serveAnyTask(
+        channel,
+        data,
+        (prompt, effort, token, delta, tool, ask) async {
+          _activeRemoteToken = token;
+          final peer = deviceStore.byId(channel.peerId);
+          final resolved = anyConfig.resolveModel(workMode: true);
+          if (peer == null || resolved == null) throw StateError('未配置电脑工作模型');
+          token.check();
+          final auto = anyConfig.autoExecute;
+          if (deviceStore.byId(channel.peerId)?.publicKey != peer.publicKey) {
+            throw StateError('配对已解除');
+          }
+          return goose.run(
+            provider: resolved.$1,
+            model: resolved.$2,
+            effort: anyReasoningEffortOptions.any((e) => e.$1 == effort)
+                ? effort
+                : 'auto',
+            prompt: prompt,
+            context: AnyToolContext(
+              reminderStore: aiReminderStore ?? reminderStore,
+              memoryStore: anyMemory,
+              searchConfig: anyConfig.search,
+              scheduleStore: scheduleStore,
+              chatStore: maybeChatStore,
+              sendToPeer: sendTextByPeerQuery,
+              workspaceDir: anyWorkspaceDir,
+              mcpManager: mcpClient,
+              callPhoneRpc: callPhoneRpcByQuery,
+            ),
+            token: token,
+            ask: (s) async =>
+                await ask(s) &&
+                !token.stopped &&
+                deviceStore.byId(channel.peerId)?.publicKey == peer.publicKey,
+            config: anyConfig,
+            auto: auto,
+            delta: delta,
+            tool: tool,
+          );
+        },
+        onStart: (log) {
+          turns[(channel.peerId, log.turnId)] = log;
+          if (turns.length > 12) turns.remove(turns.keys.first);
+          mirrorFrame({
+            'sessionId': log.sessionId,
+            'turnId': log.turnId,
+            'timestampMs': log.startedMs,
+            'userText': log.userText,
+          });
+          log.updates.listen((event) => mirrorFrame(event.toJson()));
+        },
+      );
     } finally {
       _activeRemoteToken = null;
       _remoteBusy = false;
@@ -2243,6 +2351,8 @@ class AppState extends ChangeNotifier {
     draftStore.dispose();
     anyConfig.removeListener(notifyListeners);
     anyConfig.dispose();
+    stopAnyMirror();
+    anyLive.dispose();
     anySessions.dispose();
     _anyMemory?.dispose();
     _autoSync?.stop();

@@ -13,6 +13,7 @@ import '../models/chat_models.dart';
 import '../models/transfer_models.dart';
 import 'any_session_store.dart';
 import 'connection_path.dart';
+import 'any_remote.dart';
 import 'crypto_pool.dart';
 import 'device_store.dart';
 import 'discovery_service.dart';
@@ -933,6 +934,22 @@ class TransferManager extends ChangeNotifier {
               _syncing.remove(id);
             }
             return;
+          case 'anyStreamReplay':
+            if (!privatePeer ||
+                trusted.platform.toLowerCase() != 'android' ||
+                !Platform.isWindows) {
+              return;
+            }
+            await _serveStreams(channel, message.header);
+            return;
+          case 'anyTaskResume':
+            if (!privatePeer || onAnyTask == null) return;
+            await resumeAnyTask(
+              channel,
+              message.header,
+              remoteTurns[(channel.peerId, message.header['turnId'])],
+            );
+            return;
           case 'anyTask':
             if(!privatePeer||onAnyTask==null)return;
             await onAnyTask!(channel,message.header);
@@ -1329,6 +1346,124 @@ class TransferManager extends ChangeNotifier {
 
   SecureChannel? _workSocket;
   int _workGeneration=0;
+  final remoteTurns = <(String, String), AnyStreamLedger>{};
+  final _localTurns = <String, AnyStreamLedger>{};
+  final _live = StreamController<Map<String, dynamic>>.broadcast(sync: true);
+  final _cursors = <String, Map<String, int>>{};
+  SecureChannel? _mirror;
+  int _mirrorGeneration = 0;
+  String? _watching;
+
+  void publishWork(AnyStreamLedger log) {
+    _localTurns[log.turnId] = log;
+    if (_localTurns.length > 12) _localTurns.remove(_localTurns.keys.first);
+    _live.add(_startFrame(log));
+    log.updates.listen((event) => _live.add(event.toJson()));
+  }
+
+  Map<String, dynamic> _startFrame(AnyStreamLedger log) => {
+    'sessionId': log.sessionId,
+    'turnId': log.turnId,
+    'userText': log.userText,
+    'timestampMs': log.startedMs,
+    ...log.envelope.toJson(),
+  };
+
+  Future<void> _serveStreams(
+    SecureChannel channel,
+    Map<String, dynamic> request,
+  ) async {
+    final cursors = request['lastSeq'] as Map;
+    final active = request['sessionId'];
+    if (active is! String || !active.startsWith('work-')) return;
+    Future<void> queue = Future.value();
+    void send(Map<String, dynamic> frame) {
+      queue = queue
+          .then((_) async {
+            if (deviceStore.byId(channel.peerId)?.publicKey !=
+                base64Encode(channel.peerPublicKey)) {
+              channel.socket.destroy();
+              return;
+            }
+            await channel.sendJson('anyStreamEvent', frame);
+          })
+          .catchError((_) {
+            channel.socket.destroy();
+          });
+    }
+
+    for (final log in _localTurns.values) {
+      if (log.finished &&
+          log.sessionId != active &&
+          !cursors.containsKey(log.turnId)) {
+        continue;
+      }
+      final last = cursors[log.turnId] as int? ?? 0;
+      final replay = log.replayAfter(last);
+      if (log.finished && replay.isEmpty) continue;
+      send(_startFrame(log));
+      for (final e in replay) {
+        send(e.toJson());
+      }
+    }
+    final subscription = _live.stream.listen(send);
+    try {
+      await channel.read(timeout: const Duration(minutes: 10));
+    } finally {
+      await subscription.cancel();
+    }
+  }
+
+  void stopMirror() {
+    _mirrorGeneration++;
+    _watching = null;
+    _mirror?.socket.destroy();
+    _mirror = null;
+  }
+
+  Future<void> watchWork(
+    String peer,
+    String active,
+    void Function(Map<String, dynamic>) receive,
+  ) async {
+    if (_watching == peer) return;
+    stopMirror();
+    final generation = _mirrorGeneration;
+    _watching = peer;
+    SecureChannel? channel;
+    try {
+      channel = await openAnyChannel(peer);
+      if (channel == null || generation != _mirrorGeneration) return;
+      _mirror = channel;
+      final cursors = _cursors.putIfAbsent(peer, () => {});
+      await channel.sendJson('anyStreamReplay', {
+        'sessionId': active,
+        'lastSeq': cursors,
+      });
+      while (generation == _mirrorGeneration) {
+        final message = await channel.read(timeout: const Duration(minutes: 2));
+        if (generation != _mirrorGeneration ||
+            message.type != 'anyStreamEvent' ||
+            deviceStore.byId(peer)?.publicKey !=
+                base64Encode(channel.peerPublicKey)) {
+          return;
+        }
+        final frame = message.header;
+        final String turn = frame['turnId'];
+        final int? seq = frame['event_seq'];
+        if (seq != null && seq <= (cursors[turn] ?? 0)) continue;
+        receive(frame);
+        cursors[turn] = seq ?? cursors[turn] ?? 0;
+        if (cursors.length > 32) cursors.remove(cursors.keys.first);
+      }
+    } catch (_) {
+      // The next foreground work tick resumes from the last applied event.
+    } finally {
+      if (generation == _mirrorGeneration) stopMirror();
+      if (channel != null) await _closeChannel(channel);
+    }
+  }
+
   void stopWorkSync(){
     _workGeneration++;
     _workSocket?.socket.destroy();
@@ -2065,6 +2200,7 @@ class TransferManager extends ChangeNotifier {
   }
 
   Future<void> close() async {
+    stopMirror();
     await historyStore.close();
     await _server?.close();
     _server = null;
