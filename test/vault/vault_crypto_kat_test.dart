@@ -187,7 +187,8 @@ void main() {
     expect(decoded2, equals(entropy));
 
     // Corrupt 1 char -> checksum mismatch.
-    final badCrock = 'Z${crockford.substring(1)}';
+    final badFirst = crockford[0] == 'Z' ? '0' : 'Z';
+    final badCrock = '$badFirst${crockford.substring(1)}';
     expect(() => RecoveryKeyCodec.decodeCrockford(sodium, badCrock),
         throwsA(isA<RecoveryKeyException>()));
   });

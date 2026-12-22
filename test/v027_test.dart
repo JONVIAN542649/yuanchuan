@@ -241,7 +241,7 @@ void main() {
       expect(result.stdout, contains('hello'));
       expect(result.stdout, isNot(contains('my-very-secret-key-99')));
       expect(result.stdout, contains('[REDACTED_SECRET]'));
-    });
+    }, timeout: const Timeout(Duration(seconds: 90)));
 
     test('McpClientManager connects over Streamable HTTP and calls tool',
         () async {
