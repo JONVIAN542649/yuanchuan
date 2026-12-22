@@ -230,6 +230,7 @@ void main() {
             ? r'Write-Output "hello secret=my-very-secret-key-99"'
             : 'echo "hello secret=my-very-secret-key-99"',
         workspaceDir: dir.path,
+        timeoutSec: 60,
         useDockerOverride: false,
         secrets: const ['my-very-secret-key-99'],
       );
