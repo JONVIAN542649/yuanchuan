@@ -352,6 +352,31 @@ int defaultDisplayWeek(DateTime now, DateTime startMonday, int totalWeeks) {
   return week.clamp(1, total);
 }
 
+/// 当本地或导入数据缺少学期元数据但课程携带周次时，按当前日期推算学期起始周一。
+/// 秋季（8-12 月及 1 月）取 9 月 1 日所在周的周一；春季（2-7 月）取 3 月 1 日所在周的周一。
+SemesterMeta inferFallbackSemester(DateTime now, List<ScheduleCourse> courses) {
+  var maxWeek = 20;
+  for (final c in courses) {
+    for (final w in c.weeks) {
+      if (w > maxWeek) maxWeek = w;
+    }
+  }
+  final DateTime anchor;
+  if (now.month >= 8 || now.month == 1) {
+    final fallYear = now.month == 1 ? now.year - 1 : now.year;
+    anchor = DateTime(fallYear, 9, 1);
+  } else {
+    anchor = DateTime(now.year, 3, 1);
+  }
+  final startMonday =
+      anchor.subtract(Duration(days: anchor.weekday - DateTime.monday));
+  return SemesterMeta(
+    name: '当前学期',
+    startMonday: DateTime(startMonday.year, startMonday.month, startMonday.day),
+    totalWeeks: maxWeek,
+  );
+}
+
 /// 课表导入解析：CSV / TSV / 分号分隔，带表头。
 ///
 /// 支持的表头别名（大小写与空格无关）：

@@ -23,6 +23,7 @@ class SchedulePage extends StatefulWidget {
     required this.appState,
     this.embedded = false,
     this.onClose,
+    this.now,
     super.key,
   });
 
@@ -31,6 +32,7 @@ class SchedulePage extends StatefulWidget {
   /// 电脑端内嵌在插件面板里时为 true：不画自己的 AppBar。
   final bool embedded;
   final VoidCallback? onClose;
+  final DateTime Function()? now;
 
   @override
   State<SchedulePage> createState() => _SchedulePageState();
@@ -42,6 +44,18 @@ class _SchedulePageState extends State<SchedulePage> {
 
   AppState get app => widget.appState;
   ScheduleStore get store => app.scheduleStore;
+  DateTime _now() => widget.now?.call() ?? DateTime.now();
+  SemesterMeta? get _effectiveSemester {
+    if (store.semester != null) return store.semester;
+    if (!store.courses.any((c) => c.weeks.isNotEmpty)) return null;
+    final inferred = inferFallbackSemester(_now(), store.courses);
+    final inferredWeek =
+        defaultDisplayWeek(_now(), inferred.startMonday, inferred.totalWeeks);
+    final maxCourseWeek = store.courses
+        .expand((c) => c.weeks)
+        .fold<int>(0, (a, b) => b > a ? b : a);
+    return maxCourseWeek >= inferredWeek ? inferred : null;
+  }
 
   Future<void> _import() async {
     if (_importing) return;
@@ -306,9 +320,9 @@ class _SchedulePageState extends State<SchedulePage> {
   }
 
   int? get _week {
-    final sem = store.semester;
+    final sem = _effectiveSemester;
     final defaultWeek = sem != null
-        ? defaultDisplayWeek(DateTime.now(), sem.startMonday, sem.totalWeeks)
+        ? defaultDisplayWeek(_now(), sem.startMonday, sem.totalWeeks)
         : store.courses.any((c) => c.weeks.isNotEmpty)
             ? 1
             : null;
@@ -316,7 +330,7 @@ class _SchedulePageState extends State<SchedulePage> {
   }
 
   String _weekLabel(int week) {
-    final start = store.semester?.startMonday;
+    final start = _effectiveSemester?.startMonday;
     if (start == null) return '第 $week 周';
     final mon = start.add(Duration(days: (week - 1) * 7));
     final sun = mon.add(const Duration(days: 6));
@@ -325,7 +339,8 @@ class _SchedulePageState extends State<SchedulePage> {
 
   Widget _tabBar(BuildContext context) {
     final week = _week;
-    final count = store.semester?.totalWeeks ?? 60;
+    final sem = _effectiveSemester;
+    final count = sem?.totalWeeks ?? 60;
     return LayoutBuilder(builder: (ctx, box) {
       final wide = box.maxWidth > 460;
       Widget step(bool next) {
@@ -375,11 +390,10 @@ class _SchedulePageState extends State<SchedulePage> {
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           Text(
-                                              store.semester != null &&
+                                              sem != null &&
                                                       defaultDisplayWeek(
-                                                              DateTime.now(),
-                                                              store.semester!
-                                                                  .startMonday,
+                                                              _now(),
+                                                              sem.startMonday,
                                                               count) ==
                                                           week
                                                   ? '第 $week 周 · 本周'
@@ -539,11 +553,11 @@ class _SchedulePageState extends State<SchedulePage> {
       ];
     }
 
-    final sem = store.semester;
+    final sem = _effectiveSemester;
     final week = _week;
     final practice = practicesForWeek(store.practices, week);
     final filtered = coursesForWeek(all, week ?? 1, store.periods);
-    final now = DateTime.now();
+    final now = _now();
     return [
       if (sem != null && _selectedWeek != null)
         SliverToBoxAdapter(
@@ -597,7 +611,7 @@ class _SchedulePageState extends State<SchedulePage> {
   }
 
   Widget _semesterOverview(BuildContext context, int? week) {
-    final sem = store.semester;
+    final sem = _effectiveSemester;
     final courses = store.thisWeek;
     if (sem == null &&
         courses.every((c) => c.credits == 0 && c.weeks.isEmpty)) {

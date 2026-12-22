@@ -335,10 +335,37 @@ var key=JSON.stringify(c);
   if(practices.length)result.practices=practices;
   if(exams.length)result.exams=exams;
   if(grades.length)result.grades=grades;
-  var current=clean(document.body && document.body.innerText).match(/(?:当前|现在|本周|教学周)[^0-9]{0,6}(\d{1,2})\s*周/);
+  var bodyText=clean(document.body && document.body.innerText);
+  var current=bodyText.match(/(?:当前|现在|本周|教学周)[^0-9]{0,6}(\d{1,2})\s*周/);
   if(current&&+current[1]>=1&&+current[1]<=60){
     var d=new Date();d.setDate(d.getDate()-(d.getDay()+6)%7-7*(+current[1]-1));
     result.semester={name:'当前学期',startMonday:[d.getFullYear(),('0'+(d.getMonth()+1)).slice(-2),('0'+d.getDate()).slice(-2)].join('-'),totalWeeks:Math.max(20,+current[1])};
+  }
+  if(!result.semester){
+    var selects=document.querySelectorAll('select');
+    for(var si=0;si<selects.length;si++){
+      var sel=selects[si];var opt=sel.options&&sel.selectedIndex>=0?sel.options[sel.selectedIndex]:null;
+      var om=opt?clean(opt.text).match(/^第?\s*(\d{1,2})\s*周$/):null;
+      if(om&&+om[1]>=1&&+om[1]<=60){
+        var dw=new Date();dw.setDate(dw.getDate()-(dw.getDay()+6)%7-7*(+om[1]-1));
+        result.semester={name:'当前学期',startMonday:[dw.getFullYear(),('0'+(dw.getMonth()+1)).slice(-2),('0'+dw.getDate()).slice(-2)].join('-'),totalWeeks:Math.max(20,+om[1])};
+        break;
+      }
+    }
+  }
+  if(!result.semester){
+    var tm=bodyText.match(/(20\d{2})[-—–](20\d{2})\s*学年度?\s*第?\s*([12一二])\s*学期/);
+    if(tm){
+      var isFall=tm[3]==='1'||tm[3]==='一';
+      var anchor=isFall?new Date(+tm[1],8,1):new Date(+tm[2],2,1);
+      anchor.setDate(anchor.getDate()-(anchor.getDay()+6)%7);
+      var maxW=20;
+      for(var ci=0;ci<uniqueCourses.length;ci++){
+        var ws=uniqueCourses[ci].weeks||[];
+        for(var wi=0;wi<ws.length;wi++){if(ws[wi]>maxW)maxW=ws[wi];}
+      }
+      result.semester={name:tm[1]+'-'+tm[2]+' 第'+(isFall?'1':'2')+'学期',startMonday:[anchor.getFullYear(),('0'+(anchor.getMonth()+1)).slice(-2),('0'+anchor.getDate()).slice(-2)].join('-'),totalWeeks:maxW};
+    }
   }
   return JSON.stringify(result);
 })()

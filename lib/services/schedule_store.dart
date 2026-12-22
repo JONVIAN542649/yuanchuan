@@ -551,7 +551,7 @@ class ScheduleStore extends ChangeNotifier {
         : null;
     final SemesterMeta? parsedSemester = incoming.containsKey('semester')
         ? SemesterMeta.fromJson(incoming['semester'])
-        : _semester;
+        : null;
     if (remoteCourses.isEmpty &&
         !remoteCleared &&
         (parsedExams?.isEmpty ?? true) &&
@@ -596,7 +596,11 @@ class ScheduleStore extends ChangeNotifier {
       }
     }
     _courses = _sanitizeAndDedupeCourses(mergedRemote);
-    if (incoming.containsKey('semester')) _semester = parsedSemester;
+    if (remoteCleared) {
+      _semester = null;
+    } else if (parsedSemester != null) {
+      _semester = parsedSemester;
+    }
     if (parsedExams != null) _exams = parsedExams;
     if (parsedGrades != null) _grades = parsedGrades;
     _cleared = remoteCleared;
