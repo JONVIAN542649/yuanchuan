@@ -22,6 +22,7 @@ import '../services/any_remote.dart';
 import '../services/any_harness.dart';
 import '../services/any_session_store.dart';
 import '../services/app_state.dart';
+import '../models/any_quick_reply.dart';
 import '../theme/app_motion.dart';
 import '../theme/app_theme.dart';
 import '../theme/smooth_scroll.dart';
@@ -1246,8 +1247,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     _inputFocus.requestFocus();
   }
 
-  Future<void> _send() async {
-    final text = _input.text.trim();
+  Future<void> _send({String? quickValue}) async {
+    final text = quickValue ?? _input.text.trim();
     if (_activeSessionId == 'pending' ||
         _busy ||
         (text.isEmpty && _attachments.isEmpty)) {
@@ -1258,9 +1259,11 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         ? _activeSessionId
         : AnySessionStore.assistantId;
     final now = DateTime.now();
-    final attachments = List<AnyAttachment>.of(_attachments);
+    final attachments = quickValue == null
+        ? List<AnyAttachment>.of(_attachments)
+        : <AnyAttachment>[];
 
-    _input.clear();
+    if (quickValue == null) _input.clear();
     // T51 修复：清空输入框后立刻把焦点带回去，不用再手动点一下才能继续打字。
     _inputFocus.requestFocus();
     _bindComputer();
@@ -1304,7 +1307,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     _resetScrollFollow();
     setState(() {
       _toolEvents.clear();
-      _attachments.clear();
+      if (quickValue == null) _attachments.clear();
       _busy = true;
       _busySessionId = sessionId;
       _thinkingLive = false;
@@ -1322,7 +1325,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       _liveThoughtChunks.clear();
     });
     _follow();
-    widget.appState.draftStore.clear(_draftKey);
+    if (quickValue == null) widget.appState.draftStore.clear(_draftKey);
     final displayText = attachments.isEmpty
         ? text
         : '$text${text.isEmpty ? '' : '\n'}${attachments.map((a) => '[附件] ${a.name}').join('\n')}';
@@ -1365,8 +1368,30 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         _toolEvents.add(s);
         _drawNext();
       };
+      var tail = '';
+      var inOptions = false;
       void delta(String s) {
-        if (!mounted || token.stopped) return;
+        if (!mounted || token.stopped || inOptions) return;
+        // Keep a possible split protocol opener out of both live streams.
+        s = tail + s;
+        tail = '';
+        final lower = s.toLowerCase();
+        for (final marker in const ['<quick_replies>', '```quick_replies']) {
+          final index = lower.indexOf(marker);
+          if (index >= 0) {
+            s = s.substring(0, index);
+            inOptions = true;
+            break;
+          }
+          for (var n = marker.length - 1; n > tail.length; n--) {
+            if (lower.endsWith(marker.substring(0, n))) {
+              tail = s.substring(s.length - n);
+              break;
+            }
+          }
+        }
+        if (!inOptions) s = s.substring(0, s.length - tail.length);
+        if (s.isEmpty) return;
         publish('text_delta', s);
         _recordDelta(s);
         _drawNext();
@@ -1399,7 +1424,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
               .reversed ??
           [];
       final prompt = [
-        for (final m in historyBefore) '${m.role}: ${m.content}',
+        quickReplyProtocol,
+        for (final m in historyBefore)
+          '${m.role}: ${m.role == 'assistant' ? parseQuickReplies(m.content).cleanText : m.content}',
         task,
       ].join('\n');
       String? answer;
@@ -1486,7 +1513,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
               onDelta: delta,
             );
       if (token.stopped || !mounted) return;
-      publish('done', result.content);
+      final parsed = parseQuickReplies(result.content);
+      final block = result.quickReplies ?? parsed.block;
+      publish('done', parsed.cleanText);
       final id = 'a-$turnId';
       _writing.stop();
       _thinking.stop();
@@ -1496,7 +1525,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
         AnyChatMessage(
           id: id,
           role: 'assistant',
-          content: result.content,
+          content: parsed.cleanText,
+          attachments: [if (block != null) {'quick_replies':block.toJson()}],
           thought: _thought,
           thoughtMs: _thinking.elapsedMilliseconds,
           timestamp: DateTime.now(),
@@ -1667,6 +1697,11 @@ class _AiAssistantPageState extends State<AiAssistantPage>
             const <AnyChatMessage>[];
 
         final resolved = _currentModel();
+
+        final replies = {
+          for (final m in messages)
+            if (m.role == 'assistant') m.id: parseQuickReplies(m.content),
+        };
 
         // 标题用 Stack 叠在整行之上，左右按钮宽度不对称时也真正居中。
         final header = Padding(
@@ -1922,7 +1957,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                               0,
                                             ),
                                           if (live.answer.isNotEmpty)
-                                            Text(live.answer.toString()),
+                                            Text(parseQuickReplies(live.answer.toString()).cleanText),
                                         ],
                                         if (_busy &&
                                             _busySessionId == sessionId)
@@ -1990,7 +2025,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                                         await widget
                                                             .appState.chatStore
                                                             .favoriteReply(m.id,
-                                                                m.content);
+                                                                replies[m.id]?.cleanText ?? m.content);
                                                         if (context.mounted) {
                                                           ScaffoldMessenger.of(
                                                                   context)
@@ -2001,7 +2036,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                                         }
                                                       },
                                                 mine: m.role == 'user',
-                                                content: m.content,
+                                                content: replies[m.id]?.cleanText ?? m.content,
                                                 pendingActions:
                                                     m.pendingActions,
                                                 onQuote: _quoteSelection,
@@ -2014,6 +2049,19 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                                                 action,
                                                                 execute)),
                                               ),
+                                              if (m.role == 'assistant')
+                                                if ((replies[m.id]?.block ?? AnyQuickReplyBlock.fromJson(
+                                                    m.attachments.firstOrNull?['quick_replies'])) case final block?)
+                                                  _QuickReplies(
+                                                    block: block,
+                                                    enabled: !_busy && m == messages.last,
+                                                    focus: _inputFocus.requestFocus,
+                                                    send: (value) {
+                                                      if (_sessions.sessionById(sessionId)?.messages.lastOrNull == m) {
+                                                        unawaited(_send(quickValue:value));
+                                                      }
+                                                    },
+                                                  ),
                                             ],
                                           ),
                                       ],
@@ -2565,6 +2613,90 @@ class _WorkListIcon extends StatelessWidget {
           children: [bar(20), bar(14), bar(8)],
         ),
       ),
+    );
+  }
+}
+
+class _QuickReplies extends StatefulWidget {
+  const _QuickReplies(
+      {required this.block,
+      required this.enabled,
+      required this.focus,
+      required this.send});
+  final AnyQuickReplyBlock block;
+  final bool enabled;
+  final VoidCallback focus;
+  final ValueChanged<String> send;
+
+  @override
+  State<_QuickReplies> createState() => _QuickRepliesState();
+}
+
+class _QuickRepliesState extends State<_QuickReplies> {
+  final selected = <String>{};
+  bool sent = false;
+
+  void submit() {
+    if (sent || !widget.enabled || selected.isEmpty) return;
+    setState(() => sent = true);
+    widget.send(widget.block.options
+        .where((o) => selected.contains(o.id))
+        .map((o) => o.value)
+        .join('、'));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final block = widget.block;
+    final ink = Theme.of(context).colorScheme.onSurface;
+    Widget pill(String label, bool checked, VoidCallback? tap) {
+      final enabled = widget.enabled && !sent && tap != null;
+      return MotionPressable(
+        child: OutlinedButton(
+          onPressed: enabled ? tap : null,
+          style: OutlinedButton.styleFrom(
+            foregroundColor: ink,
+            disabledForegroundColor: ink.withValues(alpha: checked ? .75 : .45),
+            backgroundColor: ink.withValues(alpha: checked ? .12 : .025),
+            side: BorderSide(color: ink.withValues(alpha: checked ? .5 : .18)),
+            shape: const StadiumBorder(),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (checked) const Icon(Icons.check, size: 16),
+            Flexible(child: Text(label)),
+          ]),
+        ),
+      );
+    }
+
+    return TweenAnimationBuilder<double>(
+      duration: motionDurationOf(context),
+      tween: Tween(begin: 0, end: 1),
+      builder: (context, t, child) => Opacity(
+          opacity: kMotionOpacityCurve.transform(t),
+          child: Transform.translate(
+              offset: Offset(0, 8 * (1 - kMotionCurve.transform(t))),
+              child: child)),
+      child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (block.prompt.isNotEmpty) Text(block.prompt),
+            Wrap(spacing: 8, children: [
+              for (final o in block.options)
+                pill(o.label, selected.contains(o.id), () {
+                  if (!widget.enabled || sent) return;
+                  if (o.allowCustomInput) return widget.focus();
+                  setState(() {
+                    if (!selected.add(o.id)) selected.remove(o.id);
+                  });
+                  if (!block.multiSelect) submit();
+                }),
+              if (block.multiSelect)
+                pill('发送所选', false, selected.isEmpty ? null : submit),
+            ]),
+          ])),
     );
   }
 }

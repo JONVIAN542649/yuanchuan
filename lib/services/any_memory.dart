@@ -28,6 +28,8 @@ const Set<String> blockedMemorySources = {
   'speculation',
 };
 
+typedef MemoryHit = ({AnyMemoryEntry entry, double score, double confidence});
+
 class AnyMemoryEntry {
   const AnyMemoryEntry({
     required this.id,
@@ -340,10 +342,36 @@ class AnyMemoryStore extends ChangeNotifier {
 
   /// 纯 Dart BM25 检索（支持中文二元切分 + 英文/数字整词精确命中）。
   List<AnyMemoryEntry> search(String query, {int limit = 6}) {
+    return _rank(query, limit).map((e) => e.$2).toList();
+  }
+
+  List<MemoryHit> searchWithScores(String query,
+      {int limit = 6, DateTime? now}) {
+    final time = now ?? _now();
+    final hits = _rank(query, null).map((pair) {
+      final (score, entry) = pair;
+      final days = math.max(0, time.difference(entry.updatedAt).inHours) / 24;
+      // Saturating BM25 relevance, with a 90-day freshness half-life.
+      final confidence =
+          (1 - math.exp(-score)) * (0.65 + 0.35 * math.pow(0.5, days / 90));
+      return (entry: entry, score: score, confidence: confidence);
+    }).toList()
+      ..sort((a, b) {
+        final cmp = b.confidence.compareTo(a.confidence);
+        return cmp != 0 ? cmp : b.entry.updatedAt.compareTo(a.entry.updatedAt);
+      });
+    return hits.take(limit).toList();
+  }
+
+  List<(double, AnyMemoryEntry)> _rank(String query, int? limit) {
     final docs = activeEntries;
     if (docs.isEmpty) return const [];
     final qTokens = _tokenize(query);
-    if (qTokens.isEmpty) return docs.take(limit).toList();
+    if (qTokens.isEmpty) {
+      return limit == null
+          ? []
+          : docs.take(limit).map((e) => (0.0, e)).toList();
+    }
 
     final tokenizedDocs = [for (final d in docs) _tokenize('${d.source} ${d.text}')];
     final avgLen = tokenizedDocs.fold<int>(0, (s, t) => s + t.length) / docs.length;
@@ -379,7 +407,7 @@ class AnyMemoryStore extends ChangeNotifier {
       final cmp = b.$1.compareTo(a.$1);
       return cmp != 0 ? cmp : b.$2.updatedAt.compareTo(a.$2.updatedAt);
     });
-    return scored.take(limit).map((e) => e.$2).toList();
+    return limit == null ? scored : scored.take(limit).toList();
   }
 
   static List<String> _tokenize(String text) {

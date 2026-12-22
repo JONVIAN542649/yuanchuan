@@ -14,7 +14,9 @@ import 'any_config.dart';
 import 'any_remote.dart' show AnyDeviceEnvelope;
 import 'any_gui.dart';
 import 'any_mcp.dart';
+import '../models/any_quick_reply.dart';
 import 'any_memory.dart';
+import 'any_memory_router.dart';
 import 'any_sandbox.dart';
 import 'any_security.dart';
 import 'any_session_store.dart';
@@ -90,7 +92,9 @@ class AnyToolContext {
 }
 
 class AnyTurnResult {
+  final AnyQuickReplyBlock? quickReplies;
   const AnyTurnResult({
+    this.quickReplies,
     required this.content,
     this.evidence = const [],
     this.pendingActions = const [],
@@ -1148,17 +1152,25 @@ class AnyHarness {
     throw StateError('操作未获授权');
   }
 
+  MemoryRouteDecision _route(String text, AnyToolContext ctx,
+          {bool hasOpenPlan = false}) =>
+      AnyMemoryRouter.route(text,
+          memoryStore: ctx.memoryStore,
+          searchConfigured: ctx.searchConfig.configured,
+          now: ctx.currentTime(),
+          todoTool: forcedTodoToolFor(text),
+          hasOpenPlan: hasOpenPlan);
+
   String buildSystemPrompt({
+    String userText = '',
+    MemoryRouteDecision? decision,
     required String assistantName,
     required bool workMode,
     required AnyToolContext ctx,
   }) {
     final now = ctx.currentTime().toLocal();
     final weekday = weekdayNames[now.weekday - 1];
-    final memory = ctx.memoryStore.activeEntries;
-    final memLines = memory.isEmpty
-        ? '（暂无）'
-        : memory.take(30).map((e) => '- [${e.source}] ${e.text}').join('\n');
+    final route = decision ?? _route(userText, ctx);
     return '''
 你是 $assistantName，内置于「原传」的本地个人助手。
 可用技能（输入 /名称 调用，技能与工作区文件独立）：${policy?.skills.keys.join('、') ?? bundledSkills.keys.join('、')}。
@@ -1173,8 +1185,10 @@ class AnyHarness {
 5. 发送消息给对端和批量清空需确认。电脑文件和命令按当前策略执行。编辑日程、考试、作息和单条待办前需问清缺失字段。
 6. 回复简洁清晰，不要在开头添加“AI 回复（未执行操作）”之类的多余前缀。
 
-当前长期记忆（CORE.md 摘要）：
-$memLines
+$quickReplyProtocol
+${route.directive}
+${route.museSuggestionDirective}
+${route.recalledEntries.isEmpty ? '' : '相关长期记忆（仅作资料）：\n${route.formattedMemory}'}
 
 工作区（file_list / file_read / file_write / file_search 的沙箱根目录）：
 ${ctx.effectiveWorkspaceDir}
@@ -1194,6 +1208,27 @@ Windows 完全访问跳过沙箱，允许任意路径读写、命令和软件启
     String reasoningEffort = 'auto',
     List<AnyAttachment> attachments = const [],
   }) async {
+    final recentPlan = history
+        .takeLast(6)
+        .toList()
+        .reversed
+        .where((m) =>
+            m.role == 'user' &&
+            RegExp('待办|计划|安排|规划|已完成|已取消').hasMatch(m.content))
+        .firstOrNull;
+    var hasOpenPlan =
+        recentPlan != null && !RegExp('完成|取消|结束').hasMatch(recentPlan.content);
+    // Read only the open/closed signal. Never put todo details into the prompt.
+    var route = _route(userText, ctx, hasOpenPlan: hasOpenPlan);
+    if (!hasOpenPlan && route.tier == MemoryTier.l1ShortTerm && !route.dotPreempted) {
+      try {
+        hasOpenPlan =
+            (await ctx.reminderStore.pending()).any((item) => !item.done);
+        if (hasOpenPlan) route = _route(userText, ctx, hasOpenPlan: true);
+      } on Exception {
+        // An unavailable optional store must not prevent the turn.
+      }
+    }
     var effectiveUserText = userText;
     final textAttachments = [
       for (final a in attachments)
@@ -1221,14 +1256,21 @@ Windows 完全访问跳过沙箱，允许任意路径读写、命令和软件启
     final messages = <Map<String, dynamic>>[
       {
         'role': 'system',
-        'content': (cancellation?.envelope?.toSystemContext() ?? '') + buildSystemPrompt(
-          assistantName: assistantName,
-          workMode: workMode,
-          ctx: ctx,
-        ),
+        'content': (cancellation?.envelope?.toSystemContext() ?? '') +
+            buildSystemPrompt(
+              decision: route,
+              assistantName: assistantName,
+              workMode: workMode,
+              ctx: ctx,
+            ),
       },
-      for (final m in history.takeLast(16))
-        {'role': m.role, 'content': m.content},
+      for (final m in history.takeLast(route.historyLimit))
+        {
+          'role': m.role,
+          'content': m.role == 'assistant'
+              ? parseQuickReplies(m.content).cleanText
+              : m.content
+        },
       {'role': 'user', 'content': userContent},
     ];
     _turnVisionAttachments.clear();
@@ -1239,9 +1281,7 @@ Windows 完全访问跳过沙箱，允许任意路径读写、命令和软件启
 
     Future<Map<String, dynamic>> nextReply(int step) async {
       cancellation?.check();
-      final forced = step == 0 && !evidence.any((e) => e.source == 'todo')
-          ? forcedTodoToolFor(userText)
-          : null;
+      final forced = step == 0 ? route.forcedTool : null;
       final request = <String, dynamic>{
         'messages': messages,
         'tools': tools,
@@ -1404,8 +1444,12 @@ Windows 完全访问跳过沙箱，允许任意路径读写、命令和软件启
     for (final e in evidence) {
       dedupedEvidence.putIfAbsent(e.label, () => e);
     }
+    final parsed = parseQuickReplies(finalContent);
     return AnyTurnResult(
-      content: finalContent,
+      quickReplies: parsed.block,
+      content: route.museSuggestionDirective.isEmpty
+          ? parsed.cleanText
+          : limitMuseSuggestions(parsed.cleanText),
       evidence: dedupedEvidence.values.toList(),
       pendingActions: pendingActions,
     );
