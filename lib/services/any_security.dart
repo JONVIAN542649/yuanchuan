@@ -1,6 +1,82 @@
+import 'package:path/path.dart' as p;
+
 /// Bug 3 [8] 安全边界：子进程最小白名单环境变量与输出流密钥脱敏拦截器。
 class AnySecurity {
   AnySecurity._();
+
+  static const warning = '[删除/卸载需明确确认]';
+
+  static bool isDestructiveDeleteOrUninstall(
+          String toolName, Map<String, dynamic> args) =>
+      destructiveReason(toolName, args) != null;
+
+  // Scan every command segment, including quoted nested commands and scripts.
+  static final _deleteCommand = RegExp(
+    r'(?<![\w.-])(?:rm|del|erase|rd|rmdir|remove-item(?:property)?|ri|unlink|clear-content|remove-appxpackage|uninstall-package|format)(?:\.exe|\.com)?(?![\w-])'
+    r'|\bmsiexec(?:\.exe)?\b[^;&|\n]*?/(?:x(?=\W|$)|uninstall\b)'
+    r'|\b(?:winget|choco|scoop|pip[0-9.]*|npm|wmic)(?:\.exe|\.cmd)?\b[^;&|\n]*?\buninstall\b'
+    r'|\b(?:reg|sc)(?:\.exe)?\s+delete\b|\bschtasks(?:\.exe)?\b[^;&|\n]*/delete\b'
+    r'|\b(?:file|directory|shutil|os|fs)\s*(?:\.|::)\s*(?:delete|rmtree|remove|unlink|rmSync|unlinkSync|rm)\b',
+    caseSensitive: false,
+  );
+
+  static String? destructiveReason(String toolName, Map<String, dynamic> args) {
+    final name = toolName.toLowerCase();
+    final action = (args['action'] ?? '').toString().trim().toLowerCase();
+    if (const {
+          'todo_delete',
+          'todo_clear_batch',
+          'memory_clear_batch',
+          'memory_forget',
+          'file_delete'
+        }.contains(name) ||
+        (name == 'schedule_edit' && action == 'delete')) {
+      return '删除或清空数据（$toolName）';
+    }
+    if (name.startsWith('mcp__') &&
+        RegExp(r'delete|remove|uninstall|clear|erase|purge|destroy|drop|unlink|truncate|wipe|(?:^|_)(rm|del|rmdir)(?:_|$)|删除|卸载|清空',
+                caseSensitive: false)
+            .hasMatch(
+                [name, action, args['operation'], args['method']].join('_'))) {
+      return '外部工具可能删除数据或卸载软件';
+    }
+    if (name == 'pc_run_command' ||
+        name == 'code_sandbox_run' ||
+        name.startsWith('mcp__')) {
+      for (final key in ['command', 'code', 'script', 'cmd']) {
+        final command =
+            (args[key] ?? '').toString().replaceAll(RegExp(r'''[`^"']'''), '');
+        final match = _deleteCommand.firstMatch(command);
+        if (match != null) return '检测到删除或卸载指令 ${match[0]}';
+      }
+    }
+    return null;
+  }
+
+  static bool isPathWithinSandbox(
+      String rawPath, String workspaceDir, List<String> trustedDirs) {
+    final path = rawPath.trim().replaceAll('/', '\\');
+    if (path.split('\\').any((part) =>
+            part == '..' ||
+            (part != '.' && (part.endsWith('.') || part.endsWith(' ')))) ||
+        path.startsWith(r'\\?\') ||
+        path.startsWith(r'\\.\') ||
+        RegExp(r'^[a-zA-Z]:($|[^\\])').hasMatch(path) ||
+        path.replaceFirst(RegExp(r'^[a-zA-Z]:'), '').contains(':')) {
+      return false;
+    }
+    if (path.startsWith('~')) return false;
+    if (!p.windows.isAbsolute(path)) return !path.startsWith('\\');
+    final target = p.windows.normalize(path.toLowerCase());
+    for (final dir in [workspaceDir, ...trustedDirs]) {
+      if (!p.windows.isAbsolute(dir)) continue;
+      final root = p.windows.normalize(dir.toLowerCase());
+      if (p.windows.equals(root, target) || p.windows.isWithin(root, target)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   static const Set<String> _safeEnvKeys = {
     'SYSTEMROOT',

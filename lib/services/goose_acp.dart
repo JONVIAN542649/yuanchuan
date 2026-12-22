@@ -1,3 +1,4 @@
+import 'any_security.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -350,8 +351,8 @@ class GooseAcp {
         return {
           'result': {
             'tools': [
-              for (final schema in t.harness
-                  .schemas(mcpManager: t.context.mcpManager))
+              for (final schema
+                  in t.harness.schemas(mcpManager: t.context.mcpManager))
                 if (isToolAllowed('${schema['function']['name']}'))
                   {
                     'name': schema['function']['name'],
@@ -368,15 +369,21 @@ class GooseAcp {
           if (!isToolAllowed(name) || _turn != t) throw StateError('工具不可用');
           t.token.check();
           t.tool(name);
-          if ((t.config != null
-                  ? !t.config!.permits(name, args)
-                  : pc.contains(name) && !t.auto) &&
-              !await t.ask('$name\n${jsonEncode(args)}')) {
+          final danger = AnySecurity.isDestructiveDeleteOrUninstall(name, args);
+          final needsApproval = danger ||
+              (t.config != null
+                  ? !t.config!.permits(name, args,
+                      workspaceDir: t.context.effectiveWorkspaceDir)
+                  : pc.contains(name) && !t.auto);
+          final warning = danger ? '${AnySecurity.warning} ' : '';
+          if (needsApproval &&
+              !await t.ask('$warning$name\n${jsonEncode(args)}')) {
             throw StateError('用户拒绝本次操作');
           }
           t.token.check();
           if (_turn != t) throw StateError('会话已结束');
-          final out = await t.harness.runRegistered(name, args, t.context);
+          final out = await t.harness
+              .runRegistered(name, args, t.context, approved: needsApproval);
           return {
             'result': {
               'content': [
@@ -534,6 +541,7 @@ class _Turn {
   final bool auto;
   final void Function(String) delta, tool;
   late final harness = AnyHarness(
+      policy: config,
       trustedDirs: config?.trustedDirs ?? const [],
       desktopTools: true,
       autoExecute: true,

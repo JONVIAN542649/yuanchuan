@@ -1,3 +1,4 @@
+import 'any_security.dart';
 import 'dart:async';
 import 'work_tools.dart';
 import 'dart:convert';
@@ -757,49 +758,101 @@ class AnyConfigStore extends ChangeNotifier {
     await _save();
   }
 
-  bool permits(String name, Map<String, dynamic> args) {
-    if (access == '始终询问') return false;
+  bool permits(String name, Map<String, dynamic> args, {String? workspaceDir}) {
+    if (AnySecurity.isDestructiveDeleteOrUninstall(name, args)) return false;
     if (access == '完全访问') return true;
-    if (name == 'send_to_peer' ||
-        name == 'todo_delete' ||
-        name == 'gui_action' ||
-        name == 'phone_rpc' ||
-        name == 'code_sandbox_run' ||
-        (name == 'schedule_edit' && args['action'] == 'delete')) {
+    if (access != '部分访问') return false;
+    bool inside(String path) =>
+        AnySecurity.isPathWithinSandbox(path, workspaceDir ?? '', trustedDirs);
+    if (name == 'file_write') return inside((args['path'] ?? '').toString());
+    if (name != 'pc_run_command') {
+      return const {
+        'file_list',
+        'file_read',
+        'file_search',
+        'gui_inspect',
+        'current_time',
+        'todo_list',
+        'todo_create',
+        'todo_update',
+        'todo_complete',
+        'schedule_edit',
+        'memory_write',
+        'schedule_query',
+        'exam_query',
+        'grade_query',
+        'memory_search',
+        'memory_list',
+        'favorite_search',
+        'favorite_read',
+        'chat_search',
+        'web_search',
+        'browser_read'
+      }.contains(name);
+    }
+
+    // Only literal arguments can be scoped without running a shell.
+    final cmd = (args['command'] ?? '').toString().trim();
+    if (RegExp(r'''[;&|<>$()%!*?\[\]@#{}~,=`\r\n]''').hasMatch(cmd)) {
       return false;
     }
-    if (name == 'gui_inspect') return rules['只读工具'] == true;
-    if (name.startsWith('mcp__')) return rules['只读工具'] == true;
-    if (name == 'file_write') return rules['新建和修改文件'] == true;
-    if (name != 'pc_run_command') return rules['只读工具'] == true;
-    final cmd = (args['command'] ?? '').toString().trim();
-    if (rules['终端指令'] != true || cmd.contains('..')) return false;
-    // Only single, literal invocations. Unknown interpreters and pipelines require approval.
-    if (RegExp(
-            r'^(Get-(ChildItem|Location|Date|Content|Item|FileHash|Process|ComputerInfo)|Test-Path|Write-Output|Measure-Object|New-Item|Add-Content|Set-Content|Copy-Item|mkdir|ls|dir|pwd|echo)( [\w\u4e00-\u9fff./ -]+)?$',
-            caseSensitive: false)
-        .hasMatch(cmd)) {
-      if (RegExp(r'^(New-|Add-|Set-|Copy-|mkdir)', caseSensitive: false)
-          .hasMatch(cmd)) {
-        return rules['新建和修改文件'] == true;
+    final tokens = RegExp(r'''"[^"]*"|'[^']*'|[^\s"']+''')
+        .allMatches(cmd)
+        .map((m) => m[0]!)
+        .toList();
+    if (tokens.isEmpty || tokens.join(' ') != cmd) return false;
+    final verb = tokens.removeAt(0).toLowerCase();
+    final paths =
+        tokens.map((t) => t.replaceAll(RegExp(r'''["']'''), '')).toList();
+    if (verb == 'cmd' || verb == 'cmd.exe') {
+      if (paths.length != 3 ||
+          paths.take(2).join(' ').toLowerCase() != '/c start') {
+        return false;
       }
-      return true;
+      paths.removeRange(0, 2);
     }
-    if (RegExp(r'^(Remove-Item|rm|del) [\w./ -]+$', caseSensitive: false)
-        .hasMatch(cmd)) {
-      return rules['删除文件'] == true;
+    if (paths.any((t) => !inside(t))) return false;
+    if (const {
+      'start-process',
+      'explorer',
+      'explorer.exe',
+      'invoke-item',
+      'ii',
+      'start',
+      'cmd',
+      'cmd.exe'
+    }.contains(verb)) {
+      if (paths.length == 2 && paths.first.toLowerCase() == '-filepath') {
+        paths.removeAt(0);
+      }
+      return paths.length == 1 && paths.single.contains(RegExp(r'[/\\]'));
     }
-    if (RegExp(r'^Start-Process [\w.-]+$', caseSensitive: false)
-        .hasMatch(cmd)) {
-      return rules['外部软件'] == true;
-    }
-    if (RegExp(
-            r'^Invoke-(RestMethod|WebRequest) -Method Post -Uri https://[\w./-]+$',
-            caseSensitive: false)
-        .hasMatch(cmd)) {
-      return rules['对外 POST'] == true;
-    }
-    return false;
+    return const {
+          'get-childitem',
+          'get-location',
+          'get-date',
+          'get-content',
+          'get-item',
+          'get-filehash',
+          'get-process',
+          'get-computerinfo',
+          'test-path',
+          'write-output',
+          'measure-object',
+          'new-item',
+          'add-content',
+          'set-content',
+          'copy-item',
+          'move-item',
+          'rename-item',
+          'mkdir',
+          'ls',
+          'dir',
+          'pwd',
+          'echo'
+        }.contains(verb) &&
+        !paths.any((v) =>
+            v.toLowerCase().endsWith('link') || v.toLowerCase() == 'junction');
   }
 
   bool get autoExecute => _autoExecute;
@@ -830,6 +883,7 @@ class AnyConfigStore extends ChangeNotifier {
   List<AnyProvider> get providers => List.unmodifiable(_providers);
   AnyModelRef? get assistantDefaultModel => _assistantDefaultModel;
   AnyModelRef? get workDefaultModel => _workDefaultModel;
+
   /// 供输出脱敏拦截器使用的已知明文密钥集合（仅内存只读，不落盘日志）。
   List<String> get activeSecretValues => [
         for (final p in _providers)

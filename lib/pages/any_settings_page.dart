@@ -1132,20 +1132,11 @@ class _WorkSettings extends StatelessWidget {
                     cfg.access = v!;
                     cfg.updateWorkSettings();
                   })),
-          if (cfg.access == '部分访问')
-            ExpansionTile(
-                title: const Text('部分访问 · 自动放行'),
-                subtitle: const Text('复杂命令、脚本和无法识别的指令仍需确认'),
-                children: [
-                  for (final k in cfg.rules.keys)
-                    SwitchListTile(
-                        title: Text(k),
-                        value: cfg.rules[k]!,
-                        onChanged: (v) {
-                          cfg.rules[k] = v;
-                          cfg.updateWorkSettings();
-                        })
-                ]),
+          const ListTile(
+            title: Text('完全访问跳过沙箱，可读写任意路径、运行命令和启动软件。'),
+            subtitle: Text(
+                '部分访问允许在工作区和信任目录内读写、执行可识别的命令，目录外仅可列出、读取和搜索文件。启动外部软件、界面操作和无法确定范围的命令需审批。\n始终询问会逐项确认电脑操作、数据变更和外部工具调用。\n所有模式下，删除和卸载均须明确确认。'),
+          ),
           ExpansionTile(
               title: const Text('信任目录'),
               subtitle: const Text('将所选目录加入工作区，可使用绝对路径读写'),
@@ -1258,9 +1249,8 @@ class _McpSettingsCard extends StatelessWidget {
                 controller: targetCtrl,
                 decoration: InputDecoration(
                   labelText: transport == 'http' ? '服务 URL' : '可执行命令',
-                  hintText: transport == 'http'
-                      ? 'http://127.0.0.1:8000/mcp'
-                      : 'npx',
+                  hintText:
+                      transport == 'http' ? 'http://127.0.0.1:8000/mcp' : 'npx',
                 ),
               ),
               if (transport == 'stdio') ...[

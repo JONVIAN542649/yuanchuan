@@ -21,6 +21,12 @@ import 'any_vision.dart';
 import 'chat_store.dart';
 import 'schedule_store.dart';
 
+// Recompute from persisted arguments so older cards need no migration.
+extension AnyPendingActionDanger on AnyPendingAction {
+  String? get dangerReason => AnySecurity.destructiveReason(toolName, args);
+  bool get destructive => dangerReason != null;
+}
+
 typedef AnyCompletionFn = Future<Map<String, dynamic>> Function(
   AnyProvider provider,
   String modelId,
@@ -69,7 +75,8 @@ class AnyToolContext {
   final DateTime Function()? now;
   final McpClientManager? mcpManager;
   final Future<Map<String, dynamic>> Function(
-      String peerQuery, String method, Map<String, dynamic> params)? callPhoneRpc;
+          String peerQuery, String method, Map<String, dynamic> params)?
+      callPhoneRpc;
 
   /// 工作区目录；为空时退回系统临时目录下的 YuanChuanAnyWorkspace。
   final String? workspaceDir;
@@ -139,8 +146,9 @@ Map<String, dynamic> normalizeReasoningParams(
     final host = Uri.tryParse(provider.baseUrl)?.host.toLowerCase() ?? '';
     final isOpenAiOfficial =
         host == 'api.openai.com' || host.endsWith('.openai.com');
-    final isOpenAiReasoning = RegExp(r'^(o1|o3|o4|gpt-5)\b', caseSensitive: false)
-        .hasMatch(modelId.trim());
+    final isOpenAiReasoning =
+        RegExp(r'^(o1|o3|o4|gpt-5)\b', caseSensitive: false)
+            .hasMatch(modelId.trim());
     if (isOpenAiOfficial && isOpenAiReasoning) {
       return const {'reasoning_effort': 'minimal'};
     }
@@ -320,11 +328,8 @@ Future<Map<String, dynamic>> defaultAnyCompletion(
                   caseSensitive: false)
               .hasMatch(errBody)) {
         return await defaultAnyCompletion(
-            provider,
-            modelId,
-            Map.of(request)..['stream_options'] = null,
-            onDelta: onDelta,
-            cancellation: cancellation);
+            provider, modelId, Map.of(request)..['stream_options'] = null,
+            onDelta: onDelta, cancellation: cancellation);
       }
       final snippet = AnySecurity.redactSecrets(
         errBody.length > 200 ? errBody.substring(0, 200) : errBody,
@@ -935,8 +940,9 @@ List<Map<String, dynamic>> anyToolSchemas() => [
       ),
       _fnTool(
         'file_search',
-        '按文件名或文本内容在工作区中搜索文件。',
+        '按文件名或文本内容搜索文件，path 默认为工作区。',
         {
+          'path': {'type': 'string'},
           'query': {'type': 'string'}
         },
         required: const ['query'],
@@ -1081,7 +1087,10 @@ class AnyHarness {
         'gui_action',
         '通过 Windows UIA 控件树（优先）或像素坐标执行点击/输入操作（内置急停与授权确认）。',
         {
-          'action': {'type': 'string', 'enum': ['invoke', 'click', 'set_text']},
+          'action': {
+            'type': 'string',
+            'enum': ['invoke', 'click', 'set_text']
+          },
           'windowTitle': {'type': 'string'},
           'controlName': {'type': 'string'},
           'automationId': {'type': 'string'},
@@ -1119,14 +1128,18 @@ class AnyHarness {
   }
 
   Future<String> runRegistered(
-      String name, Map<String, dynamic> args, AnyToolContext ctx) async {
+      String name, Map<String, dynamic> args, AnyToolContext ctx,
+      {bool approved = false}) async {
     cancellation?.check();
     final pending = <AnyPendingAction>[];
-    final result = await _executeTool(name, args, ctx, pending);
+    final result =
+        await _executeTool(name, args, ctx, pending, approved: approved);
     if (pending.isEmpty) return result.resultText;
-    if (directEdits &&
-        ['send_to_peer', 'todo_update', 'todo_complete', 'todo_delete']
-            .contains(name)) {
+    if (approved ||
+        (directEdits &&
+            !pending.single.destructive &&
+            ['send_to_peer', 'todo_update', 'todo_complete'].contains(name) &&
+            pending.single.id.startsWith('act-'))) {
       return executePendingAction(pending.single, ctx);
     }
     throw StateError('操作未获授权');
@@ -1162,7 +1175,7 @@ $memLines
 
 工作区（file_list / file_read / file_write / file_search 的沙箱根目录）：
 ${ctx.effectiveWorkspaceDir}
-工作模式下可用来读写文件完成实际任务；Windows 电脑端还可用 pc_run_command。电脑操作策略为${policy?.access ?? (autoExecute ? '自动执行' : '操作前逐次确认')}。
+Windows 完全访问跳过沙箱，允许任意路径读写、命令和软件启动。部分访问允许在工作区和信任目录内读写并执行范围明确的命令，目录外仅允许列出、读取和搜索文件，其他操作需确认。始终询问逐项审批电脑操作、变更和外部工具。所有模式删除或卸载前必须明确确认。电脑操作策略为${policy?.access ?? (autoExecute ? '自动执行' : '操作前逐次确认')}。
 ''';
   }
 
@@ -1253,8 +1266,9 @@ ${ctx.effectiveWorkspaceDir}
       final n = pendingActions.length;
       var exec = await _executeTool(name, args, ctx, pendingActions);
       if (directEdits &&
-          ['todo_delete', 'todo_update', 'todo_complete'].contains(name) &&
-          pendingActions.length > n) {
+          ['todo_update', 'todo_complete'].contains(name) &&
+          pendingActions.length > n &&
+          !pendingActions.last.id.startsWith('pc-')) {
         final action = pendingActions.removeLast();
         final text = await executePendingAction(action, ctx);
         exec = (
@@ -1395,26 +1409,49 @@ ${ctx.effectiveWorkspaceDir}
   }
 
   Future<({String resultText, AnyEvidence evidence})> _executeTool(
-    String name,
-    Map<String, dynamic> args,
-    AnyToolContext ctx,
-    List<AnyPendingAction> pendingActions,
-  ) async {
+      String name,
+      Map<String, dynamic> args,
+      AnyToolContext ctx,
+      List<AnyPendingAction> pendingActions,
+      {bool approved = false}) async {
     try {
-      if (desktopTools && _pcNames.contains(name)) {
-        if (!(policy?.permits(name, args) ?? autoExecute)) {
-          final summary = '$name · ${jsonEncode(args)}';
-          pendingActions.add(AnyPendingAction(
-              id: 'pc-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}',
-              toolName: name,
-              args: args,
-              summary: summary));
-          return (
-            resultText: '操作尚未执行，等待用户逐次确认',
-            evidence: AnyEvidence(label: summary, source: 'confirm')
-          );
-        }
-        final result = await _pcTool(name, args, ctx);
+      final danger = AnySecurity.isDestructiveDeleteOrUninstall(name, args);
+      final pc = desktopTools && _pcNames.contains(name);
+      final governed = desktopTools &&
+          (pc ||
+              name.startsWith('mcp__') ||
+              const {
+                'todo_create',
+                'todo_update',
+                'todo_complete',
+                'memory_write',
+                'schedule_edit',
+                'send_to_peer',
+                'web_search',
+                'browser_read'
+              }.contains(name));
+      // todo_delete resolves its target before creating a confirmation card.
+      if (!approved &&
+          name != 'todo_delete' &&
+          (danger ||
+              (governed &&
+                  !(policy?.permits(name, args,
+                          workspaceDir: ctx.effectiveWorkspaceDir) ??
+                      (!pc || autoExecute))))) {
+        final warning = danger ? '${AnySecurity.warning} ' : '';
+        final summary = '$warning$name · ${jsonEncode(args)}';
+        pendingActions.add(AnyPendingAction(
+            id: 'pc-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}',
+            toolName: name,
+            args: args,
+            summary: summary));
+        return (
+          resultText: '操作尚未执行，等待用户逐次确认',
+          evidence: AnyEvidence(label: summary, source: 'confirm')
+        );
+      }
+      if (pc) {
+        final result = await _pcTool(name, args, ctx, approved: approved);
         return (
           resultText: result,
           evidence: AnyEvidence(label: name, source: 'pc', detail: result)
@@ -1582,7 +1619,7 @@ ${ctx.effectiveWorkspaceDir}
           }
           final deleteActionId =
               'act-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}';
-          final deleteSummary = '删除待办：${target.title}';
+          final deleteSummary = '${AnySecurity.warning} 删除待办：${target.title}';
           pendingActions.add(AnyPendingAction(
             id: deleteActionId,
             toolName: 'todo_delete',
@@ -1869,12 +1906,14 @@ ${ctx.effectiveWorkspaceDir}
         case 'file_list':
           return _fileList(ctx, '${args['path'] ?? ''}');
         case 'file_read':
-          return await _fileRead(ctx, '${args['path'] ?? ''}', args['maxChars']);
+          return await _fileRead(
+              ctx, '${args['path'] ?? ''}', args['maxChars']);
         case 'file_write':
           return _fileWrite(
               ctx, '${args['path'] ?? ''}', '${args['content'] ?? ''}');
         case 'file_search':
-          return _fileSearch(ctx, '${args['query'] ?? ''}');
+          return _fileSearch(
+              ctx, '${args['query'] ?? ''}', '${args['path'] ?? ''}');
         case 'send_to_peer':
         case 'pc_run_command':
         case 'todo_clear_batch':
@@ -1913,7 +1952,8 @@ ${ctx.effectiveWorkspaceDir}
             );
             return (
               resultText: res,
-              evidence: AnyEvidence(label: 'MCP · $name', source: 'mcp', detail: res),
+              evidence:
+                  AnyEvidence(label: 'MCP · $name', source: 'mcp', detail: res),
             );
           }
           return (
@@ -1942,21 +1982,27 @@ ${ctx.effectiveWorkspaceDir}
     'phone_rpc',
   };
   Future<String> _pcTool(
-      String name, Map<String, dynamic> input, AnyToolContext ctx) async {
+      String name, Map<String, dynamic> input, AnyToolContext ctx,
+      {required bool approved}) async {
     final args = input;
     cancellation?.check();
     final path = '${args['path'] ?? ''}';
     final secrets = policy?.activeSecretValues ?? const <String>[];
     switch (name) {
       case 'file_list':
-        return _fileList(ctx, path).resultText;
+        return _fileList(ctx, path, approved: approved).resultText;
       case 'file_read':
-        return (await _fileRead(ctx, path, args['maxChars'])).resultText;
+        return (await _fileRead(ctx, path, args['maxChars'],
+                approved: approved))
+            .resultText;
       case 'file_write':
         if (args['content'] is! String) throw const FormatException('缺少内容');
-        return _fileWrite(ctx, path, args['content']).resultText;
+        return _fileWrite(ctx, path, args['content'], approved: approved)
+            .resultText;
       case 'file_search':
-        return _fileSearch(ctx, '${args['query'] ?? ''}').resultText;
+        return _fileSearch(ctx, '${args['query'] ?? ''}', path,
+                approved: approved)
+            .resultText;
       case 'pc_run_command':
         if (!Platform.isWindows) throw UnsupportedError('仅 Windows');
         final cmd = '${args['command'] ?? ''}'.trim();
@@ -1969,7 +2015,8 @@ ${ctx.effectiveWorkspaceDir}
           ['-NoProfile', '-NonInteractive', '-Command', prefix + cmd],
           workingDirectory: ctx.effectiveWorkspaceDir,
           includeParentEnvironment: false,
-          environment: AnySecurity.sanitizeChildEnvironment(Platform.environment),
+          environment:
+              AnySecurity.sanitizeChildEnvironment(Platform.environment),
         );
         cancellation?.command = proc;
         if (cancellation?.stopped == true) proc.kill();
@@ -1992,7 +2039,8 @@ ${ctx.effectiveWorkspaceDir}
           language: '${args['language'] ?? 'python'}',
           code: '${args['code'] ?? ''}',
           workspaceDir: ctx.effectiveWorkspaceDir,
-          timeoutSec: args['timeoutSec'] is int ? args['timeoutSec'] as int : 20,
+          timeoutSec:
+              args['timeoutSec'] is int ? args['timeoutSec'] as int : 20,
           cancellation: cancellation,
           secrets: secrets,
         );
@@ -2033,15 +2081,24 @@ ${ctx.effectiveWorkspaceDir}
     }
   }
 
-  String _resolveWorkspacePath(String root, String raw) {
+  String _resolveWorkspacePath(String root, String raw,
+      {required bool write, bool approved = false}) {
+    raw = raw.trim();
     if (Platform.isWindows && p.isAbsolute(raw)) {
-      for (final dir in policy?.trustedDirs ?? trustedDirs) {
-        if (p.equals(dir, raw) || p.isWithin(dir, raw)) {
-          root = dir;
-          raw = p.relative(raw, from: dir);
-          break;
+      final trusted = policy?.trustedDirs ?? trustedDirs;
+      if (!AnySecurity.isPathWithinSandbox(raw, root, trusted)) {
+        if (!approved &&
+            policy?.access != '完全访问' &&
+            !(policy?.access == '部分访问' && !write)) {
+          throw const FormatException('访问工作区外路径需确认');
         }
+        root = p.rootPrefix(raw);
+      } else {
+        root = [root, ...trusted].firstWhere(
+            (dir) => AnySecurity.isPathWithinSandbox(raw, dir, const []));
       }
+      if (p.split(raw).contains('..')) throw const FormatException('路径不能包含 ..');
+      raw = p.relative(raw, from: root);
     }
     final cleaned = raw.trim().replaceAll('\\', '/');
     if (cleaned.startsWith('/') || RegExp(r'^[A-Za-z]:').hasMatch(cleaned)) {
@@ -2065,10 +2122,12 @@ ${ctx.effectiveWorkspaceDir}
   }
 
   ({String resultText, AnyEvidence evidence}) _fileList(
-      AnyToolContext ctx, String rel) {
+      AnyToolContext ctx, String rel,
+      {bool approved = false}) {
     final root = ctx.effectiveWorkspaceDir;
-    final dir =
-        Directory(rel.trim().isEmpty ? root : _resolveWorkspacePath(root, rel));
+    final dir = Directory(rel.trim().isEmpty
+        ? root
+        : _resolveWorkspacePath(root, rel, write: false, approved: approved));
     if (!dir.existsSync()) {
       return (
         resultText: '目录不存在：$rel（工作区：$root）',
@@ -2095,9 +2154,11 @@ ${ctx.effectiveWorkspaceDir}
   }
 
   Future<({String resultText, AnyEvidence evidence})> _fileRead(
-      AnyToolContext ctx, String rel, Object? maxCharsArg) async {
+      AnyToolContext ctx, String rel, Object? maxCharsArg,
+      {bool approved = false}) async {
     final root = ctx.effectiveWorkspaceDir;
-    final path = _resolveWorkspacePath(root, rel);
+    final path =
+        _resolveWorkspacePath(root, rel, write: false, approved: approved);
     final file = File(path);
     if (!file.existsSync()) {
       return (
@@ -2110,7 +2171,8 @@ ${ctx.effectiveWorkspaceDir}
       if (file.lengthSync() > 8 * 1024 * 1024) {
         return (
           resultText: '图片超过 8 MB 限制：$rel',
-          evidence: AnyEvidence(label: '图片过大 · 未读取', source: 'file', detail: rel),
+          evidence:
+              AnyEvidence(label: '图片过大 · 未读取', source: 'file', detail: rel),
         );
       }
       final vision = await AnyVision.inspectImageFile(
@@ -2160,7 +2222,8 @@ ${ctx.effectiveWorkspaceDir}
   }
 
   ({String resultText, AnyEvidence evidence}) _fileWrite(
-      AnyToolContext ctx, String rel, String content) {
+      AnyToolContext ctx, String rel, String content,
+      {bool approved = false}) {
     if (rel.trim().isEmpty) throw const FormatException('缺少文件路径');
     if (content.length > 200000) {
       return (
@@ -2169,7 +2232,8 @@ ${ctx.effectiveWorkspaceDir}
       );
     }
     final root = ctx.effectiveWorkspaceDir;
-    final path = _resolveWorkspacePath(root, rel);
+    final path =
+        _resolveWorkspacePath(root, rel, write: true, approved: approved);
     final file = File(path);
     file.parent.createSync(recursive: true);
     file.writeAsStringSync(content, flush: true);
@@ -2181,10 +2245,12 @@ ${ctx.effectiveWorkspaceDir}
   }
 
   ({String resultText, AnyEvidence evidence}) _fileSearch(
-      AnyToolContext ctx, String query) {
+      AnyToolContext ctx, String query, String path,
+      {bool approved = false}) {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) throw const FormatException('搜索词为空');
-    final root = ctx.effectiveWorkspaceDir;
+    final root = _resolveWorkspacePath(ctx.effectiveWorkspaceDir, path,
+        write: false, approved: approved);
     final dir = Directory(root);
     if (!dir.existsSync()) {
       return (
@@ -2245,8 +2311,28 @@ ${ctx.effectiveWorkspaceDir}
     AnyPendingAction action,
     AnyToolContext ctx,
   ) async {
-    if (desktopTools && _pcNames.contains(action.toolName)) {
-      return _pcTool(action.toolName, action.args, ctx);
+    return executeApprovedAction(action, ctx);
+  }
+
+  Future<String> executeApprovedAction(
+      AnyPendingAction action, AnyToolContext ctx) async {
+    cancellation?.check();
+    final name = action.toolName;
+    if (_pcNames.contains(name)) {
+      return _pcTool(name, action.args, ctx, approved: true);
+    }
+    if (name.startsWith('mcp__') ||
+        const {
+          'schedule_edit',
+          'todo_create',
+          'memory_write',
+          'memory_forget',
+          'browser_read',
+          'web_search'
+        }.contains(name) ||
+        (action.id.startsWith('pc-') &&
+            const {'todo_update', 'todo_complete'}.contains(name))) {
+      return runRegistered(name, action.args, ctx, approved: true);
     }
     switch (action.toolName) {
       case 'send_to_peer':
@@ -2254,8 +2340,6 @@ ${ctx.effectiveWorkspaceDir}
         if (fn == null) throw StateError('当前未连接对端发送服务');
         return fn(
             '${action.args['peer'] ?? ''}', '${action.args['text'] ?? ''}');
-      case 'pc_run_command':
-        return _pcTool(action.toolName, action.args, ctx);
       case 'todo_delete':
         {
           final id = '${action.args['id'] ?? ''}';
