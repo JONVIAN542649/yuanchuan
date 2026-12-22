@@ -1906,7 +1906,10 @@ ${ctx.effectiveWorkspaceDir}
             final res = await ctx.mcpManager!.callNamespacedTool(
               name,
               args,
-              secrets: policy?.activeSecretValues ?? const [],
+              secrets: [
+                ...?policy?.activeSecretValues,
+                ...ctx.mcpManager!.activeSecretValues,
+              ],
             );
             return (
               resultText: res,

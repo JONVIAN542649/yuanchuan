@@ -234,6 +234,9 @@ void main() {
         secrets: const ['my-very-secret-key-99'],
       );
       expect(result.exitCode, 0);
+      if (Platform.isWindows) {
+        expect(result.backend, 'job_object');
+      }
       expect(result.stdout, contains('hello'));
       expect(result.stdout, isNot(contains('my-very-secret-key-99')));
       expect(result.stdout, contains('[REDACTED_SECRET]'));
@@ -295,16 +298,25 @@ void main() {
 
       final temp = await Directory.systemTemp.createTemp('yc-mcp-test-');
       addTearDown(() => temp.delete(recursive: true));
-      final mgr = McpClientManager(
-        configFilePath: '${temp.path}${Platform.pathSeparator}mcp_servers.json',
-      );
+      final cfgPath = '${temp.path}${Platform.pathSeparator}mcp_servers.json';
+      final mgr = McpClientManager(configFilePath: cfgPath);
       await mgr.upsertServer(McpServerConfig(
         id: 'local',
         transport: 'http',
         url: 'http://127.0.0.1:${server.port}/mcp',
+        headers: const {'Authorization': 'Bearer secret-mcp-token-12345'},
       ));
       expect(mgr.stateOf('local').connected, isTrue);
       expect(mgr.openaiToolSchemas().length, 1);
+      final persisted = await File(cfgPath).readAsString();
+      expect(persisted, isNot(contains('secret-mcp-token-12345')));
+      expect(persisted, contains('__SECURE__'));
+      final reloaded = McpClientManager(configFilePath: cfgPath);
+      await reloaded.load();
+      expect(
+        reloaded.servers.single.headers['Authorization'],
+        'Bearer secret-mcp-token-12345',
+      );
       final out = await mgr.callNamespacedTool(
         'mcp__local__ping_echo',
         {'text': 'ok'},
@@ -459,6 +471,82 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(expanded, isFalse);
     });
+
+    testWidgets('M6 Bug 7 & M7 Bug 9: busy stays unlocked and stop keeps thought',
+        (tester) async {
+      final pending = Completer<Map<String, dynamic>>();
+      final app = await _createAppState(
+        workMode: false,
+        anyCompletion: (provider, model, request, {onDelta}) {
+          onDelta?.call('半截正文');
+          return pending.future;
+        },
+      );
+      addTearDown(app.dispose);
+      await app.anyConfig.upsertProvider(const AnyProvider(
+        id: 'p1',
+        presetId: 'openai',
+        name: 'TestAI',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test1234567890abcdef',
+        models: ['gpt-5'],
+      ));
+      await app.anySessions.appendMessage(
+        AnySessionStore.assistantId,
+        AnyChatMessage(
+          id: 'prev-a',
+          role: 'assistant',
+          content: '历史回复',
+          timestamp: DateTime(2026, 12, 22, 9, 0),
+        ),
+      );
+      await tester.pumpWidget(MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: AiAssistantPage(appState: app, desktopLayout: true),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), '测试并发与停止');
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+
+      // 生成中：发送按钮变为停止，但模式切换、设置、复制、收藏全部可交互
+      expect(find.byTooltip('停止'), findsOneWidget);
+      final modeInk = tester.widget<InkWell>(
+        find.ancestor(
+          of: find.text('助手模式'),
+          matching: find.byType(InkWell),
+        ).first,
+      );
+      expect(modeInk.onTap, isNotNull);
+      expect(
+        tester
+            .widget<IconButton>(find.ancestor(
+              of: find.byTooltip('加入收藏夹'),
+              matching: find.byType(IconButton),
+            ))
+            .onPressed,
+        isNotNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(find.ancestor(
+              of: find.byTooltip('复制').first,
+              matching: find.byType(IconButton),
+            ))
+            .onPressed,
+        isNotNull,
+      );
+
+      await tester.tap(find.byTooltip('停止'));
+      await tester.pumpAndSettle();
+      pending.complete({'role': 'assistant', 'content': '迟到内容'});
+      await tester.pumpAndSettle();
+
+      final saved = app.anySessions.assistantSession.messages.last;
+      expect(saved.content, '半截正文');
+    });
   });
 
   group('M7 Bug 9: Reasoning effort normalization & cancel isolation', () {
@@ -509,8 +597,11 @@ void main() {
   });
 }
 
-Future<AppState> _createAppState({bool workMode = false}) async {
-  final app = AppState();
+Future<AppState> _createAppState({
+  bool workMode = false,
+  AnyCompletionFn? anyCompletion,
+}) async {
+  final app = AppState(anyCompletion: anyCompletion);
   final identity = await DeviceIdentity.generate('测试电脑');
   app.identityService.identity = identity;
   final scheduleStore = ScheduleStore(localDeviceId: identity.id);

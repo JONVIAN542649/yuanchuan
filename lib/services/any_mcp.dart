@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -140,14 +141,31 @@ class McpServerState {
 
 /// Bug 3 [3] 原传内置标准 MCP 客户端（stdio + Streamable HTTP / SSE）。
 class McpClientManager extends ChangeNotifier {
-  McpClientManager({String? configFilePath})
-      : _explicitConfigPath = configFilePath;
+  McpClientManager({
+    String? configFilePath,
+    FlutterSecureStorage? secureStorage,
+  })  : _explicitConfigPath = configFilePath,
+        _secure = secureStorage ?? const FlutterSecureStorage();
+
+  static const _secretsKey = 'local_file_drop.mcp.secrets.v1';
+  static const _securePlaceholder = '__SECURE__';
 
   final String? _explicitConfigPath;
+  final FlutterSecureStorage _secure;
   final Map<String, McpServerConfig> _servers = {};
   final Map<String, McpServerState> _states = {};
   final Map<String, _McpSession> _sessions = {};
   String? _resolvedPath;
+
+  /// 供输出流脱敏使用的 MCP 敏感请求头明文列表（仅内存只读）。
+  List<String> get activeSecretValues => [
+        for (final srv in _servers.values)
+          for (final entry in srv.headers.entries)
+            if (AnySecurity.isSecretKeyName(entry.key) &&
+                entry.value.trim().length >= 8 &&
+                entry.value != _securePlaceholder)
+              entry.value.trim(),
+      ];
 
   List<McpServerConfig> get servers =>
       _servers.values.toList()..sort((a, b) => a.id.compareTo(b.id));
@@ -173,6 +191,18 @@ class McpClientManager extends ChangeNotifier {
     final path = await _ensureConfigPath();
     final file = File(path);
     _servers.clear();
+    Map<String, String> secretMap = {};
+    try {
+      final rawSecrets = await _secure.read(key: _secretsKey);
+      if (rawSecrets != null && rawSecrets.isNotEmpty) {
+        final decodedSecrets = jsonDecode(rawSecrets);
+        if (decodedSecrets is Map) {
+          secretMap = {
+            for (final e in decodedSecrets.entries) '${e.key}': '${e.value}'
+          };
+        }
+      }
+    } catch (_) {}
     if (file.existsSync()) {
       try {
         final decoded = jsonDecode(await file.readAsString());
@@ -180,7 +210,16 @@ class McpClientManager extends ChangeNotifier {
           final rawMap = decoded['mcpServers'] as Map;
           for (final entry in rawMap.entries) {
             final cfg = McpServerConfig.fromJson('${entry.key}', entry.value);
-            if (cfg != null) _servers[cfg.id] = cfg;
+            if (cfg == null) continue;
+            final hydratedHeaders = <String, String>{};
+            for (final h in cfg.headers.entries) {
+              if (h.value == _securePlaceholder) {
+                hydratedHeaders[h.key] = secretMap['${cfg.id}:${h.key}'] ?? '';
+              } else {
+                hydratedHeaders[h.key] = h.value;
+              }
+            }
+            _servers[cfg.id] = cfg.copyWith(headers: hydratedHeaders);
           }
         }
       } catch (_) {}
@@ -195,11 +234,30 @@ class McpClientManager extends ChangeNotifier {
     final path = await _ensureConfigPath();
     final file = File(path);
     await file.parent.create(recursive: true);
-    final doc = {
-      'mcpServers': {
-        for (final entry in _servers.entries) entry.key: entry.value.toJson(),
+    final secretMap = <String, String>{};
+    final publicServers = <String, Map<String, dynamic>>{};
+    for (final entry in _servers.entries) {
+      final cfg = entry.value;
+      final publicHeaders = <String, String>{};
+      for (final h in cfg.headers.entries) {
+        if (AnySecurity.isSecretKeyName(h.key) && h.value.isNotEmpty) {
+          secretMap['${cfg.id}:${h.key}'] = h.value;
+          publicHeaders[h.key] = _securePlaceholder;
+        } else {
+          publicHeaders[h.key] = h.value;
+        }
       }
-    };
+      publicServers[entry.key] =
+          cfg.copyWith(headers: publicHeaders).toJson();
+    }
+    try {
+      if (secretMap.isEmpty) {
+        await _secure.delete(key: _secretsKey);
+      } else {
+        await _secure.write(key: _secretsKey, value: jsonEncode(secretMap));
+      }
+    } catch (_) {}
+    final doc = {'mcpServers': publicServers};
     await file.writeAsString(const JsonEncoder.withIndent('  ').convert(doc),
         flush: true);
   }

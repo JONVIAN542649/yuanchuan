@@ -18,6 +18,14 @@ class AnyGuiAutomation {
 
   static bool emergencyStop = false;
 
+  /// PowerShell UIA 脚本头部：启用 Per-Monitor DPI v2，保证高分屏缩放下控件坐标与 SetCursorPos 物理像素一致。
+  static const String _dpiAwarenessPrelude = r'''
+try {
+  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class YcDpi { [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx); }' -ErrorAction Stop
+  [YcDpi]::SetProcessDpiAwarenessContext([IntPtr]::new(-4)) | Out-Null
+} catch {}
+''';
+
   static bool checkFailSafeTriggered() {
     if (emergencyStop) return true;
     if (!Platform.isWindows) return false;
@@ -53,6 +61,7 @@ class AnyGuiAutomation {
     final depth = maxDepth.clamp(1, 5);
     final script = '''
 \$ErrorActionPreference = 'Stop'
+$_dpiAwarenessPrelude
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 \$root = [System.Windows.Automation.AutomationElement]::RootElement
 \$cond = [System.Windows.Automation.Condition]::TrueCondition
@@ -116,6 +125,7 @@ if ('$titleFilter' -eq '') {
     final inputText = (text ?? '').replaceAll("'", "''");
     final script = '''
 \$ErrorActionPreference = 'Stop'
+$_dpiAwarenessPrelude
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 \$root = [System.Windows.Automation.AutomationElement]::RootElement
 \$scope = \$root
