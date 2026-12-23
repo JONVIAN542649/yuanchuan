@@ -109,6 +109,8 @@ void main() {
     expect(apolloJob, contains('SUNSHINE_TRAY 0'));
     expect(apolloJob, contains('-DSUNSHINE_TRAY=0'));
     expect(apolloJob, contains('sunshine.exe.sha256'));
+    expect(apolloJob, contains('portable-archives.sha256'));
+    expect(apolloJob, isNot(contains('sunshine.exe SHA256 与构建记录不一致')));
     expect(apolloJob, contains('System tray created'));
     expect(apolloJob, contains('yuan-cursor-v1'));
     expect(apolloJob, contains('actions/upload-artifact@v4'));

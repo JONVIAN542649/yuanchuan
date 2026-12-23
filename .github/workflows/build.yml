@@ -225,11 +225,14 @@ jobs:
           foreach ($f in @('zlib1.dll', 'assets/desktop.png')) {
             if (!(Test-Path (Join-Path $runtimeRoot $f))) { throw "运行时缺少 $f" }
           }
-          $expected = ((Get-Content '_apollo_candidate/sunshine.exe.sha256' -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
-          $actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($expected -notmatch '^[0-9a-f]{64}$' -or $actual -ne $expected) {
-            throw "sunshine.exe SHA256 与构建记录不一致：$actual != $expected"
+          # build-windows-runtime.sh 记录的是 build/ 下未 strip 的 exe 哈希，而 CPack 安装包内二进制经过去符号处理，
+          # 因此这里校验便携包 zip 本体哈希，并对包内 exe 做无托盘与补丁标记检查；包内 exe 哈希写入记录供下游逐级比对。
+          $expectedZip = ((Get-Content '_apollo_candidate/portable-archives.sha256' -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $actualZip = (Get-FileHash $zips[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expectedZip -notmatch '^[0-9a-f]{64}$' -or $actualZip -ne $expectedZip) {
+            throw "Apollo.zip SHA256 与构建记录不一致：$actualZip != $expectedZip"
           }
+          $actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $ascii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
           if ($ascii.Contains('System tray created')) { throw '二进制仍含 System tray created，非编译期无头版本' }
           if (!$ascii.Contains('yuan-cursor-v1') -or !$ascii.Contains('actions/yuanchuan-cursor-style')) {
