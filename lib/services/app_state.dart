@@ -1413,9 +1413,17 @@ class AppState extends ChangeNotifier {
     autoZoomOnMaximizeNotifier.value =
         preferences.getBool(_autoZoomOnMaximizeKey) ?? true;
     _askBeforeReceive = preferences.getBool(_askReceiveKey) ?? false;
-    messageSound = normalizeSoundId(preferences.getString(_messageSoundKey));
-    todoSound = normalizeSoundId(preferences.getString(_todoSoundKey));
+    final rawMessageSound = preferences.getString(_messageSoundKey);
+    final rawTodoSound = preferences.getString(_todoSoundKey);
+    messageSound = normalizeSoundId(rawMessageSound);
+    todoSound = normalizeSoundId(rawTodoSound);
     SoundService.todoSoundId = todoSound;
+    if (rawMessageSound != messageSound) {
+      await preferences.setString(_messageSoundKey, messageSound);
+    }
+    if (rawTodoSound != todoSound) {
+      await preferences.setString(_todoSoundKey, todoSound);
+    }
     if (gateway.isAndroid) {
       unawaited(gateway.setTodoSound(todoSound));
     }

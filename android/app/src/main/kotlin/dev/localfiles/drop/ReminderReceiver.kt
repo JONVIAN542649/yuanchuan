@@ -22,7 +22,7 @@ class ReminderReceiver : BroadcastReceiver() {
         private const val TODO_PREFS = "yuanchuan_todo_prefs"
         private const val KEY_SOUND = "todo_sound"
         private const val FIRE = "dev.localfiles.drop.REMIND"
-        private val VALID_SOUNDS = setOf("dew", "breeze", "chime", "tap", "mute")
+        private val VALID_SOUNDS = setOf("dew", "velvet", "kalimba", "chime", "bubble", "felt", "mute")
 
         private fun store(c: Context) = c.getSharedPreferences(CHANNEL, Context.MODE_PRIVATE)
 
@@ -32,11 +32,14 @@ class ReminderReceiver : BroadcastReceiver() {
             if (raw != null && raw in VALID_SOUNDS) raw else "dew"
 
         private fun soundLabel(sound: String): String = when (sound) {
-            "breeze" -> "微风"
-            "chime" -> "暖钟"
-            "tap" -> "轻叩"
+            "dew" -> "晨露水滴"
+            "velvet" -> "绒布双音"
+            "kalimba" -> "暖木卡林巴"
+            "chime" -> "云端风铃"
+            "bubble" -> "眠兔气泡"
+            "felt" -> "晚风轻拨"
             "mute" -> "静音"
-            else -> "晨露"
+            else -> "晨露水滴"
         }
 
         private fun currentSound(c: Context): String =
@@ -44,7 +47,7 @@ class ReminderReceiver : BroadcastReceiver() {
 
         private fun ensureChannel(c: Context, sound: String): String {
             val normalized = normalizeSound(sound)
-            val id = "todo_v2_$normalized"
+            val id = "todo_v3_$normalized"
             val manager = c.getSystemService(NotificationManager::class.java)!!
             val channel = NotificationChannel(
                 id,
@@ -63,6 +66,9 @@ class ReminderReceiver : BroadcastReceiver() {
                 channel.setSound(uri, attrs)
             }
             manager.createNotificationChannel(channel)
+            manager.notificationChannels
+                .filter { it.id.startsWith("todo_v2_") }
+                .forEach { manager.deleteNotificationChannel(it.id) }
             return id
         }
 

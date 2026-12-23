@@ -53,17 +53,20 @@ class TransferService : Service() {
         private const val channelId = "file_transfer"
         private const val notificationId = 761
         private var messageNotificationId = 1000
-        private val validSounds = setOf("dew", "breeze", "chime", "tap", "mute")
+        private val validSounds = setOf("dew", "velvet", "kalimba", "chime", "bubble", "felt", "mute")
 
         private fun normalizeSound(raw: String?): String =
             if (raw != null && raw in validSounds) raw else "dew"
 
         private fun soundLabel(sound: String): String = when (sound) {
-            "breeze" -> "微风"
-            "chime" -> "暖钟"
-            "tap" -> "轻叩"
+            "dew" -> "晨露水滴"
+            "velvet" -> "绒布双音"
+            "kalimba" -> "暖木卡林巴"
+            "chime" -> "云端风铃"
+            "bubble" -> "眠兔气泡"
+            "felt" -> "晚风轻拨"
             "mute" -> "静音"
-            else -> "晨露"
+            else -> "晨露水滴"
         }
 
         /// 微信式横幅通知：收到文字/图片/文件时弹出（Android 8+ 按音效分渠道以即时生效）。
@@ -75,7 +78,7 @@ class TransferService : Service() {
             sound: String? = null,
         ) {
             val normalized = normalizeSound(sound)
-            val msgChannelId = "msg_v2_$normalized"
+            val msgChannelId = "msg_v3_$normalized"
             val soundUri = if (normalized == "mute") {
                 null
             } else {
@@ -100,6 +103,9 @@ class TransferService : Service() {
                     channel.setSound(soundUri, attrs)
                 }
                 manager.createNotificationChannel(channel)
+                manager.notificationChannels
+                    .filter { it.id.startsWith("msg_v2_") }
+                    .forEach { manager.deleteNotificationChannel(it.id) }
             }
             val open = PendingIntent.getActivity(
                 context,

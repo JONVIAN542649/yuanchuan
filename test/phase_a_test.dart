@@ -34,13 +34,44 @@ void main() {
   });
 
   test('通知音效归一化与 Android 8+ 独立渠道映射', () {
+    expect(notificationSounds.map((s) => s.id).toList(), [
+      'dew',
+      'velvet',
+      'kalimba',
+      'chime',
+      'bubble',
+      'felt',
+      'mute',
+    ]);
     expect(normalizeSoundId(null), 'dew');
     expect(normalizeSoundId('unknown'), 'dew');
+    expect(normalizeSoundId('breeze'), 'dew');
+    expect(normalizeSoundId('tap'), 'dew');
     expect(normalizeSoundId('chime'), 'chime');
-    expect(androidMessageChannelId('breeze'), 'msg_v2_breeze');
-    expect(androidMessageChannelId('bad'), 'msg_v2_dew');
-    expect(androidTodoChannelId('mute'), 'todo_v2_mute');
-    expect(notificationSoundLabel('tap'), '轻叩');
+    expect(normalizeSoundId('bubble'), 'bubble');
+    expect(androidMessageChannelId('velvet'), 'msg_v3_velvet');
+    expect(androidMessageChannelId('breeze'), 'msg_v3_dew');
+    expect(androidMessageChannelId('bad'), 'msg_v3_dew');
+    expect(androidTodoChannelId('mute'), 'todo_v3_mute');
+    expect(notificationSoundLabel('tap'), '晨露水滴');
+    expect(notificationSoundLabel('kalimba'), '暖木卡林巴');
+  });
+
+  test('6 款柔音 WAV 已打入桌面与 Android 资源且旧音效已移除', () {
+    for (final id in ['dew', 'velvet', 'kalimba', 'chime', 'bubble', 'felt']) {
+      for (final dir in ['assets/sounds', 'android/app/src/main/res/raw']) {
+        final file = File('$dir/$id.wav');
+        expect(file.existsSync(), isTrue, reason: '${file.path} 缺失');
+        final bytes = file.readAsBytesSync();
+        expect(bytes.length, greaterThan(100000));
+        expect(String.fromCharCodes(bytes.sublist(0, 4)), 'RIFF');
+      }
+    }
+    for (final legacy in ['breeze', 'tap']) {
+      expect(File('assets/sounds/$legacy.wav').existsSync(), isFalse);
+      expect(File('android/app/src/main/res/raw/$legacy.wav').existsSync(),
+          isFalse);
+    }
   });
 
   test('WindowsReminders 支持编辑、勾选完成（跳过弹窗）与删除', () async {

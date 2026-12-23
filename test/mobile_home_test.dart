@@ -95,15 +95,15 @@ void main() {
     await tester.pumpWidget(
         MaterialApp(home: Scaffold(body: SettingsPage(appState: h.appState))));
     await tester.pumpAndSettle();
-    for (final label in ['微风', '静音']) {
-      await tester.tap(find.text('晨露').first);
+    for (final label in ['眠兔气泡', '静音']) {
+      await tester.tap(find.text('晨露水滴').first);
       await tester.pumpAndSettle();
       await tester.tap(find.text(label).last);
       await tester.pumpAndSettle();
       expect(find.text(label), findsOneWidget);
     }
     final prefs = await SharedPreferences.getInstance();
-    expect(h.appState.messageSound, 'breeze');
+    expect(h.appState.messageSound, 'bubble');
     expect(h.appState.todoSound, 'mute');
     expect(prefs.getString('local_file_drop.sound.todo'), 'mute');
   });

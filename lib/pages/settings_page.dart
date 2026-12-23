@@ -543,7 +543,7 @@ class _SettingsPageState extends State<SettingsPage>
       // ── 提示音 ──
       _Section(
         title: '提示音',
-        help: '轻柔短音效，点击喇叭即可试听。Android 8+ 自动按音效切换独立通知渠道。',
+        help: '6 款柔音可选，点击喇叭即可试听。Android 8+ 自动按音效切换独立通知渠道。',
         child: Column(
           children: [
             _Row(

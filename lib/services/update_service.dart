@@ -17,8 +17,8 @@ import '../vault/update_verifier.dart';
 import '../vault/windows_dpapi.dart';
 
 /// 当前版本与构建号。发版时与 pubspec.yaml 保持一致。
-const appVersion = '0.28.0';
-const appBuildNumber = 76;
+const appVersion = '0.28.1';
+const appBuildNumber = 77;
 
 /// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
 bool updateFailedOnLaunch = false;
@@ -612,6 +612,27 @@ class UpdateService {
             try {
               entity.deleteSync();
             } catch (_) {}
+          }
+        }
+        // 增量覆盖更新不会删掉新包中已移除的旧音效文件，启动时顺带清理。
+        const currentWavs = {
+          'dew.wav',
+          'velvet.wav',
+          'kalimba.wav',
+          'chime.wav',
+          'bubble.wav',
+          'felt.wav',
+        };
+        final soundsDir = Directory(p.join(dir.path, 'sounds'));
+        if (soundsDir.existsSync()) {
+          for (final entity in soundsDir.listSync()) {
+            if (entity is File &&
+                entity.path.toLowerCase().endsWith('.wav') &&
+                !currentWavs.contains(p.basename(entity.path).toLowerCase())) {
+              try {
+                entity.deleteSync();
+              } catch (_) {}
+            }
           }
         }
       } catch (_) {}

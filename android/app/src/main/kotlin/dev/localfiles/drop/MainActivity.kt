@@ -350,7 +350,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "previewSound" -> {
                     val sound = call.argument<String>("sound") ?: "dew"
-                    val valid = setOf("dew", "breeze", "chime", "tap")
+                    val valid = setOf("dew", "velvet", "kalimba", "chime", "bubble", "felt")
                     if (sound in valid) {
                         try {
                             previewPlayer?.release()

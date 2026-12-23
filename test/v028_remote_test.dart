@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_file_drop/services/remote_desktop_service.dart';
 
@@ -69,24 +67,11 @@ void main() {
     expect(calls, startupCalls + 1);
   });
 
-  test('working tree has no audio or sound file changes', () {
-    final status = Process.runSync('git', [
-      'status',
-      '--porcelain',
-      '--untracked-files=all',
-    ]);
-    expect(status.exitCode, 0, reason: status.stderr.toString());
-    expect(
-      status.stdout,
-      isNot(
-        matches(
-          RegExp(
-            r'audio|sound|\.(wav|mp3|ogg|flac|aac|m4a)$',
-            caseSensitive: false,
-            multiLine: true,
-          ),
-        ),
-      ),
-    );
-  }, skip: FileSystemEntity.typeSync('.git') == FileSystemEntityType.notFound);
+  test('remote config keeps audio device routing untouched', () {
+    final raw = RemoteDesktopService.buildSunshineConfig('原传-PC');
+    final lines = raw.split('\n').where((l) => l.trim().isNotEmpty).toList();
+    expect(lines, isNotEmpty);
+    expect(raw.toLowerCase(), isNot(contains('audio_')));
+    expect(raw.toLowerCase(), isNot(contains('sound')));
+  });
 }

@@ -12,10 +12,12 @@ class NotificationSound {
 }
 
 const List<NotificationSound> notificationSounds = [
-  NotificationSound('dew', '晨露'),
-  NotificationSound('breeze', '微风'),
-  NotificationSound('chime', '暖钟'),
-  NotificationSound('tap', '轻叩'),
+  NotificationSound('dew', '晨露水滴'),
+  NotificationSound('velvet', '绒布双音'),
+  NotificationSound('kalimba', '暖木卡林巴'),
+  NotificationSound('chime', '云端风铃'),
+  NotificationSound('bubble', '眠兔气泡'),
+  NotificationSound('felt', '晚风轻拨'),
   NotificationSound('mute', '静音'),
 ];
 
@@ -32,15 +34,15 @@ String notificationSoundLabel(String id) {
   for (final s in notificationSounds) {
     if (s.id == id) return s.label;
   }
-  return '晨露';
+  return '晨露水滴';
 }
 
 /// Android 8+ 通知渠道创建后不能修改声音，因此每种音效映射到独立渠道 ID。
 String androidMessageChannelId(String soundId) =>
-    'msg_v2_${normalizeSoundId(soundId)}';
+    'msg_v3_${normalizeSoundId(soundId)}';
 
 String androidTodoChannelId(String soundId) =>
-    'todo_v2_${normalizeSoundId(soundId)}';
+    'todo_v3_${normalizeSoundId(soundId)}';
 
 typedef _PlaySoundWNative = Int32 Function(
   Pointer<Utf16> pszSound,
