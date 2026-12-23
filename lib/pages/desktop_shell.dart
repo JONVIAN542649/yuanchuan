@@ -3714,18 +3714,17 @@ class _FavoriteCardState extends State<_FavoriteCard> {
             Platform.isWindows &&
             file.lengthSync() <= 1500 * 1024) {
           final name = m.fileName ?? '图片';
+          final segments = [
+            ClipboardSegment.image(
+              dataUrl:
+                  'data:${mimeForImagePath(name)};base64,${base64Encode(file.readAsBytesSync())}',
+              name: name,
+              localPath: path,
+            ),
+          ];
           await WindowPresenter.copyCompositeToClipboard(
-            buildCompositeHtmlFragment([
-              ClipboardSegment.image(
-                dataUrl:
-                    'data:${mimeForImagePath(name)};base64,${base64Encode(file.readAsBytesSync())}',
-                name: name,
-                localPath: path,
-              ),
-            ]),
-            buildCompositePlainText([
-              ClipboardSegment.image(name: name, localPath: path),
-            ]),
+            buildCompositeHtmlFragment(segments),
+            buildCompositePlainText(segments),
           );
         } else {
           await WindowPresenter.copyFilesToClipboard([path]);
