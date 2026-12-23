@@ -17,8 +17,8 @@ import '../vault/update_verifier.dart';
 import '../vault/windows_dpapi.dart';
 
 /// 当前版本与构建号。发版时与 pubspec.yaml 保持一致。
-const appVersion = '0.28.2';
-const appBuildNumber = 78;
+const appVersion = '0.28.3';
+const appBuildNumber = 79;
 
 /// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
 bool updateFailedOnLaunch = false;
@@ -35,6 +35,14 @@ class _LockedFileException implements Exception {
   final String path;
   @override
   String toString() => '文件被占用：$path';
+}
+
+/// 手动检查更新失败时抛出，向用户展示具体原因而不是谎报「已是最新」。
+class UpdateCheckException implements Exception {
+  const UpdateCheckException(this.message);
+  final String message;
+  @override
+  String toString() => message;
 }
 
 class ReleaseInfo {
@@ -146,20 +154,60 @@ class UpdateService {
 
     final client = HttpClient();
     try {
-      final request = await client.getUrl(
-        Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
-      );
-      request.headers
-        ..set('User-Agent', 'YuanChuan-Updater')
-        ..set('Accept', 'application/vnd.github+json');
-      final response =
-          await request.close().timeout(const Duration(seconds: 15));
-      if (response.statusCode != 200) {
-        await response.drain<void>();
-        return null;
+      Map<String, dynamic>? json;
+      String? apiFailure;
+      try {
+        final request = await client.getUrl(
+          Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
+        );
+        request.headers
+          ..set('User-Agent', 'YuanChuan-Updater')
+          ..set('Accept', 'application/vnd.github+json');
+        final response =
+            await request.close().timeout(const Duration(seconds: 15));
+        if (response.statusCode == 200) {
+          final body = await utf8.decoder.bind(response).join();
+          json = jsonDecode(body) as Map<String, dynamic>;
+        } else {
+          await response.drain<void>();
+          apiFailure = 'GitHub API 返回 HTTP ${response.statusCode}';
+        }
+      } catch (e) {
+        apiFailure = 'GitHub API 请求异常（$e）';
       }
-      final body = await utf8.decoder.bind(response).join();
-      final json = jsonDecode(body) as Map<String, dynamic>;
+
+      if (json == null) {
+        // API 超时/限流时，走 Release 页面 302 跳转地址拿最新标签（不占 API 配额）。
+        final tag = await _fetchLatestTagViaRedirect(client, repo);
+        if (tag == null) {
+          if (!force) return null;
+          throw UpdateCheckException(
+              '检查更新失败：${apiFailure ?? '无法连接 GitHub'}，请检查网络后重试');
+        }
+        final version = tag.replaceFirst(RegExp(r'^v'), '');
+        if (!isNewerVersion(version, appVersion)) return null;
+
+        final assetName = Platform.isAndroid
+            ? 'yuanchuan-$version-android.apk'
+            : 'yuanchuan-$version-windows.zip';
+        final baseUrl = 'https://github.com/$repo/releases/download/$tag';
+        final assetUrl = '$baseUrl/$assetName';
+        final digest = await _downloadSha256Text(client, '$assetUrl.sha256');
+        if (digest == null) {
+          if (!force) return null;
+          throw UpdateCheckException(
+              '发现新版本 $version，但校验文件暂未就绪，请稍后再试');
+        }
+        return ReleaseInfo(
+          version: version,
+          notes: '最新版本 $version',
+          pageUrl: 'https://github.com/$repo/releases/tag/$tag',
+          assetUrl: assetUrl,
+          assetName: assetName,
+          sha256: digest,
+        );
+      }
+
       final version =
           (json['tag_name'] as String? ?? '').replaceFirst(RegExp(r'^v'), '');
       if (version.isEmpty || !isNewerVersion(version, appVersion)) return null;
@@ -172,7 +220,10 @@ class UpdateService {
         final name = (raw['name'] as String? ?? '').toLowerCase();
         if (name.endsWith(wanted)) picked = raw;
       }
-      if (picked == null) return null;
+      if (picked == null) {
+        if (!force) return null;
+        throw UpdateCheckException('已发现新版本 $version，但安装包暂未上传完成，请稍后再试');
+      }
       // 校验文件必须与安装包同名（xxx.apk.sha256 / xxx.zip.sha256），
       // 避免同一 Release 里有多个 .sha256 时拿错。
       final pickedName = (picked['name'] as String).toLowerCase();
@@ -250,9 +301,47 @@ class UpdateService {
       );
     } catch (error) {
       debugPrint('检查更新失败：$error');
+      if (force) {
+        if (error is UpdateCheckException) rethrow;
+        throw UpdateCheckException('检查更新失败：$error');
+      }
       return null;
     } finally {
       client.close();
+    }
+  }
+
+  /// 从 `.../releases/latest` 302 跳转的 Location 中解析标签名。
+  static String? parseReleaseTagFromLocation(String? location) {
+    if (location == null || location.isEmpty) return null;
+    final match =
+        RegExp(r'/releases/tag/([^/?#\s]+)').firstMatch(location);
+    if (match == null) return null;
+    final tag = Uri.decodeComponent(match.group(1)!);
+    return tag.isEmpty ? null : tag;
+  }
+
+  static Future<String?> _fetchLatestTagViaRedirect(
+    HttpClient client,
+    String repo,
+  ) async {
+    try {
+      final request = await client.getUrl(
+        Uri.parse('https://github.com/$repo/releases/latest'),
+      );
+      request.followRedirects = false;
+      request.headers.set('User-Agent', 'YuanChuan-Updater');
+      final response =
+          await request.close().timeout(const Duration(seconds: 15));
+      await response.drain<void>();
+      if (response.statusCode >= 300 && response.statusCode < 400) {
+        return parseReleaseTagFromLocation(
+          response.headers.value(HttpHeaders.locationHeader),
+        );
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
   }
 

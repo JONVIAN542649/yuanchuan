@@ -110,7 +110,7 @@ class _SettingsPageState extends State<SettingsPage>
       if (!mounted) return;
       if (release == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('当前已是最新版本')),
+          SnackBar(content: Text('当前已是最新版本（v$appVersion）')),
         );
       } else {
         await showMotionDialog<bool>(

@@ -447,7 +447,7 @@ class _StdioMcpSession extends _McpSession {
     await _request('initialize', {
       'protocolVersion': '2024-11-05',
       'capabilities': {},
-      'clientInfo': {'name': 'yuanchuan-any', 'version': '0.28.2'},
+      'clientInfo': {'name': 'yuanchuan-any', 'version': '0.28.3'},
     });
     _proc?.stdin.writeln(jsonEncode({
       'jsonrpc': '2.0',
@@ -521,7 +521,7 @@ class _HttpMcpSession extends _McpSession {
     await _request('initialize', {
       'protocolVersion': '2025-03-26',
       'capabilities': {},
-      'clientInfo': {'name': 'yuanchuan-any', 'version': '0.28.2'},
+      'clientInfo': {'name': 'yuanchuan-any', 'version': '0.28.3'},
     });
   }
 

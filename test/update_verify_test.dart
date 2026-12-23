@@ -33,6 +33,25 @@ void main() {
     );
   });
 
+  test('Release 跳转 Location 解析版本标签', () {
+    expect(
+      UpdateService.parseReleaseTagFromLocation(
+          'https://github.com/JONVIAN542649/yuanchuan/releases/tag/v0.28.1'),
+      'v0.28.1',
+    );
+    expect(
+      UpdateService.parseReleaseTagFromLocation(
+          '/JONVIAN542649/yuanchuan/releases/tag/v0.28.2?from=latest'),
+      'v0.28.2',
+    );
+    expect(UpdateService.parseReleaseTagFromLocation(null), isNull);
+    expect(
+      UpdateService.parseReleaseTagFromLocation(
+          'https://github.com/JONVIAN542649/yuanchuan/releases'),
+      isNull,
+    );
+  });
+
   test('缺少哈希时拒绝下载', () async {
     expect(
       () => UpdateService.download(
