@@ -107,20 +107,63 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
 
-# Verified Apollo portable runtime from validation run 50305926587.
-set(APOLLO_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/apollo/apollo-cursor-runtime-6c7aa3c.zip")
-set(APOLLO_EXPECTED "90b8db0be71c0c637d87bf79d00e677d76d35050516ac83bda63fe9e498fcc4f")
-file(SHA256 "${APOLLO_ARCHIVE}" APOLLO_ACTUAL)
-if(NOT APOLLO_ACTUAL STREQUAL APOLLO_EXPECTED)
-  message(FATAL_ERROR "Verified Apollo runtime checksum mismatch")
-endif()
-set(APOLLO_STAGED "${CMAKE_CURRENT_BINARY_DIR}/apollo-${APOLLO_EXPECTED}")
+# Prefer the CI-compiled headless Apollo runtime when APOLLO_RUNTIME_DIR is set;
+# local builds without it keep the verified portable archive fallback. Never
+# fall back silently when APOLLO_RUNTIME_DIR is explicitly provided.
+set(APOLLO_STAGED "${CMAKE_CURRENT_BINARY_DIR}/apollo-runtime-staged")
+file(REMOVE_RECURSE "${APOLLO_STAGED}")
 file(MAKE_DIRECTORY "${APOLLO_STAGED}")
-execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf "${APOLLO_ARCHIVE}"
-  WORKING_DIRECTORY "${APOLLO_STAGED}" RESULT_VARIABLE APOLLO_EXTRACT_RESULT)
-if(NOT APOLLO_EXTRACT_RESULT STREQUAL "0")
-  message(FATAL_ERROR "Could not extract verified Apollo runtime")
+if(DEFINED ENV{APOLLO_RUNTIME_DIR} AND NOT "$ENV{APOLLO_RUNTIME_DIR}" STREQUAL "")
+  file(TO_CMAKE_PATH "$ENV{APOLLO_RUNTIME_DIR}" APOLLO_RUNTIME_SOURCE)
+  if(NOT IS_DIRECTORY "${APOLLO_RUNTIME_SOURCE}")
+    message(FATAL_ERROR "APOLLO_RUNTIME_DIR is not a directory: ${APOLLO_RUNTIME_SOURCE}")
+  endif()
+  # Allow either the runtime root or an extracted archive with one wrapper dir.
+  if(NOT EXISTS "${APOLLO_RUNTIME_SOURCE}/sunshine.exe")
+    file(GLOB APOLLO_RUNTIME_CHILDREN LIST_DIRECTORIES true "${APOLLO_RUNTIME_SOURCE}/*")
+    set(APOLLO_RUNTIME_NESTED "")
+    foreach(candidate IN LISTS APOLLO_RUNTIME_CHILDREN)
+      if(IS_DIRECTORY "${candidate}" AND EXISTS "${candidate}/sunshine.exe")
+        if(NOT APOLLO_RUNTIME_NESTED STREQUAL "")
+          message(FATAL_ERROR "APOLLO_RUNTIME_DIR has multiple nested sunshine.exe roots")
+        endif()
+        set(APOLLO_RUNTIME_NESTED "${candidate}")
+      endif()
+    endforeach()
+    if(APOLLO_RUNTIME_NESTED STREQUAL "")
+      message(FATAL_ERROR "APOLLO_RUNTIME_DIR does not contain sunshine.exe")
+    endif()
+    set(APOLLO_RUNTIME_SOURCE "${APOLLO_RUNTIME_NESTED}")
+  endif()
+  foreach(required_file "sunshine.exe" "zlib1.dll" "assets/desktop.png")
+    if(NOT EXISTS "${APOLLO_RUNTIME_SOURCE}/${required_file}")
+      message(FATAL_ERROR "APOLLO_RUNTIME_DIR is missing ${required_file}")
+    endif()
+  endforeach()
+  file(SIZE "${APOLLO_RUNTIME_SOURCE}/sunshine.exe" APOLLO_RUNTIME_EXE_SIZE)
+  if(APOLLO_RUNTIME_EXE_SIZE EQUAL 0)
+    message(FATAL_ERROR "APOLLO_RUNTIME_DIR sunshine.exe is empty")
+  endif()
+  file(COPY "${APOLLO_RUNTIME_SOURCE}/" DESTINATION "${APOLLO_STAGED}")
+else()
+  # Verified Apollo portable runtime from validation run 50305926587.
+  set(APOLLO_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/apollo/apollo-cursor-runtime-6c7aa3c.zip")
+  set(APOLLO_EXPECTED "90b8db0be71c0c637d87bf79d00e677d76d35050516ac83bda63fe9e498fcc4f")
+  file(SHA256 "${APOLLO_ARCHIVE}" APOLLO_ACTUAL)
+  if(NOT APOLLO_ACTUAL STREQUAL APOLLO_EXPECTED)
+    message(FATAL_ERROR "Verified Apollo runtime checksum mismatch")
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf "${APOLLO_ARCHIVE}"
+    WORKING_DIRECTORY "${APOLLO_STAGED}" RESULT_VARIABLE APOLLO_EXTRACT_RESULT)
+  if(NOT APOLLO_EXTRACT_RESULT STREQUAL "0")
+    message(FATAL_ERROR "Could not extract verified Apollo runtime")
+  endif()
 endif()
+
+# Wipe the previous remote/ install tree so an old sunshine.exe never lingers.
+install(CODE "
+  file(REMOVE_RECURSE \"${CMAKE_INSTALL_PREFIX}/remote\")
+  " COMPONENT Runtime)
 install(DIRECTORY "${APOLLO_STAGED}/"
   DESTINATION "${CMAKE_INSTALL_PREFIX}/remote"
   COMPONENT Runtime)

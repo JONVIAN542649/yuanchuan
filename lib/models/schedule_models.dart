@@ -339,15 +339,23 @@ class GradeItem {
   }
 }
 
-/// 默认展示的教学周：第 1 周从 [startMonday] 起算，周日 20:00 及以后自动预览下一周，
+/// 按日期计算的「本周」教学周：第 1 周从 [startMonday] 起算，不做周日 20:00 预览偏移，
 /// 结果钳位在 1..totalWeeks。
-int defaultDisplayWeek(DateTime now, DateTime startMonday, int totalWeeks) {
+int currentTeachingWeek(DateTime now, DateTime startMonday, int totalWeeks) {
   final total = totalWeeks < 1 ? 1 : totalWeeks;
   final startUtc =
       DateTime.utc(startMonday.year, startMonday.month, startMonday.day);
   final todayUtc = DateTime.utc(now.year, now.month, now.day);
   final days = todayUtc.difference(startUtc).inDays;
-  var week = days < 0 ? 1 : days ~/ 7 + 1;
+  final week = days < 0 ? 1 : days ~/ 7 + 1;
+  return week.clamp(1, total);
+}
+
+/// 默认展示的教学周：第 1 周从 [startMonday] 起算，周日 20:00 及以后自动预览下一周，
+/// 结果钳位在 1..totalWeeks。
+int defaultDisplayWeek(DateTime now, DateTime startMonday, int totalWeeks) {
+  final total = totalWeeks < 1 ? 1 : totalWeeks;
+  var week = currentTeachingWeek(now, startMonday, total);
   if (now.weekday == DateTime.sunday && now.hour >= 20) week += 1;
   return week.clamp(1, total);
 }

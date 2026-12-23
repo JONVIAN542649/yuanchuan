@@ -1462,7 +1462,8 @@ Windows 完全访问跳过沙箱，允许任意路径读写、命令和软件启
       List<AnyPendingAction> pendingActions,
       {bool approved = false}) async {
     try {
-      final danger = AnySecurity.isDestructiveDeleteOrUninstall(name, args);
+      final dangerReason = AnySecurity.destructiveReason(name, args);
+      final danger = dangerReason != null;
       final pc = desktopTools && _pcNames.contains(name);
       final governed = desktopTools &&
           (pc ||
@@ -1486,7 +1487,12 @@ Windows 完全访问跳过沙箱，允许任意路径读写、命令和软件启
                           workspaceDir: ctx.effectiveWorkspaceDir) ??
                       (!pc || autoExecute))))) {
         final warning = danger ? '${AnySecurity.warning} ' : '';
-        final summary = '$warning$name · ${jsonEncode(args)}';
+        final reasonText = dangerReason == null ? '' : '$dangerReason · ';
+        final encodedArgs = jsonEncode(args);
+        final argsText = encodedArgs.length > 500
+            ? '${encodedArgs.substring(0, 500)}…'
+            : encodedArgs;
+        final summary = '$warning$reasonText$name · $argsText';
         pendingActions.add(AnyPendingAction(
             id: 'pc-${ctx.currentTime().microsecondsSinceEpoch}-${pendingActions.length}',
             toolName: name,
@@ -2082,12 +2088,26 @@ Windows 完全访问跳过沙箱，允许任意路径读写、命令和软件启
         );
         return '退出码 $code\n${out.length > 16000 ? out.substring(0, 16000) : out}';
       case 'code_sandbox_run':
+        final language = '${args['language'] ?? 'python'}';
+        final code = '${args['code'] ?? ''}';
+        final timeoutSec =
+            args['timeoutSec'] is int ? args['timeoutSec'] as int : 20;
+        if (desktopTools && policy?.access == '完全访问') {
+          final res = await _runLocalCode(
+            language: language,
+            code: code,
+            workspaceDir: ctx.effectiveWorkspaceDir,
+            timeoutSec: timeoutSec,
+            cancellation: cancellation,
+            secrets: secrets,
+          );
+          return res.formatOutput();
+        }
         final res = await AnyCodeSandbox.run(
-          language: '${args['language'] ?? 'python'}',
-          code: '${args['code'] ?? ''}',
+          language: language,
+          code: code,
           workspaceDir: ctx.effectiveWorkspaceDir,
-          timeoutSec:
-              args['timeoutSec'] is int ? args['timeoutSec'] as int : 20,
+          timeoutSec: timeoutSec,
           cancellation: cancellation,
           secrets: secrets,
         );
@@ -2125,6 +2145,109 @@ Windows 完全访问跳过沙箱，允许任意路径读写、命令和软件启
         );
       default:
         throw UnsupportedError(name);
+    }
+  }
+
+  /// 「完全访问」下的本机直接代码执行：不套 Docker / Job Object 沙箱，允许自由切换目录。
+  /// 删/卸红线在 [_executeTool] 的未批准闸门先行拦截；此处保留超时、取消、脱敏与截断。
+  Future<SandboxRunResult> _runLocalCode({
+    required String language,
+    required String code,
+    required String workspaceDir,
+    int timeoutSec = 20,
+    AnyCancellation? cancellation,
+    Iterable<String> secrets = const [],
+  }) async {
+    cancellation?.check();
+    final lang = language.trim().toLowerCase();
+    final safeTimeout = timeoutSec.clamp(2, 120);
+    await Directory(workspaceDir).create(recursive: true);
+
+    Process? proc;
+    String? scriptPath;
+    try {
+      if (lang == 'dart') {
+        final file = File(p.join(
+          Directory.systemTemp.path,
+          'yc-local-$pid-${DateTime.now().microsecondsSinceEpoch}.dart',
+        ));
+        file.writeAsStringSync(code);
+        scriptPath = file.path;
+      }
+      final (exe, args) = switch (lang) {
+        'powershell' || 'pwsh' || 'ps1' || 'ps' => (
+            Platform.isWindows ? 'powershell.exe' : 'pwsh',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              Platform.isWindows
+                  ? r'chcp.com 65001 > $null; $OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' +
+                      code
+                  : code,
+            ],
+          ),
+        'cmd' || 'bat' when Platform.isWindows => (
+            'cmd.exe',
+            ['/d', '/c', code]
+          ),
+        'python' || 'py' => ('python', ['-c', code]),
+        'node' || 'javascript' || 'js' => ('node', ['-e', code]),
+        'dart' => ('dart', [scriptPath!]),
+        'sh' || 'bash' || 'shell' => ('sh', ['-c', code]),
+        _ => throw FormatException('本机直接运行不支持语言：$language'),
+      };
+
+      final process = await Process.start(
+        exe,
+        args,
+        workingDirectory: workspaceDir,
+        includeParentEnvironment: false,
+        environment: AnySecurity.sanitizeChildEnvironment(Platform.environment),
+      );
+      proc = process;
+      cancellation?.command = process;
+      if (cancellation?.stopped == true) process.kill();
+      await process.stdin.close();
+      final outFuture = process.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join();
+      final errFuture = process.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join();
+      var timedOut = false;
+      final exitCode = await process.exitCode.timeout(
+        Duration(seconds: safeTimeout),
+        onTimeout: () {
+          timedOut = true;
+          process.kill();
+          return -1;
+        },
+      );
+      final stdoutText = AnySecurity.redactSecrets(
+        await outFuture,
+        knownSecrets: secrets,
+      );
+      final stderrText = AnySecurity.redactSecrets(
+        await errFuture,
+        knownSecrets: secrets,
+      );
+      return SandboxRunResult(
+        backend: 'local_direct',
+        exitCode: exitCode,
+        stdout: stdoutText,
+        stderr: stderrText,
+        timedOut: timedOut,
+      );
+    } finally {
+      if (cancellation?.command == proc) cancellation?.command = null;
+      final toClean = scriptPath;
+      if (toClean != null) {
+        try {
+          final f = File(toClean);
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+      }
     }
   }
 

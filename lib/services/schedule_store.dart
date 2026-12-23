@@ -27,6 +27,8 @@ class ScheduleStore extends ChangeNotifier {
   static const _syncedKey = 'local_file_drop.schedule.synced';
   static const _clearedKey = 'local_file_drop.schedule.cleared';
   static const _semesterKey = 'local_file_drop.schedule.semester';
+  static const _inferredStartMondayKey =
+      'local_file_drop.schedule.inferred_start_monday';
   static const _examsKey = 'local_file_drop.schedule.exams';
   static const _gradesKey = 'local_file_drop.schedule.grades';
 
@@ -35,6 +37,7 @@ class ScheduleStore extends ChangeNotifier {
 
   List<ScheduleCourse> _courses = const [];
   SemesterMeta? _semester;
+  DateTime? _inferredStartMonday;
   List<ExamItem> _exams = const [];
   List<GradeItem> _grades = const [];
   String _revision = '';
@@ -51,6 +54,10 @@ class ScheduleStore extends ChangeNotifier {
 
   List<ScheduleCourse> get courses => List.unmodifiable(_courses);
   SemesterMeta? get semester => _semester;
+
+  /// 缺少正式学期元数据时推算出的第 1 周周一（仅本机缓存，不写入 semester 参与同步）。
+  /// 用户手动设置或导入的 [_semester] 始终优先于它。
+  DateTime? get inferredSemesterStartMonday => _inferredStartMonday;
   List<ExamItem> get exams => List.unmodifiable(_exams);
   List<GradeItem> get grades => List.unmodifiable(_grades);
   bool get isEmpty => _courses.isEmpty && _exams.isEmpty && _grades.isEmpty;
@@ -200,6 +207,7 @@ class ScheduleStore extends ChangeNotifier {
     _revision = _stamp();
     _synced.clear();
     await _persist();
+    await _ensureInferredStartMonday();
     notifyListeners();
     return '编辑成功';
   }
@@ -237,6 +245,13 @@ class ScheduleStore extends ChangeNotifier {
       try {
         _semester = SemesterMeta.fromJson(jsonDecode(semRaw));
       } catch (_) {}
+    }
+    final inferredRaw = preferences.getString(_inferredStartMondayKey);
+    if (inferredRaw != null) {
+      final parsed = DateTime.tryParse(inferredRaw);
+      if (parsed != null) {
+        _inferredStartMonday = DateTime(parsed.year, parsed.month, parsed.day);
+      }
     }
     final examsRaw = preferences.getString(_examsKey);
     if (examsRaw != null) {
@@ -281,7 +296,24 @@ class ScheduleStore extends ChangeNotifier {
     } else {
       await preferences.setInt(_schemaVersionKey, currentSchemaVersion);
     }
+    await _ensureInferredStartMonday();
     notifyListeners();
+  }
+
+  Future<void> _ensureInferredStartMonday({bool refresh = false}) async {
+    if (_semester != null || _inferredStartMonday != null && !refresh) return;
+    if (!_courses.any((c) => c.weeks.isNotEmpty)) return;
+    final start = inferFallbackSemester(DateTime.now(), _courses).startMonday;
+    final normalized = DateTime(start.year, start.month, start.day);
+    _inferredStartMonday = normalized;
+    final prefs = _preferences ?? await SharedPreferences.getInstance();
+    _preferences = prefs;
+    await prefs.setString(_inferredStartMondayKey, normalized.toIso8601String());
+  }
+
+  Future<void> _clearInferredStartMonday() async {
+    _inferredStartMonday = null;
+    await _preferences?.remove(_inferredStartMondayKey);
   }
 
   /// 清洗脏占位符并按 (规范化课名, 星期, 起止时间, 周次) 去重，保留教师/教室最完整的记录。
@@ -364,6 +396,7 @@ class ScheduleStore extends ChangeNotifier {
     _revision = _stamp();
     _synced.clear();
     await _persist();
+    await _ensureInferredStartMonday(refresh: true);
     notifyListeners();
     return ScheduleImportResult(
       total: parsed.length,
@@ -398,6 +431,11 @@ class ScheduleStore extends ChangeNotifier {
     _revision = _stamp();
     _synced.clear();
     await _persist();
+    if (bundle.courses.isNotEmpty && bundle.semester == null) {
+      await _ensureInferredStartMonday(refresh: true);
+    } else {
+      await _ensureInferredStartMonday();
+    }
     notifyListeners();
     return ScheduleImportResult(
       total: _courses.length,
@@ -418,6 +456,7 @@ class ScheduleStore extends ChangeNotifier {
     _cleared = true;
     _revision = _stamp();
     _synced.clear();
+    await _clearInferredStartMonday();
     await _persist();
     notifyListeners();
   }
@@ -616,6 +655,11 @@ class ScheduleStore extends ChangeNotifier {
         : hadContent
             ? '已用对端课表覆盖本地（对端修改更晚）'
             : '已同步对端课表';
+    if (remoteCleared) {
+      await _clearInferredStartMonday();
+    } else {
+      await _ensureInferredStartMonday();
+    }
     await _persist();
     notifyListeners();
     return true;
@@ -647,6 +691,7 @@ class ScheduleStore extends ChangeNotifier {
     _observe(_revision);
     _synced.clear();
     await _persist();
+    await _ensureInferredStartMonday(refresh: true);
     notifyListeners();
   }
 

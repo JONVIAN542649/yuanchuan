@@ -144,21 +144,158 @@ jobs:
           path: dist/
           retention-days: 3
 
+  apollo-headless:
+    name: 编译无头 Apollo 远控运行时
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-cppwinrt
+            mingw-w64-ucrt-x86_64-curl-winssl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nlohmann_json
+            mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-opus
+      - name: 编译 Apollo v0.4.6（编译期关闭 SUNSHINE_TRAY）
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          git -c core.autocrlf=false clone --depth 1 --branch v0.4.6 https://github.com/ClassicOldSong/Apollo.git _apollo_source
+          git -C _apollo_source submodule update --init --recursive --depth 1 --jobs 2
+          bash third_party/apollo/cursor_patch/build-windows-runtime.sh _apollo_source _apollo_candidate
+          grep -Eq '^set\(SUNSHINE_TRAY 0\)[[:space:]]*$' _apollo_source/cmake/prep/constants.cmake
+          if grep -Eq '^set\(SUNSHINE_TRAY 1\)[[:space:]]*$' _apollo_source/cmake/prep/constants.cmake; then
+            echo '::error::无头补丁未生效，constants.cmake 仍启用 SUNSHINE_TRAY'
+            exit 1
+          fi
+          grep -Fq -- '-DSUNSHINE_TRAY=0' _apollo_candidate/build/build.ninja
+      - name: 校验无头二进制并准备运行时包
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $constants = Get-Content '_apollo_source/cmake/prep/constants.cmake' -Raw
+          if ($constants -notmatch '(?m)^set\(SUNSHINE_TRAY 0\)[ \t]*\r?$' -or $constants -match '(?m)^set\(SUNSHINE_TRAY 1\)') {
+            throw 'constants.cmake 未禁用 SUNSHINE_TRAY，拒绝打包'
+          }
+          if (-not (Select-String -Path '_apollo_candidate/build/build.ninja' -SimpleMatch '-DSUNSHINE_TRAY=0' -Quiet)) {
+            throw 'build.ninja 缺少 -DSUNSHINE_TRAY=0'
+          }
+          $zips = @(Get-ChildItem '_apollo_candidate/dist/*.zip')
+          if ($zips.Count -ne 1) { throw "预期 1 个 Apollo 便携包，实际 $($zips.Count) 个" }
+          if (Test-Path '_apollo_stage') { Remove-Item '_apollo_stage' -Recurse -Force }
+          if (Test-Path '_apollo_runtime') { Remove-Item '_apollo_runtime' -Recurse -Force }
+          Expand-Archive -Path $zips[0].FullName -DestinationPath '_apollo_stage'
+          $stageRoot = (Resolve-Path '_apollo_stage').Path
+          $src = $stageRoot
+          if (!(Test-Path "$src/sunshine.exe")) {
+            $nested = @(Get-ChildItem $src -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'sunshine.exe') })
+            if ($nested.Count -ne 1) { throw '压缩包内未找到唯一的 sunshine.exe 根目录' }
+            $src = $nested[0].FullName
+          }
+          if ($src -eq $stageRoot) {
+            Move-Item -LiteralPath $stageRoot -Destination '_apollo_runtime'
+          } else {
+            Move-Item -LiteralPath $src -Destination '_apollo_runtime'
+            Remove-Item -LiteralPath $stageRoot -Recurse -Force
+          }
+          $runtimeRoot = (Resolve-Path '_apollo_runtime').Path
+          $exe = Join-Path $runtimeRoot 'sunshine.exe'
+          if ((Get-Item $exe).Length -le 0) { throw 'sunshine.exe 为空文件' }
+          foreach ($f in @('zlib1.dll', 'assets/desktop.png')) {
+            if (!(Test-Path (Join-Path $runtimeRoot $f))) { throw "运行时缺少 $f" }
+          }
+          $expected = ((Get-Content '_apollo_candidate/sunshine.exe.sha256' -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -notmatch '^[0-9a-f]{64}$' -or $actual -ne $expected) {
+            throw "sunshine.exe SHA256 与构建记录不一致：$actual != $expected"
+          }
+          $ascii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+          if ($ascii.Contains('System tray created')) { throw '二进制仍含 System tray created，非编译期无头版本' }
+          if (!$ascii.Contains('yuan-cursor-v1') -or !$ascii.Contains('actions/yuanchuan-cursor-style')) {
+            throw '二进制缺少远控光标补丁标记'
+          }
+          New-Item -ItemType Directory -Force '_apollo_headless_package' | Out-Null
+          Compress-Archive -Path '_apollo_runtime/*' -DestinationPath '_apollo_headless_package/apollo-headless-runtime.zip' -Force
+          Set-Content -Path '_apollo_headless_package/sunshine.exe.sha256' -Value "$actual  sunshine.exe" -Encoding ascii -NoNewline
+          Copy-Item '_apollo_source/cmake/prep/constants.cmake' '_apollo_headless_package/constants.cmake'
+          Copy-Item '_apollo_candidate/runtime-dlls.txt' '_apollo_headless_package/runtime-dlls.txt'
+          Copy-Item '_apollo_candidate/portable-archives.sha256' '_apollo_headless_package/portable-archives.sha256'
+      - name: 上传无头 Apollo 运行时
+        uses: actions/upload-artifact@v4
+        with:
+          name: apollo-headless-windows-x64
+          path: _apollo_headless_package/
+          if-no-files-found: error
+          retention-days: 3
+
   windows:
     name: 打包 Windows
-    needs: test
+    needs: [test, apollo-headless]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apollo-headless-windows-x64
+          path: _apollo_headless
+      - name: 解压并复核无头 Apollo 运行时
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $constants = Get-Content '_apollo_headless/constants.cmake' -Raw
+          if ($constants -notmatch '(?m)^set\(SUNSHINE_TRAY 0\)[ \t]*\r?$' -or $constants -match '(?m)^set\(SUNSHINE_TRAY 1\)') {
+            throw '无头补丁校验失败：constants.cmake 未禁用 SUNSHINE_TRAY'
+          }
+          if (Test-Path '_apollo_runtime') { Remove-Item '_apollo_runtime' -Recurse -Force }
+          Expand-Archive -Path '_apollo_headless/apollo-headless-runtime.zip' -DestinationPath '_apollo_runtime'
+          $runtimeRoot = (Resolve-Path '_apollo_runtime').Path
+          $exe = Join-Path $runtimeRoot 'sunshine.exe'
+          if (!(Test-Path $exe) -or (Get-Item $exe).Length -le 0) { throw '缺少有效的 sunshine.exe' }
+          foreach ($f in @('zlib1.dll', 'assets/desktop.png')) {
+            if (!(Test-Path (Join-Path $runtimeRoot $f))) { throw "运行时缺少 $f" }
+          }
+          $expected = ((Get-Content '_apollo_headless/sunshine.exe.sha256' -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -notmatch '^[0-9a-f]{64}$' -or $actual -ne $expected) {
+            throw "无头运行时 SHA256 与编译记录不一致：$actual != $expected"
+          }
+          $ascii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+          if ($ascii.Contains('System tray created')) { throw '运行时仍含 System tray created，拒绝打包' }
+          if (!$ascii.Contains('yuan-cursor-v1')) { throw '运行时缺少光标补丁标记，拒绝打包' }
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter build windows --release
+      - name: flutter build windows --release
+        env:
+          APOLLO_RUNTIME_DIR: ${{ github.workspace }}/_apollo_runtime
+        run: flutter build windows --release
       - name: 校验内置远控文件
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $dir = "build/windows/x64/runner/Release/remote"
           foreach ($file in "sunshine.exe","zlib1.dll","assets/desktop.png") {
             if (!(Test-Path "$dir/$file")) { throw "缺少 $file" }
@@ -166,6 +303,14 @@ jobs:
           if ((Test-Path "third_party/libsodium/windows/x64/libsodium.dll") -and !(Test-Path "build/windows/x64/runner/Release/libsodium.dll")) {
             throw "缺少 libsodium.dll"
           }
+          $expected = ((Get-Content '_apollo_headless/sunshine.exe.sha256' -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $bundled = (Get-FileHash "$dir/sunshine.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $compiled = (Get-FileHash '_apollo_runtime/sunshine.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($bundled -ne $expected -or $bundled -ne $compiled) {
+            throw "打包的 remote/sunshine.exe 不是本次编译的无头二进制：$bundled != $expected"
+          }
+          $ascii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("$dir/sunshine.exe"))
+          if ($ascii.Contains('System tray created')) { throw '打包的 remote/sunshine.exe 仍包含托盘初始化代码' }
       - uses: actions/upload-artifact@v4
         with:
           name: 原传-Windows

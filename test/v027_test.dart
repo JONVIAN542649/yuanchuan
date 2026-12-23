@@ -128,7 +128,10 @@ void main() {
           body: SizedBox(
             width: 900,
             height: 700,
-            child: SchedulePage(appState: app),
+            child: SchedulePage(
+              appState: app,
+              now: () => DateTime(2026, 9, 2, 10),
+            ),
           ),
         ),
       ));

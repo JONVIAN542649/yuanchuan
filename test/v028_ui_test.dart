@@ -39,9 +39,53 @@ void main() {
       await tester.pumpAndSettle();
 
       void expectRightAligned() {
-        final inputBox =
-            tester.getRect(find.byKey(const ValueKey('any-input-box')));
-        final pill = tester.getRect(
+        final inputBoxFinder =
+            find.byKey(const ValueKey('any-input-box'));
+        final inputBox = tester.getRect(inputBoxFinder);
+        final bottomStrip =
+            tester.getRect(find.byKey(const ValueKey('any-bottom-strip')));
+        final cardVisual = tester.getRect(
+          find
+              .descendant(
+                of: inputBoxFinder,
+                matching: find.byType(DecoratedBox),
+              )
+              .first,
+        );
+        final pillFinder = find
+            .ancestor(
+              of: find.textContaining('选择模型'),
+              matching: find.byType(TextButton),
+            )
+            .first;
+        final pill = tester.getRect(pillFinder);
+
+        // 底条与输入卡片同宽、左右边界一致。
+        expect(bottomStrip.width, closeTo(inputBox.width, 0.5));
+        expect(bottomStrip.left, closeTo(inputBox.left, 0.5));
+        // 模型胶囊右缘与输入卡片视觉右缘精确对齐（差值 < 0.5 逻辑像素）。
+        expect((pill.right - cardVisual.right).abs(), closeTo(0, 0.5));
+      }
+
+      // 助理模式：底条左组（访问胶囊）靠左，模型胶囊贴输入框右边缘。
+      for (final width in const [1200.0, 1440.0, 900.0]) {
+        tester.view.physicalSize = Size(width, 800);
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('回退'), findsNothing);
+        expectRightAligned();
+        expect(tester.takeException(), isNull);
+      }
+
+      // 工作模式：[↩ 回退 + modelPill] 同样贴输入框右边缘，回退与胶囊顺序/间距不变。
+      await tester.tap(find.byTooltip('切到工作模式'));
+      await tester.pumpAndSettle();
+      expect(find.text('回退'), findsOneWidget);
+      for (final width in const [1200.0, 1440.0, 900.0]) {
+        tester.view.physicalSize = Size(width, 800);
+        await tester.pumpAndSettle();
+        expectRightAligned();
+        final rewindRect = tester.getRect(find.byTooltip('回退'));
+        final pillRect = tester.getRect(
           find
               .ancestor(
                 of: find.textContaining('选择模型'),
@@ -49,20 +93,10 @@ void main() {
               )
               .first,
         );
-        expect((inputBox.right - pill.right).abs(), lessThanOrEqualTo(16));
-        expect((inputBox.right - pill.right).abs(), greaterThanOrEqualTo(0));
+        expect(rewindRect.left, lessThan(pillRect.left));
+        expect(pillRect.left - rewindRect.right, closeTo(6, 0.5));
+        expect(tester.takeException(), isNull);
       }
-
-      // 助理模式：底条左组（访问胶囊）靠左，模型胶囊贴输入框右边缘。
-      expect(find.byTooltip('回退'), findsNothing);
-      expectRightAligned();
-
-      // 工作模式：[↩ 回退 + modelPill] 同样贴输入框右边缘。
-      await tester.tap(find.byTooltip('切到工作模式'));
-      await tester.pumpAndSettle();
-      expect(find.text('回退'), findsOneWidget);
-      expectRightAligned();
-      expect(tester.takeException(), isNull);
     });
   });
 

@@ -654,6 +654,95 @@ class _AiAssistantPageState extends State<AiAssistantPage>
 
   String _shownPrefix = '';
 
+  String? _mirrorChunkKey;
+  String _mirrorPrefix = '';
+  final List<StreamingChunk> _mirrorChunks = [];
+  bool? _mirrorThoughtExpanded;
+
+  void _syncMirrorKey(String sessionId, String turnId) {
+    final key = '$sessionId/$turnId';
+    if (_mirrorChunkKey == key) return;
+    _mirrorChunkKey = key;
+    _mirrorPrefix = '';
+    _mirrorChunks.clear();
+    _mirrorThoughtExpanded = null;
+  }
+
+  Widget _mirrorReasoning(
+    String thought,
+    bool thinkingActive,
+    String sessionId,
+    String turnId,
+  ) {
+    _syncMirrorKey(sessionId, turnId);
+    final expanded = _mirrorThoughtExpanded ?? thinkingActive;
+    return ThinkingStreamCard(
+      key: const ValueKey('mirror-active-thought'),
+      title: thinkingActive ? '思考中' : '思考过程',
+      leading: _InfinityMark(animated: thinkingActive),
+      expanded: expanded,
+      active: false,
+      textStyle: TextStyle(color: context.subtle, fontSize: 13, height: 1.5),
+      staticText: thought,
+      onToggle: () {
+        setState(() => _mirrorThoughtExpanded = !expanded);
+      },
+    );
+  }
+
+  Widget _mirrorAnswerText(
+    String cleanText,
+    String sessionId,
+    String turnId,
+  ) {
+    _syncMirrorKey(sessionId, turnId);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    _compactChunks(_mirrorChunks, (s) => _mirrorPrefix += s, nowMs);
+    final buffer = StringBuffer(_mirrorPrefix);
+    for (final chunk in _mirrorChunks) {
+      buffer.write(chunk.text);
+    }
+    final shown = buffer.toString();
+    if (cleanText.startsWith(shown)) {
+      final next = cleanText.substring(shown.length);
+      if (next.isNotEmpty) {
+        _mirrorChunks.add(
+          StreamingChunk(id: ++_chunkSeq, text: next, createdAtMs: nowMs),
+        );
+      }
+    } else {
+      var keep = 0;
+      final limit = cleanText.length < shown.length
+          ? cleanText.length
+          : shown.length;
+      while (keep < limit &&
+          cleanText.codeUnitAt(keep) == shown.codeUnitAt(keep)) {
+        keep++;
+      }
+      if (keep > 0 &&
+          keep < cleanText.length &&
+          (cleanText.codeUnitAt(keep) & 0xfc00) == 0xdc00) {
+        keep--;
+      }
+      _mirrorPrefix = cleanText.substring(0, keep);
+      _mirrorChunks.clear();
+      final rest = cleanText.substring(keep);
+      if (rest.isNotEmpty) {
+        _mirrorChunks.add(
+          StreamingChunk(id: ++_chunkSeq, text: rest, createdAtMs: nowMs),
+        );
+      }
+    }
+    if (cleanText.isEmpty) return const SizedBox.shrink();
+    return StreamingFadeText(
+      prefix: _mirrorPrefix,
+      chunks: List.of(_mirrorChunks),
+      active: true,
+      showCursorDot: true,
+      style: const TextStyle(height: 1.5),
+    );
+  }
+
   Widget _reasoning(String text, bool active, [String? id, int ms = 0]) {
     final isLive = active && id == null;
     final expanded = isLive
@@ -1948,16 +2037,22 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                                           for (final event in live.tools)
                                             _toolCard(event),
                                           if (live.thought.isNotEmpty)
-                                            _reasoning(
+                                            _mirrorReasoning(
                                               readableThought(
                                                 live.thought.toString(),
                                               ),
-                                              true,
-                                              null,
-                                              0,
+                                              live.answer.isEmpty,
+                                              sessionId,
+                                              live.turnId,
                                             ),
                                           if (live.answer.isNotEmpty)
-                                            Text(parseQuickReplies(live.answer.toString()).cleanText),
+                                            _mirrorAnswerText(
+                                              parseQuickReplies(
+                                                live.answer.toString(),
+                                              ).cleanText,
+                                              sessionId,
+                                              live.turnId,
+                                            ),
                                         ],
                                         if (_busy &&
                                             _busySessionId == sessionId)
@@ -2493,7 +2588,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                         ),
                         Padding(
                           key: const ValueKey('any-bottom-strip'),
-                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
                           child: Row(
                             children: [
                               Expanded(

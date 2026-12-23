@@ -46,15 +46,49 @@ class _SchedulePageState extends State<SchedulePage> {
   ScheduleStore get store => app.scheduleStore;
   DateTime _now() => widget.now?.call() ?? DateTime.now();
   SemesterMeta? get _effectiveSemester {
-    if (store.semester != null) return store.semester;
+    final saved = store.semester;
+    if (saved != null) return saved;
     if (!store.courses.any((c) => c.weeks.isNotEmpty)) return null;
     final inferred = inferFallbackSemester(_now(), store.courses);
-    final inferredWeek =
-        defaultDisplayWeek(_now(), inferred.startMonday, inferred.totalWeeks);
-    final maxCourseWeek = store.courses
-        .expand((c) => c.weeks)
-        .fold<int>(0, (a, b) => b > a ? b : a);
-    return maxCourseWeek >= inferredWeek ? inferred : null;
+    final cachedStart = store.inferredSemesterStartMonday;
+    if (cachedStart != null) {
+      final now = _now();
+      final today = DateTime(now.year, now.month, now.day);
+      // 缓存锚点只在同一个学期的合理区间内复用，跨到下一学期时重新按日期推算，
+      // 避免过期锚点把「本周」钳到第 1 周或最后一周末尾。
+      final minDay = cachedStart.subtract(const Duration(days: 14));
+      final maxDay = cachedStart
+          .add(Duration(days: (inferred.totalWeeks + 4) * 7));
+      if (!today.isBefore(minDay) && !today.isAfter(maxDay)) {
+        return SemesterMeta(
+          name: inferred.name,
+          startMonday: cachedStart,
+          totalWeeks: inferred.totalWeeks,
+        );
+      }
+    }
+    return inferred;
+  }
+
+  /// 按日期公式算出的「本周」周次（不含周日 20:00 提前预览偏移）。
+  int? get _currentWeek {
+    final sem = _effectiveSemester;
+    if (sem == null) return null;
+    return currentTeachingWeek(_now(), sem.startMonday, sem.totalWeeks);
+  }
+
+  void _backToCurrentWeek() {
+    final sem = _effectiveSemester;
+    if (sem == null) return;
+    final now = _now();
+    final current = currentTeachingWeek(now, sem.startMonday, sem.totalWeeks);
+    final defaultWeek =
+        defaultDisplayWeek(now, sem.startMonday, sem.totalWeeks);
+    setState(() {
+      // 非预览时段置回 null，让后续跨周自动跟随「本周」；周日 20:00 预览时段
+      // 显式锁定到按日期算出的「本周」，确保点一次就离开下周预览。
+      _selectedWeek = current == defaultWeek ? null : current;
+    });
   }
 
   Future<void> _import() async {
@@ -321,20 +355,24 @@ class _SchedulePageState extends State<SchedulePage> {
 
   int? get _week {
     final sem = _effectiveSemester;
+    final total = sem == null ? 60 : (sem.totalWeeks < 1 ? 1 : sem.totalWeeks);
     final defaultWeek = sem != null
-        ? defaultDisplayWeek(_now(), sem.startMonday, sem.totalWeeks)
-        : store.courses.any((c) => c.weeks.isNotEmpty)
-            ? 1
-            : null;
-    return (_selectedWeek ?? defaultWeek)?.clamp(1, sem?.totalWeeks ?? 60);
+        ? defaultDisplayWeek(_now(), sem.startMonday, total)
+        : null;
+    return (_selectedWeek ?? defaultWeek)?.clamp(1, total);
   }
 
   String _weekLabel(int week) {
-    final start = _effectiveSemester?.startMonday;
-    if (start == null) return '第 $week 周';
+    final sem = _effectiveSemester;
+    final start = sem?.startMonday;
+    if (sem == null || start == null) return '第 $week 周';
     final mon = start.add(Duration(days: (week - 1) * 7));
     final sun = mon.add(const Duration(days: 6));
-    return '第 $week 周 · ${mon.month}/${mon.day}–${sun.month}/${sun.day}';
+    final range = '${mon.month}/${mon.day}–${sun.month}/${sun.day}';
+    if (week == currentTeachingWeek(_now(), start, sem.totalWeeks)) {
+      return '第 $week 周（本周）· $range';
+    }
+    return '第 $week 周 · $range';
   }
 
   Widget _tabBar(BuildContext context) {
@@ -391,11 +429,7 @@ class _SchedulePageState extends State<SchedulePage> {
                                         children: [
                                           Text(
                                               sem != null &&
-                                                      defaultDisplayWeek(
-                                                              _now(),
-                                                              sem.startMonday,
-                                                              count) ==
-                                                          week
+                                                      week == _currentWeek
                                                   ? '第 $week 周 · 本周'
                                                   : '第 $week 周',
                                               style: TextStyle(
@@ -428,9 +462,23 @@ class _SchedulePageState extends State<SchedulePage> {
 
   List<Widget> _actions(BuildContext context) {
     final sem = store.semester;
+    final week = _week;
+    final currentWeek = _currentWeek;
     final hasOverview = sem != null ||
         store.thisWeek.any((c) => c.credits > 0 || c.weeks.isNotEmpty);
     return [
+      if (week != null && currentWeek != null && week != currentWeek)
+        Tooltip(
+          message: '回到本周',
+          child: TextButton(
+            onPressed: _backToCurrentWeek,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            child: const Text('回到本周'),
+          ),
+        ),
       PopupMenuButton<int>(
         tooltip: '更多',
         enabled: !_importing,
@@ -558,13 +606,13 @@ class _SchedulePageState extends State<SchedulePage> {
     final practice = practicesForWeek(store.practices, week);
     final filtered = coursesForWeek(all, week ?? 1, store.periods);
     final now = _now();
+    final currentWeek = _currentWeek;
     return [
-      if (sem != null && _selectedWeek != null)
-        SliverToBoxAdapter(
-            child: TextButton(
-                onPressed: () => setState(() => _selectedWeek = null),
-                child: const Text('回到本周')))
-      else if (sem != null && now.weekday == DateTime.sunday && now.hour >= 20)
+      if (sem != null &&
+          currentWeek != null &&
+          now.weekday == DateTime.sunday &&
+          now.hour >= 20 &&
+          week != currentWeek)
         const SliverToBoxAdapter(child: Center(child: Text('已提前预览下周'))),
       if (week != null && filtered.isEmpty)
         SliverToBoxAdapter(

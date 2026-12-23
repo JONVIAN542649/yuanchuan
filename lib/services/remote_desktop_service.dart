@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'dart:ffi';
 
+import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -12,7 +13,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:win32/win32.dart' as win;
 
 import 'remote_cursor.dart';
-import 'update_service.dart';
 
 class RemoteDesktopService extends ChangeNotifier {
   RemoteDesktopService._();
@@ -33,6 +33,7 @@ class RemoteDesktopService extends ChangeNotifier {
   bool _prefsLoaded = false;
 
   Process? _process;
+  Process? _credsProcess;
   int _job = 0;
   bool busy = false;
   bool get running => _process != null && !busy && allowedDevice != null;
@@ -109,21 +110,98 @@ class RemoteDesktopService extends ChangeNotifier {
 
   // Win64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, LimitFlags at offset 16.
   // Closing the last job handle also stops Apollo on app crash or update.
-  void _attach(Process child) {
+  int _createJob(Process child) {
     final handle = win.OpenProcess(0x0101, 0, child.pid);
     final limits = calloc<Uint32>(36);
+    final job = win.CreateJobObject(nullptr, nullptr);
     try {
-      _job = win.CreateJobObject(nullptr, nullptr);
       limits[4] = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-      if (_job == 0 ||
+      if (job == 0 ||
           handle == 0 ||
-          win.SetInformationJobObject(_job, 9, limits, 144) == 0 ||
-          win.AssignProcessToJobObject(_job, handle) == 0) {
+          win.SetInformationJobObject(job, 9, limits, 144) == 0 ||
+          win.AssignProcessToJobObject(job, handle) == 0) {
         throw StateError('无法绑定远控进程，已停止');
       }
+      return job;
+    } catch (_) {
+      if (job != 0) win.CloseHandle(job);
+      rethrow;
     } finally {
       calloc.free(limits);
       if (handle != 0) win.CloseHandle(handle);
+    }
+  }
+
+  void _attach(Process child) {
+    _job = _createJob(child);
+  }
+
+  @visibleForTesting
+  bool get hasCredsProcess => _credsProcess != null;
+
+  static Future<List<int>> _readProcessBytes(Stream<List<int>> stream) async {
+    final bytes = <int>[];
+    try {
+      await for (final chunk in stream) {
+        bytes.addAll(chunk);
+      }
+    } catch (_) {
+      // 进程被终止时管道可能提前断开，保留已读到的字节。
+    }
+    return bytes;
+  }
+
+  /// 执行 `--creds` 初始化：独立追踪进程句柄，支持超时强杀与 stop() 取消。
+  @visibleForTesting
+  Future<ProcessResult> runCredsSetup(
+    String executable,
+    List<String> arguments, {
+    required String workingDirectory,
+    Map<String, String>? environment,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final process = await Process.start(
+      executable,
+      arguments,
+      environment: environment,
+      workingDirectory: workingDirectory,
+    );
+    _credsProcess = process;
+    var jobHandle = 0;
+    try {
+      if (Platform.isWindows) {
+        jobHandle = _createJob(process);
+      }
+      final stdoutFuture = _readProcessBytes(process.stdout);
+      final stderrFuture = _readProcessBytes(process.stderr);
+      final exitCode = await process.exitCode.timeout(
+        timeout,
+        onTimeout: () {
+          process.kill();
+          throw TimeoutException('初始化内置远控超时', timeout);
+        },
+      );
+      // 即使 --creds 拉起了继承管道句柄的子进程，也不让读取永久挂起。
+      final out = await stdoutFuture.timeout(
+        const Duration(milliseconds: 1500),
+        onTimeout: () => <int>[],
+      );
+      final err = await stderrFuture.timeout(
+        const Duration(milliseconds: 1500),
+        onTimeout: () => <int>[],
+      );
+      return ProcessResult(process.pid, exitCode, out, err);
+    } catch (_) {
+      process.kill();
+      rethrow;
+    } finally {
+      if (identical(_credsProcess, process)) {
+        _credsProcess = null;
+      }
+      // Job 带 KILL_ON_JOB_CLOSE：若进程尚未完全退出，关闭句柄会兜底回收。
+      if (jobHandle != 0) {
+        win.CloseHandle(jobHandle);
+      }
     }
   }
 
@@ -140,7 +218,7 @@ class RemoteDesktopService extends ChangeNotifier {
         'origin_web_ui_allowed = pc',
         'address_family = ipv4',
         'upnp = disabled',
-        // Apollo v0.4.6 ignores system_tray. This hides only tray controls.
+        // 新运行时编译期已关闭 SUNSHINE_TRAY；此项兼容本地旧运行时。
         'hide_tray_controls = enabled',
         // 同理，不要弹"有新预发布版本"这种带着 Sunshine/Apollo 字样的提示。
         'notify_pre_releases = disabled',
@@ -245,12 +323,15 @@ class RemoteDesktopService extends ChangeNotifier {
     _generation++;
     _trayTimer?.cancel();
     _trayTimer = null;
+    final creds = _credsProcess;
+    _credsProcess = null;
     final child = _process;
     _process = null;
     allowedDevice = null;
     _password = '';
     if (_job != 0) win.CloseHandle(_job);
     _job = 0;
+    creds?.kill();
     child?.kill();
     notifyListeners();
   }
@@ -285,39 +366,14 @@ class RemoteDesktopService extends ChangeNotifier {
       await Directory(config).create(recursive: true);
       // Keep credentials and pairing state out of the installation directory.
       final exeSource = File(p.join(source.path, 'sunshine.exe'));
-      final dllSource = File(p.join(source.path, 'zlib1.dll'));
-      final exeStat = await exeSource.stat();
-      final dllStat = await dllSource.stat();
       // 强制核对内置组件是否带光标外观补丁：没有补丁就直说，不让菜单白藏。
       final sourcePatched = await hasCursorPatchMarker(exeSource.path);
       cursorAppearanceSupported = sourcePatched;
       cursorAppearanceReason =
           sourcePatched ? '内置组件已包含光标外观补丁' : '内置组件缺少光标外观补丁，请用完整安装包覆盖安装';
-      final stamp =
-          '$appVersion:${exeStat.size}:${exeStat.modified.millisecondsSinceEpoch}:${dllStat.size}';
-      final stampFile = File(p.join(dir, '.runtime_stamp'));
+      await syncRuntimeCache(source, Directory(dir));
+      if (generation != _generation) return;
       final exe = p.join(dir, 'sunshine.exe');
-      final upToDate = await stampFile.exists() &&
-          await stampFile.readAsString() == stamp &&
-          await File(exe).exists() &&
-          await hasCursorPatchMarker(exe) &&
-          await File(p.join(dir, 'zlib1.dll')).exists() &&
-          await File(p.join(dir, 'assets', 'desktop.png')).exists();
-      if (!upToDate) {
-        await for (final entry
-            in source.list(recursive: true, followLinks: false)) {
-          if (entry is! File) continue;
-          final path = p.relative(entry.path, from: source.path);
-          if (!['sunshine.exe', 'zlib1.dll'].contains(path) &&
-              p.split(path).first != 'assets') {
-            continue;
-          }
-          final target = File(p.join(dir, path));
-          await target.parent.create(recursive: true);
-          await entry.copy(target.path);
-        }
-        await stampFile.writeAsString(stamp);
-      }
       final state = File(p.join(config, 'yuan_state.json'));
       if (await state.exists()) await state.delete();
       await File(p.join(config, 'sunshine.conf'))
@@ -338,16 +394,21 @@ class RemoteDesktopService extends ChangeNotifier {
       _password = base64Url.encode(
         List.generate(30, (_) => random.nextInt(256)),
       );
-      final setup = await Process.run(
+      final setup = await runCredsSetup(
         exe,
         ['--creds', 'yuan', _password],
         environment: _apolloEnvironment,
         workingDirectory: dir,
-        stdoutEncoding: null,
-        stderrEncoding: null,
-      ).timeout(const Duration(seconds: 15));
+      );
+      if (generation != _generation) return;
       if (setup.exitCode != 0 || !await state.exists()) {
-        throw StateError('初始化内置远控失败');
+        if (setup.stderr is List<int>) {
+          debugPrint(
+            'Apollo --creds 退出码 ${setup.exitCode}：'
+            '${utf8.decode(setup.stderr as List<int>, allowMalformed: true)}',
+          );
+        }
+        throw StateError('初始化内置远控失败（退出码 ${setup.exitCode}）');
       }
       if (generation != _generation) return;
       final child = await Process.start(
@@ -382,7 +443,13 @@ class RemoteDesktopService extends ChangeNotifier {
       }
       throw StateError('启动超时，请检查显示器与显卡驱动');
     } catch (e) {
-      error = e is StateError ? e.message : '无法启动内置远控，请检查文件和目录权限';
+      if (generation != _generation) return;
+      debugPrint('远控启动失败：$e');
+      error = e is StateError
+          ? e.message
+          : e is TimeoutException
+              ? '初始化内置远控超时，请稍后重试'
+              : '无法启动内置远控，请检查文件和目录权限';
       stop();
     } finally {
       busy = false;
@@ -502,6 +569,164 @@ class RemoteDesktopService extends ChangeNotifier {
     } finally {
       client.close(force: true);
     }
+  }
+
+  static Future<List<File>> _runtimeSourceFiles(Directory sourceDir) async {
+    if (!await File(p.join(sourceDir.path, 'sunshine.exe')).exists()) {
+      throw StateError('内置远控目录缺少 sunshine.exe');
+    }
+    final files = <File>[];
+    await for (final entry
+        in sourceDir.list(recursive: true, followLinks: false)) {
+      if (entry is! File) continue;
+      final parts = p.split(p.relative(entry.path, from: sourceDir.path));
+      final rel = parts.join('/');
+      if (rel == 'sunshine.exe' ||
+          (parts.length == 1 && rel.toLowerCase().endsWith('.dll')) ||
+          parts.first == 'assets') {
+        files.add(entry);
+      }
+    }
+    files.sort((a, b) {
+      final ra =
+          p.relative(a.path, from: sourceDir.path).replaceAll('\\', '/');
+      final rb =
+          p.relative(b.path, from: sourceDir.path).replaceAll('\\', '/');
+      return ra.compareTo(rb);
+    });
+    return files;
+  }
+
+  static Future<String> _stampForFiles(
+      List<File> files, Directory sourceDir) async {
+    final buffer = StringBuffer('apollo-headless-runtime-v2\n');
+    for (final file in files) {
+      final rel =
+          p.relative(file.path, from: sourceDir.path).replaceAll('\\', '/');
+      final digest = await sha256.bind(file.openRead()).first;
+      buffer.writeln('$rel:$digest');
+    }
+    return sha256.convert(utf8.encode(buffer.toString())).toString();
+  }
+
+  /// 按打包源文件的实际字节内容计算指纹，与 app 版本号、mtime、大小无关。
+  @visibleForTesting
+  static Future<String> computeRuntimeStamp(Directory sourceDir) async {
+    final files = await _runtimeSourceFiles(sourceDir);
+    return _stampForFiles(files, sourceDir);
+  }
+
+  /// 把内置运行时同步到可写缓存目录。先写临时文件、改名让位旧文件再落位，
+  /// 不在原文件上直接覆盖；任何一步失败都回滚且不写 stamp，下次启动重试。
+  @visibleForTesting
+  static Future<void> syncRuntimeCache(
+    Directory sourceDir,
+    Directory targetDir, {
+    bool checkCursorPatch = true,
+  }) async {
+    final files = await _runtimeSourceFiles(sourceDir);
+    final stamp = await _stampForFiles(files, sourceDir);
+    final stampFile = File(p.join(targetDir.path, '.runtime_stamp'));
+    final targetExe = File(p.join(targetDir.path, 'sunshine.exe'));
+    String targetPath(File src) =>
+        p.join(targetDir.path, p.relative(src.path, from: sourceDir.path));
+
+    var upToDate = await stampFile.exists() &&
+        await stampFile.readAsString() == stamp &&
+        await targetExe.exists();
+    if (upToDate) {
+      for (final src in files) {
+        if (!await File(targetPath(src)).exists()) {
+          upToDate = false;
+          break;
+        }
+      }
+    }
+    if (upToDate && checkCursorPatch) {
+      upToDate = await hasCursorPatchMarker(targetExe.path);
+    }
+    if (upToDate) return;
+
+    await targetDir.create(recursive: true);
+    final token = '${pid}_${DateTime.now().microsecondsSinceEpoch}';
+    final staged = <String, String>{};
+    final backups = <String, String>{};
+    final installed = <String>[];
+
+    void cleanupTemps() {
+      for (final tmp in staged.values) {
+        try {
+          if (File(tmp).existsSync()) File(tmp).deleteSync();
+        } catch (_) {}
+      }
+    }
+
+    void rollback() {
+      for (final dest in installed.reversed) {
+        try {
+          if (File(dest).existsSync()) File(dest).deleteSync();
+        } catch (_) {}
+      }
+      for (final entry in backups.entries.toList().reversed) {
+        try {
+          if (File(entry.value).existsSync()) {
+            File(entry.value).renameSync(entry.key);
+          }
+        } catch (_) {}
+      }
+      cleanupTemps();
+    }
+
+    try {
+      for (final src in files) {
+        final dest = targetPath(src);
+        await Directory(p.dirname(dest)).create(recursive: true);
+        final tmp = '$dest.yc-tmp-$token';
+        await src.copy(tmp);
+        staged[dest] = tmp;
+      }
+      final tmpStamp = '${stampFile.path}.yc-tmp-$token';
+      await File(tmpStamp).writeAsString(stamp, flush: true);
+      staged[stampFile.path] = tmpStamp;
+
+      // Windows 允许给正在运行的 exe/dll 改名；若被独占锁拒绝则整体回滚。
+      for (final dest in staged.keys) {
+        final target = File(dest);
+        if (!await target.exists()) continue;
+        final bak = '$dest.yc-bak-$token';
+        try {
+          await target.rename(bak);
+        } on FileSystemException catch (error) {
+          throw StateError(
+            '无法替换 ${p.basename(dest)}（旧远控进程可能仍被占用，下次启动将重试）：'
+            '${error.osError?.message ?? error.message}',
+          );
+        }
+        backups[dest] = bak;
+      }
+
+      for (final entry in staged.entries) {
+        await File(entry.value).rename(entry.key);
+        installed.add(entry.key);
+      }
+    } catch (e) {
+      rollback();
+      debugPrint('同步 Apollo 运行时到 ${targetDir.path} 失败（已回滚，下次重试）：$e');
+      if (e is StateError) rethrow;
+      throw StateError('更新内置远控运行时失败：$e');
+    }
+
+    // 清理改名留下的旧文件及历史残留（仍在被占用的下次再清）。
+    try {
+      await for (final entity
+          in targetDir.list(recursive: true, followLinks: false)) {
+        if (entity is File && entity.path.contains('.yc-bak-')) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
   }
 
   /// 在二进制里找补丁端点标记（ASCII），决定「光标外观」能力是否可用。
