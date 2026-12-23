@@ -32,7 +32,7 @@ import 'streaming_text.dart';
 /// Bug 4 三态意图优先滚动状态机：
 /// - [followingBottom]: 处于底部，新内容到达时自动跟随；
 /// - [userScrolledUp]: 用户主动向上滚/滑（哪怕 1px），立即解绑，严禁自动回吸；
-/// - [explicitResume]: 用户显式点击「回到底部」或手动滚回 <= 16px，动画完成后切回 [followingBottom]。
+/// - [explicitResume]: 用户显式点击「回到底部」触发的回底动画态；动画期间出现上移立即转 [userScrolledUp]，真正落到最底部（<= 0.5px）才切回 [followingBottom]。
 enum _ScrollFollowState { followingBottom, userScrolledUp, explicitResume }
 
 /// 独立「Any」页面（双端统一）：
@@ -985,6 +985,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     super.initState();
     widget.appState.addListener(_devicesChanged);
     widget.appState.anyLive.addListener(_mirrorChanged);
+    _config.addListener(_syncModeFromConfig);
     WidgetsBinding.instance.addObserver(this);
     _foreground =
         (WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed) ==
@@ -1016,6 +1017,7 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     _modeDebounce?.cancel();
     widget.appState.removeListener(_devicesChanged);
     widget.appState.anyLive.removeListener(_mirrorChanged);
+    _config.removeListener(_syncModeFromConfig);
     WidgetsBinding.instance.removeObserver(this);
     _stopSync();
     _cancel?.stop();
@@ -1182,6 +1184,16 @@ class _AiAssistantPageState extends State<AiAssistantPage>
               SnackBar(content: Text('添加附件失败（${item.name}）：$error')));
         }
       }
+    }
+  }
+
+  /// 离开页面再回来时 State 可能被销毁重建，config 里持久化的模式才是
+  /// 准绳：config 变化后若与本页 _workMode 分歧、且没有本页发起的待确认
+  /// 切换，就以 config 为准调 _switchMode 同步过来（14 状态记忆）。
+  void _syncModeFromConfig() {
+    if (!mounted || _pendingAckEpoch != null) return;
+    if (_config.workMode != _workMode) {
+      unawaited(_switchMode(_config.workMode));
     }
   }
 
@@ -1711,21 +1723,24 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     final p = _chatScroll.position;
     final previous = _lastOffset;
     _lastOffset = p.pixels;
+    // reverse: true 模式下 pixels == 0 处于最底部，增大表示向上翻看历史。
     if (_scrollState == _ScrollFollowState.explicitResume) {
-      if (p.pixels <= 1.0) {
+      // 「回到底部」动画期间只要出现上移（哪怕 1px）就立刻让位给用户，
+      // 不把动画跑完硬切回跟随；真正落到最底部（<= 0.5px）才恢复跟随。
+      if (previous != null && p.pixels > previous + 0.5) {
+        _scrollState = _ScrollFollowState.userScrolledUp;
+      } else if (p.pixels <= 0.5) {
         _scrollState = _ScrollFollowState.followingBottom;
         _showJumpBottom.value = false;
       }
-      return;
-    }
-    // reverse: true 模式下 pixels == 0 处于最底部，增大表示向上翻看历史。
-    // 任意 > 0.5px 的上滑立即脱离贴底锁定，绝不在 40px 内暴力回吸。
-    if (p.pixels > (previous ?? 0.0) + 0.5) {
+    } else if (p.pixels > (previous ?? 0.0) + 0.5) {
+      // 任意 > 0.5px 的上滑立即脱离贴底锁定，绝不暴力回吸。
       _scrollState = _ScrollFollowState.userScrolledUp;
     } else if (_scrollState == _ScrollFollowState.userScrolledUp &&
         previous != null &&
         p.pixels < previous &&
-        p.pixels <= 16.0) {
+        p.pixels <= 0.5) {
+      // 恢复跟随必须回最底部：离底超过 0.5px 一律不算回底。
       _scrollState = _ScrollFollowState.followingBottom;
     }
     final shouldShow =
@@ -1747,7 +1762,12 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       curve: Curves.easeOutCubic,
     );
     if (mounted) {
-      _scrollState = _ScrollFollowState.followingBottom;
+      // 动画结束时只有真在最底部（<= 0.5px）才算跟随；被用户中途上滑
+      // 打断时停在 userScrolledUp，不许动画一完就硬切回跟随。
+      _scrollState = _chatScroll.hasClients &&
+              _chatScroll.position.pixels <= 0.5
+          ? _ScrollFollowState.followingBottom
+          : _ScrollFollowState.userScrolledUp;
       _lastOffset = _chatScroll.hasClients ? _chatScroll.position.pixels : 0;
     }
   }
@@ -2755,7 +2775,8 @@ class _QuickRepliesState extends State<_QuickReplies> {
             backgroundColor: ink.withValues(alpha: checked ? .12 : .025),
             side: BorderSide(color: ink.withValues(alpha: checked ? .5 : .18)),
             shape: const StadiumBorder(),
-            padding: const EdgeInsets.symmetric(horizontal: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 13),
+            minimumSize: const Size(0, 52),
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             if (checked) const Icon(Icons.check, size: 16),
@@ -2774,22 +2795,28 @@ class _QuickRepliesState extends State<_QuickReplies> {
               offset: Offset(0, 8 * (1 - kMotionCurve.transform(t))),
               child: child)),
       child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             if (block.prompt.isNotEmpty) Text(block.prompt),
-            Wrap(spacing: 8, children: [
+            Wrap(spacing: 16, runSpacing: 16, children: [
               for (final o in block.options)
                 pill(o.label, selected.contains(o.id), () {
                   if (!widget.enabled || sent) return;
                   if (o.allowCustomInput) return widget.focus();
                   setState(() {
-                    if (!selected.add(o.id)) selected.remove(o.id);
+                    // 两段式：点选只改选中集，单选替换、多选切换；
+                    // 点「发送所选」才真正发送（单选不再点击即发送）。
+                    if (block.multiSelect) {
+                      if (!selected.add(o.id)) selected.remove(o.id);
+                    } else {
+                      selected
+                        ..clear()
+                        ..add(o.id);
+                    }
                   });
-                  if (!block.multiSelect) submit();
                 }),
-              if (block.multiSelect)
-                pill('发送所选', false, selected.isEmpty ? null : submit),
+              pill('发送所选', false, selected.isEmpty ? null : submit),
             ]),
           ])),
     );

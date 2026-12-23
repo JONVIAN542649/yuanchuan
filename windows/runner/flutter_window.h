@@ -14,10 +14,11 @@
 
 #include "win32_window.h"
 
-// A window that hosts a Flutter view, plus the tray icon, the global
-// screenshot hotkey and the mouse side-button hook. All of these live on the
-// main UI thread: Dart isolates are not pinned to an OS thread, so creating
-// windows / hooks inside an isolate made the tray vanish and hotkeys flaky.
+// A window that hosts a Flutter view, plus the tray icon and the global
+// screenshot hotkey (keyboard RegisterHotKey only; the mouse side-button
+// hook was removed entirely). All of these live on the main UI thread:
+// Dart isolates are not pinned to an OS thread, so creating windows /
+// hooks inside an isolate made the tray vanish and hotkeys flaky.
 class FlutterWindow : public Win32Window {
  public:
   explicit FlutterWindow(const flutter::DartProject& project);
@@ -51,7 +52,6 @@ class FlutterWindow : public Win32Window {
   UINT activate_msg_ = 0;
   bool wts_registered_ = false;
   bool suppress_next_clipboard_ = false;
-  DWORD vault_clipboard_seq_ = 0;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import '../services/netdisk/common.dart' show parseShareLink;
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chat_models.dart';
@@ -81,6 +82,39 @@ class _DesktopShellState extends State<DesktopShell> {
       _pane = _Pane.plugins;
       _pluginViewId = id;
     });
+    unawaited(_savePaneState());
+  }
+
+  void _closePluginView() {
+    setState(() => _pluginViewId = null);
+    unawaited(_savePaneState());
+  }
+
+  /// 记住离开时的面板与打开的插件，回来 / 重启后原样恢复（14 状态记忆）。
+  static const _paneKey = 'local_file_drop.desktop.pane';
+  static const _pluginViewKey = 'local_file_drop.desktop.plugin_view';
+
+  Future<void> _loadPaneState() async {
+    final preferences = await SharedPreferences.getInstance();
+    final paneName = preferences.getString(_paneKey);
+    final pluginId = preferences.getString(_pluginViewKey);
+    if (!mounted || paneName == null) return;
+    for (final pane in _Pane.values) {
+      if (pane.name == paneName) {
+        setState(() {
+          _pane = pane;
+          _pluginViewId =
+              (pluginId != null && pluginId.isNotEmpty) ? pluginId : null;
+        });
+        return;
+      }
+    }
+  }
+
+  Future<void> _savePaneState() async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_paneKey, _pane.name);
+    await preferences.setString(_pluginViewKey, _pluginViewId ?? '');
   }
 
   /// 会话列表宽度：可拖动调节；拖到阈值以下收成一列头像。
@@ -142,8 +176,10 @@ class _DesktopShellState extends State<DesktopShell> {
         _netdiskSeed++;
         _pane = _Pane.downloads;
       });
+      unawaited(_savePaneState());
     };
     unawaited(_loadListWidth());
+    unawaited(_loadPaneState());
     final from = updatedFromVersion;
     if (from != null) {
       updatedFromVersion = null;
@@ -206,6 +242,7 @@ class _DesktopShellState extends State<DesktopShell> {
       _selectedId = id;
       _pane = _Pane.chats;
     });
+    unawaited(_savePaneState());
   }
 
   @override
@@ -269,7 +306,7 @@ class _DesktopShellState extends State<DesktopShell> {
                 : _PluginHost(
                     appState: app,
                     pluginId: activePlugin,
-                    onBack: () => setState(() => _pluginViewId = null),
+                    onBack: _closePluginView,
                   ),
           );
         } else if (_pane == _Pane.downloads) {
@@ -401,14 +438,17 @@ color:context.canvas,
               unread: app.chatStore.devicesWithUnread.isNotEmpty,
               activePluginId: _pane == _Pane.plugins ? _pluginViewId : null,
               onOpenPlugin: _openPlugin,
-              onSelect: (pane) => setState(() {
-                if (pane == _Pane.downloads && _pane != _Pane.downloads) {
-                  _netdiskLink = null;
-                }
-                _pane = pane;
-                // 点左栏「插件」按钮（而不是某个插件）时回到管理面板。
-                if (pane == _Pane.plugins) _pluginViewId = null;
-              }),
+              onSelect: (pane) {
+                setState(() {
+                  if (pane == _Pane.downloads && _pane != _Pane.downloads) {
+                    _netdiskLink = null;
+                  }
+                  _pane = pane;
+                  // 点左栏「插件」按钮（而不是某个插件）时回到管理面板。
+                  if (pane == _Pane.plugins) _pluginViewId = null;
+                });
+                unawaited(_savePaneState());
+              },
               collapsedChats: !narrow && _pane == _Pane.chats && _collapsed
                   ? Column(
                       children: [
@@ -3654,6 +3694,79 @@ class _FavoriteCardState extends State<_FavoriteCard> {
 
   ChatMessage get m => widget.message;
 
+  void _toast(String text) => ScaffoldMessenger.of(context)
+      .showSnackBar(SnackBar(content: Text(text)));
+
+  /// 复制收藏：文字复制正文；图片复制图片本身（小图走图文混排剪贴板，
+  /// 与聊天里「复制所选」同一套机制；大图退回文件复制）。
+  Future<void> _copyFavorite() async {
+    try {
+      if (m.kind == ChatKind.text) {
+        await Clipboard.setData(ClipboardData(text: m.textContent ?? ''));
+      } else {
+        final path = localPathOf(m);
+        if (path == null) {
+          _toast('文件还没同步到本机');
+          return;
+        }
+        final file = File(path);
+        if (m.kind == ChatKind.image &&
+            Platform.isWindows &&
+            file.lengthSync() <= 1500 * 1024) {
+          final name = m.fileName ?? '图片';
+          await WindowPresenter.copyCompositeToClipboard(
+            buildCompositeHtmlFragment([
+              ClipboardSegment.image(
+                dataUrl:
+                    'data:${mimeForImagePath(name)};base64,${base64Encode(file.readAsBytesSync())}',
+                name: name,
+                localPath: path,
+              ),
+            ]),
+            buildCompositePlainText([
+              ClipboardSegment.image(name: name, localPath: path),
+            ]),
+          );
+        } else {
+          await WindowPresenter.copyFilesToClipboard([path]);
+        }
+        widget.appState.markFilesUsed([path]);
+      }
+      _toast('已复制');
+    } catch (error) {
+      _toast('复制失败：$error');
+    }
+  }
+
+  /// 下载收藏文件：复制一份到本机保存位置（设置里的「保存位置」），
+  /// 同名自动加序号，不覆盖已有文件。
+  Future<void> _downloadFavorite() async {
+    final path = localPathOf(m);
+    if (path == null) {
+      _toast('文件还没同步到本机');
+      return;
+    }
+    try {
+      final dir = await widget.appState.gateway.receiveDirectory();
+      final name = m.fileName ?? p.basename(path);
+      var target = File(p.join(dir.path, name));
+      if (target.path != path) {
+        var n = 1;
+        final dot = name.lastIndexOf('.');
+        final stem = dot > 0 ? name.substring(0, dot) : name;
+        final ext = dot > 0 ? name.substring(dot) : '';
+        while (target.existsSync()) {
+          target = File(p.join(dir.path, '$stem ($n)$ext'));
+          n++;
+        }
+        await File(path).copy(target.path);
+      }
+      _toast('已保存到 ${target.path}');
+    } catch (error) {
+      _toast('保存失败：$error');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pending = favoritePending(m);
@@ -3717,6 +3830,29 @@ class _FavoriteCardState extends State<_FavoriteCard> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (m.kind == ChatKind.text &&
+                          (m.textContent ?? '').isNotEmpty)
+                        _MiniAction(
+                          icon: Icons.content_copy_outlined,
+                          tooltip: '复制文字',
+                          onTap: () => unawaited(_copyFavorite()),
+                        ),
+                      if (m.kind == ChatKind.image &&
+                          !pending &&
+                          localPathOf(m) != null)
+                        _MiniAction(
+                          icon: Icons.content_copy_outlined,
+                          tooltip: '复制图片',
+                          onTap: () => unawaited(_copyFavorite()),
+                        ),
+                      if (m.kind == ChatKind.file &&
+                          !pending &&
+                          localPathOf(m) != null)
+                        _MiniAction(
+                          icon: Icons.download_outlined,
+                          tooltip: '下载到本地',
+                          onTap: () => unawaited(_downloadFavorite()),
+                        ),
                       _MiniAction(
                         icon: Icons.edit_outlined,
                         tooltip: '修改备注',

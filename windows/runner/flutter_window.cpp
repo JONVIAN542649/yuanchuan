@@ -19,7 +19,6 @@
 namespace {
 
 constexpr UINT kTrayMessage = WM_APP + 1;
-constexpr UINT kMouseHotkeyMessage = WM_APP + 2;
 constexpr int kHotkeyId = 0x5943;
 constexpr UINT_PTR kExitTimerId = 0x5945;
 constexpr UINT_PTR kTrayCheckTimerId = 0x5946;
@@ -102,60 +101,6 @@ void FreezeHide(bool release) {
   }
 }
 
-HHOOK g_mouse_hook = nullptr;
-HWND g_hook_target = nullptr;
-int g_mouse_button = 0;  // 0 = off, 1 = XBUTTON1 (back), 2 = XBUTTON2 (forward)
-
-LRESULT CALLBACK LowLevelMouseProc(int code, WPARAM wparam, LPARAM lparam) {
-  if (code == HC_ACTION && g_mouse_button != 0) {
-    const UINT msg = static_cast<UINT>(wparam);
-    if (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP) {
-      const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
-      const int button = HIWORD(info->mouseData) == XBUTTON1 ? 1 : 2;
-      if (button == g_mouse_button) {
-        if (msg == WM_XBUTTONDOWN && g_hook_target != nullptr) {
-          ::PostMessageW(g_hook_target, kMouseHotkeyMessage, 0, 0);
-        }
-        return 1;  // swallow: the bound side button no longer navigates back
-      }
-    }
-  }
-  return ::CallNextHookEx(g_mouse_hook, code, wparam, lparam);
-}
-
-// 低级鼠标钩子必须放在单独的线程里：钩子回调在“装钩子的线程”上执行，
-// 以前装在界面线程，截图时界面在忙着画全屏画面，每次鼠标移动都要排队等它，
-// 整个系统的鼠标都会变慢、发涩。独立线程只做钩子，永远及时响应。
-DWORD g_hook_thread_id = 0;
-HANDLE g_hook_thread = nullptr;
-
-DWORD WINAPI MouseHookThread(LPVOID) {
-  g_mouse_hook = ::SetWindowsHookExW(WH_MOUSE_LL, LowLevelMouseProc,
-                                     ::GetModuleHandleW(nullptr), 0);
-  MSG msg;
-  while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
-  }
-  if (g_mouse_hook != nullptr) {
-    ::UnhookWindowsHookEx(g_mouse_hook);
-    g_mouse_hook = nullptr;
-  }
-  return 0;
-}
-
-void SetMouseHook(int button) {
-  g_mouse_button = button;
-  if (button != 0 && g_hook_thread == nullptr) {
-    g_hook_thread = ::CreateThread(nullptr, 0, MouseHookThread, nullptr, 0,
-                                   &g_hook_thread_id);
-  } else if (button == 0 && g_hook_thread != nullptr) {
-    ::PostThreadMessageW(g_hook_thread_id, WM_QUIT, 0, 0);
-    ::WaitForSingleObject(g_hook_thread, 2000);
-    ::CloseHandle(g_hook_thread);
-    g_hook_thread = nullptr;
-    g_hook_thread_id = 0;
-  }
-}
-
 std::wstring Utf8ToWide(const std::string& text) {
   if (text.empty()) return std::wstring();
   const int size = ::MultiByteToWideChar(CP_UTF8, 0, text.data(),
@@ -201,23 +146,6 @@ bool ArgBool(const flutter::EncodableValue* args, const char* key) {
   if (const auto* v32 = std::get_if<int32_t>(value)) return *v32 != 0;
   if (const auto* v64 = std::get_if<int64_t>(value)) return *v64 != 0;
   return false;
-}
-
-void WriteClipboardDword(const wchar_t* format_name, DWORD value) {
-  const UINT fmt = ::RegisterClipboardFormatW(format_name);
-  if (fmt == 0) return;
-  HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
-  if (mem == nullptr) return;
-  void* ptr = ::GlobalLock(mem);
-  if (ptr != nullptr) {
-    ::memcpy(ptr, &value, sizeof(DWORD));
-    ::GlobalUnlock(mem);
-    if (::SetClipboardData(fmt, mem) == nullptr) {
-      ::GlobalFree(mem);
-    }
-  } else {
-    ::GlobalFree(mem);
-  }
 }
 
 // ---- 把文件拖出窗口（拖到桌面 / 微信 / 资源管理器） ----
@@ -323,7 +251,6 @@ bool FlutterWindow::OnCreate() {
   SetupNativeChannel();
 
   HWND hwnd = GetHandle();
-  g_hook_target = hwnd;
   taskbar_created_msg_ = ::RegisterWindowMessageW(L"TaskbarCreated");
   activate_msg_ = ::RegisterWindowMessageW(L"YuanChuan.Activate.47653");
   if (hwnd != nullptr) {
@@ -347,7 +274,6 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::OnDestroy() {
   tray_wanted_ = false;
   RemoveTrayIcon();
-  SetMouseHook(0);
   HWND hwnd = GetHandle();
   if (hwnd != nullptr) {
     ::UnregisterHotKey(hwnd, kHotkeyId);
@@ -519,9 +445,9 @@ void FlutterWindow::HandleNativeCall(
     return;
   }
   if (method == "setMouseHotkey") {
-    SetMouseHook(ArgInt(args, "button"));
-    result->Success(
-        flutter::EncodableValue(g_mouse_button == 0 || g_mouse_hook != nullptr));
+    // 侧键截图已整体移除：旧版本 Dart 若仍调用此通道，直接返回 false 表示
+    // 未启用，不再安装任何全局鼠标钩子。
+    result->Success(flutter::EncodableValue(false));
     return;
   }
   if (method == "armExit") {
@@ -571,56 +497,6 @@ void FlutterWindow::HandleNativeCall(
     } else {
       result->Success(flutter::EncodableValue("none"));
     }
-    return;
-  }
-  if (method == "copyVaultSecret") {
-    std::wstring wide = Utf8ToWide(ArgString(args, "text"));
-    bool ok = false;
-    if (hwnd != nullptr && ::OpenClipboard(hwnd) != FALSE) {
-      ::EmptyClipboard();
-      const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
-      HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
-      if (mem != nullptr) {
-        void* ptr = ::GlobalLock(mem);
-        if (ptr != nullptr) {
-          ::memcpy(ptr, wide.c_str(), bytes);
-          ::GlobalUnlock(mem);
-          if (::SetClipboardData(CF_UNICODETEXT, mem) != nullptr) {
-            ok = true;
-          } else {
-            ::GlobalFree(mem);
-          }
-        } else {
-          ::GlobalFree(mem);
-        }
-      }
-      if (ok) {
-        WriteClipboardDword(L"ExcludeClipboardContentFromMonitorProcessing", 1);
-        WriteClipboardDword(L"CanIncludeInClipboardHistory", 0);
-        WriteClipboardDword(L"CanUploadClipboardDataToCloud", 0);
-        suppress_next_clipboard_ = true;
-      }
-      ::CloseClipboard();
-      if (ok) {
-        vault_clipboard_seq_ = ::GetClipboardSequenceNumber();
-      }
-    }
-    if (!wide.empty()) {
-      ::SecureZeroMemory(&wide[0], wide.size() * sizeof(wchar_t));
-    }
-    result->Success(flutter::EncodableValue(ok));
-    return;
-  }
-  if (method == "clearVaultClipboard") {
-    if (hwnd != nullptr && vault_clipboard_seq_ != 0 &&
-        ::GetClipboardSequenceNumber() == vault_clipboard_seq_ &&
-        ::OpenClipboard(hwnd) != FALSE) {
-      ::EmptyClipboard();
-      suppress_next_clipboard_ = true;
-      ::CloseClipboard();
-      vault_clipboard_seq_ = 0;
-    }
-    result->Success();
     return;
   }
   if (method == "showWindow") {
@@ -726,10 +602,6 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   if (message == WM_POWERBROADCAST && wparam == PBT_APMSUSPEND) {
     Notify("session_lock");
-    return 0;
-  }
-  if (message == kMouseHotkeyMessage) {
-    Notify("screenshot");
     return 0;
   }
   if (message == WM_TIMER) {

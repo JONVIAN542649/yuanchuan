@@ -311,6 +311,15 @@ class ScheduleStore extends ChangeNotifier {
     await prefs.setString(_inferredStartMondayKey, normalized.toIso8601String());
   }
 
+  /// 采纳对端随载荷带来的推断第 1 周周一（仅在两端都没有正式学期
+  /// 元数据时由 merge 调用），并立即落盘，避免下次启动又按本地日期重推。
+  Future<void> _adoptInferredStartMonday(DateTime monday) async {
+    _inferredStartMonday = monday;
+    final prefs = _preferences ?? await SharedPreferences.getInstance();
+    _preferences = prefs;
+    await prefs.setString(_inferredStartMondayKey, monday.toIso8601String());
+  }
+
   Future<void> _clearInferredStartMonday() async {
     _inferredStartMonday = null;
     await _preferences?.remove(_inferredStartMondayKey);
@@ -539,6 +548,11 @@ class ScheduleStore extends ChangeNotifier {
         'cleared': _cleared,
         'courses': [for (final course in _courses) course.toJson()],
         'semester': _semester?.toJson(),
+        // 无正式学期元数据时，推断出的第 1 周周一必须随载荷一起走：
+        // 它原本只存本机、从不参与同步，两台设备各自按本地日期推断，
+        // 一旦差一周，同一组周次就会显示在不同的自然周上。
+        if (_semester == null && _inferredStartMonday != null)
+          'inferredStartMonday': _inferredStartMonday!.toIso8601String(),
         'exams': [for (final exam in _exams) exam.toJson()],
         'grades': [for (final grade in _grades) grade.toJson()],
       };
@@ -562,7 +576,25 @@ class ScheduleStore extends ChangeNotifier {
     if (incomingDigest is String && incomingDigest == contentDigest) {
       final changed = _synced[peerId] != _revision;
       _synced[peerId] = _revision;
-      if (changed) {
+      var adoptedInferred = false;
+      // 内容一致但推断的第 1 周周一不一致时，按 revision 较新的一端收敛，
+      // 否则两端会永远显示差一周（digest 不含推断值，光看内容发现不了）。
+      if (_semester == null &&
+          incoming['semester'] == null &&
+          compareRevision(remoteRevision, _revision) > 0) {
+        final rawInferred = incoming['inferredStartMonday'];
+        final parsedInferred =
+            rawInferred is String ? DateTime.tryParse(rawInferred) : null;
+        if (parsedInferred != null) {
+          final normalized = DateTime(
+              parsedInferred.year, parsedInferred.month, parsedInferred.day);
+          if (_inferredStartMonday != normalized) {
+            await _adoptInferredStartMonday(normalized);
+            adoptedInferred = true;
+          }
+        }
+      }
+      if (changed || adoptedInferred) {
         await _persist();
         notifyListeners();
       }
@@ -657,6 +689,18 @@ class ScheduleStore extends ChangeNotifier {
             : '已同步对端课表';
     if (remoteCleared) {
       await _clearInferredStartMonday();
+    } else if (parsedSemester == null && _semester == null) {
+      // 远端胜出且两端都没有正式学期元数据：推断的第 1 周周一跟着胜出
+      // 的一份走；对端没带（旧版本）才退回本地推断。
+      final rawInferred = incoming['inferredStartMonday'];
+      final parsedInferred =
+          rawInferred is String ? DateTime.tryParse(rawInferred) : null;
+      if (parsedInferred != null) {
+        await _adoptInferredStartMonday(DateTime(
+            parsedInferred.year, parsedInferred.month, parsedInferred.day));
+      } else {
+        await _ensureInferredStartMonday();
+      }
     } else {
       await _ensureInferredStartMonday();
     }

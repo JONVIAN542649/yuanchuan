@@ -6,9 +6,9 @@ import 'package:crypto/crypto.dart' as crypto_pkg;
 import 'package:path/path.dart' as p;
 
 import 'atomic_fs.dart';
+import 'local_key_protector.dart';
 import 'sodium_ffi.dart';
-import 'vault_format.dart';
-import 'windows_dpapi.dart';
+import 'update_state_file.dart';
 
 class UpdateVerificationException implements Exception {
   UpdateVerificationException(this.message);

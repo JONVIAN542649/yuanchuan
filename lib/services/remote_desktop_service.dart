@@ -220,6 +220,8 @@ class RemoteDesktopService extends ChangeNotifier {
         'upnp = disabled',
         // 新运行时编译期已关闭 SUNSHINE_TRAY；此项兼容本地旧运行时。
         'hide_tray_controls = enabled',
+        // 托盘真隐藏靠运行时编译期 SUNSHINE_TRAY=0（无头版），不在配置里
+        // 伪造不存在的选项，也不靠启动后扫删图标的事后补救。
         // 同理，不要弹"有新预发布版本"这种带着 Sunshine/Apollo 字样的提示。
         'notify_pre_releases = disabled',
         // Apollo selects the hardware encoder compatible with the display adapter.
@@ -238,91 +240,8 @@ class RemoteDesktopService extends ChangeNotifier {
     'YUANCHUAN_NO_TRAY': '1',
   };
 
-  Timer? _trayTimer;
-
-  @visibleForTesting
-  bool get traySweepActive => _trayTimer?.isActive ?? false;
-
-  @visibleForTesting
-  void startTraySweep(VoidCallback sweep) {
-    _trayTimer?.cancel();
-    sweep();
-    _trayTimer = Timer.periodic(const Duration(milliseconds: 50), (timer) {
-      if (timer.tick >= 100) {
-        timer.cancel();
-        // Explorer restarts can trigger another NIM_ADD during residency.
-        _trayTimer = Timer.periodic(const Duration(seconds: 3), (_) => sweep());
-      }
-      sweep();
-    });
-  }
-
-  @visibleForTesting
-  static bool isApolloTray(int pid, int owner, String windowClass) =>
-      pid > 0 && owner == pid && windowClass.toUpperCase() == 'TRAY';
-
-  // Pinned LizardByte/tray uses a hidden top-level TRAY window and uID 0.
-  // The old runtime can only be cleaned up after NIM_ADD, so a flash is possible.
-  static void _removeTrayIcons(int pid) {
-    using((arena) {
-      final owner = arena<Uint32>();
-      final name = arena<Uint16>(256).cast<Utf16>();
-      final nid = arena<win.NOTIFYICONDATA>();
-      nid.ref.cbSize = sizeOf<win.NOTIFYICONDATA>();
-
-      int inspect(int hwnd, int _) {
-        if (win.GetWindowThreadProcessId(hwnd, owner) == 0 ||
-            owner.value != pid) {
-          return 1;
-        }
-        final length = win.GetClassName(hwnd, name, 256);
-        if (length == 0 ||
-            !isApolloTray(
-              pid,
-              owner.value,
-              name.toDartString(length: length),
-            )) {
-          return 1;
-        }
-        nid.ref.hWnd = hwnd;
-        for (var id = 0; id <= 4; id++) {
-          if (win.GetWindowThreadProcessId(hwnd, owner) == 0 ||
-              owner.value != pid) {
-            break;
-          }
-          nid.ref.uID = id;
-          win.Shell_NotifyIcon(win.NIM_DELETE, nid);
-        }
-        return 1;
-      }
-
-      final callback = NativeCallable<win.WNDENUMPROC>.isolateLocal(
-        inspect,
-        exceptionalReturn: 1,
-      );
-      try {
-        win.EnumWindows(callback.nativeFunction, 0);
-      } finally {
-        callback.close();
-      }
-      final trayClass = 'TRAY'.toNativeUtf16(allocator: arena);
-      var hwnd = 0;
-      while ((hwnd = win.FindWindowEx(
-            win.HWND_MESSAGE,
-            hwnd,
-            trayClass,
-            nullptr,
-          )) !=
-          0) {
-        inspect(hwnd, 0);
-      }
-    });
-  }
-
   void stop() {
     _generation++;
-    _trayTimer?.cancel();
-    _trayTimer = null;
     final creds = _credsProcess;
     _credsProcess = null;
     final child = _process;
@@ -423,7 +342,6 @@ class RemoteDesktopService extends ChangeNotifier {
       }
       _process = child;
       _attach(child);
-      startTraySweep(() => _removeTrayIcons(child.pid));
       unawaited(child.stdout.drain<void>());
       unawaited(child.stderr.drain<void>());
       unawaited(
@@ -616,14 +534,22 @@ class RemoteDesktopService extends ChangeNotifier {
     return _stampForFiles(files, sourceDir);
   }
 
-  /// 把内置运行时同步到可写缓存目录。先写临时文件、改名让位旧文件再落位，
-  /// 不在原文件上直接覆盖；任何一步失败都回滚且不写 stamp，下次启动重试。
+  /// 旧版同步曾用「整批文件改名为 .yc-bak-<token> 再改回」的换名风暴，
+  /// 被火绒行为监控判为勒索软件特征（ADV:Ransom/Genalocker.A）。
+  /// 本实现连根拔除该方案，只做两件事：
+  /// 1. 启动先自愈：把旧版残留的 .yc-bak-<token> 文件在原文件缺失时改名还原，
+  ///    原文件已在的残留与 .yc-tmp-<token> 半成品直接删除；
+  /// 2. 逐文件 SHA-256 比对：哈希一致完全跳过；不一致的单个文件先写同目录
+  ///    临时文件，再用 rename 原子替换（MoveFileEx REPLACE_EXISTING 语义），
+  ///    绝不先把原文件改名让位。单个文件替换失败（如旧进程占用）只跳过该
+  ///    文件且不写 stamp，下次启动重试，不回滚、不连累其他文件。
   @visibleForTesting
   static Future<void> syncRuntimeCache(
     Directory sourceDir,
     Directory targetDir, {
     bool checkCursorPatch = true,
   }) async {
+    await _healLegacyRenameResidue(targetDir);
     final files = await _runtimeSourceFiles(sourceDir);
     final stamp = await _stampForFiles(files, sourceDir);
     final stampFile = File(p.join(targetDir.path, '.runtime_stamp'));
@@ -648,82 +574,65 @@ class RemoteDesktopService extends ChangeNotifier {
     if (upToDate) return;
 
     await targetDir.create(recursive: true);
-    final token = '${pid}_${DateTime.now().microsecondsSinceEpoch}';
-    final staged = <String, String>{};
-    final backups = <String, String>{};
-    final installed = <String>[];
-
-    void cleanupTemps() {
-      for (final tmp in staged.values) {
+    var allReplaced = true;
+    for (final src in files) {
+      final dest = targetPath(src);
+      await Directory(p.dirname(dest)).create(recursive: true);
+      final destFile = File(dest);
+      if (await destFile.exists()) {
+        final srcDigest = await sha256.bind(src.openRead()).first;
+        final destDigest = await sha256.bind(destFile.openRead()).first;
+        if (srcDigest.toString() == destDigest.toString()) continue;
+      }
+      // 单文件原子替换：同目录写临时文件后 rename 覆盖目标。
+      final tmp = File('$dest.part');
+      try {
+        await src.copy(tmp.path);
+        await tmp.rename(dest);
+      } on FileSystemException catch (error) {
+        allReplaced = false;
         try {
-          if (File(tmp).existsSync()) File(tmp).deleteSync();
+          if (await tmp.exists()) await tmp.delete();
         } catch (_) {}
+        debugPrint(
+          '替换 ${p.basename(dest)} 失败（旧进程可能仍在占用，下次启动重试）：'
+          '${error.osError?.message ?? error.message}',
+        );
       }
     }
+    if (!allReplaced) return;
+    // stamp 同样走单文件原子替换，且只在本轮全部文件就位后写。
+    final stampTmp = File('${stampFile.path}.part');
+    await stampTmp.writeAsString(stamp, flush: true);
+    await stampTmp.rename(stampFile.path);
+  }
 
-    void rollback() {
-      for (final dest in installed.reversed) {
-        try {
-          if (File(dest).existsSync()) File(dest).deleteSync();
-        } catch (_) {}
-      }
-      for (final entry in backups.entries.toList().reversed) {
-        try {
-          if (File(entry.value).existsSync()) {
-            File(entry.value).renameSync(entry.key);
-          }
-        } catch (_) {}
-      }
-      cleanupTemps();
-    }
-
-    try {
-      for (final src in files) {
-        final dest = targetPath(src);
-        await Directory(p.dirname(dest)).create(recursive: true);
-        final tmp = '$dest.yc-tmp-$token';
-        await src.copy(tmp);
-        staged[dest] = tmp;
-      }
-      final tmpStamp = '${stampFile.path}.yc-tmp-$token';
-      await File(tmpStamp).writeAsString(stamp, flush: true);
-      staged[stampFile.path] = tmpStamp;
-
-      // Windows 允许给正在运行的 exe/dll 改名；若被独占锁拒绝则整体回滚。
-      for (final dest in staged.keys) {
-        final target = File(dest);
-        if (!await target.exists()) continue;
-        final bak = '$dest.yc-bak-$token';
-        try {
-          await target.rename(bak);
-        } on FileSystemException catch (error) {
-          throw StateError(
-            '无法替换 ${p.basename(dest)}（旧远控进程可能仍被占用，下次启动将重试）：'
-            '${error.osError?.message ?? error.message}',
-          );
-        }
-        backups[dest] = bak;
-      }
-
-      for (final entry in staged.entries) {
-        await File(entry.value).rename(entry.key);
-        installed.add(entry.key);
-      }
-    } catch (e) {
-      rollback();
-      debugPrint('同步 Apollo 运行时到 ${targetDir.path} 失败（已回滚，下次重试）：$e');
-      if (e is StateError) rethrow;
-      throw StateError('更新内置远控运行时失败：$e');
-    }
-
-    // 清理改名留下的旧文件及历史残留（仍在被占用的下次再清）。
+  /// 自愈旧版换名方案的残留：`<原名>.yc-bak-<token>` 在原文件缺失时改名
+  /// 还原（单个文件、一次性，不是批量改名流程）；原文件已存在的残留备份
+  /// 与 `<原名>.yc-tmp-<token>` 半成品临时文件直接删除。
+  static Future<void> _healLegacyRenameResidue(Directory targetDir) async {
+    if (!await targetDir.exists()) return;
     try {
       await for (final entity
           in targetDir.list(recursive: true, followLinks: false)) {
-        if (entity is File && entity.path.contains('.yc-bak-')) {
-          try {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        final bakAt = name.indexOf('.yc-bak-');
+        final tmpAt = name.indexOf('.yc-tmp-');
+        try {
+          if (bakAt > 0) {
+            final original =
+                File(p.join(p.dirname(entity.path), name.substring(0, bakAt)));
+            if (await original.exists()) {
+              await entity.delete();
+            } else {
+              await entity.rename(original.path);
+            }
+          } else if (tmpAt > 0) {
             await entity.delete();
-          } catch (_) {}
+          }
+        } catch (_) {
+          // 单个残留处理失败不挡启动，下次再试。
         }
       }
     } catch (_) {}

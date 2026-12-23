@@ -19,25 +19,6 @@ typedef _GetLastErrorNative = Uint32 Function();
 typedef _GetLastErrorDart = int Function();
 
 /// Crash point identifiers for 2PC crash-injection tests (RFC v2.4 Gate #15).
-enum VaultCrashPoint {
-  afterCounterReserve,
-  afterEntryWrite,
-  afterHeaderWrite,
-  afterManifestWrite,
-  afterHeadSwap,
-  afterWatermarkUpdate,
-}
-
-class SimulatedCrashException implements Exception {
-  SimulatedCrashException(this.point);
-  final VaultCrashPoint point;
-
-  @override
-  String toString() => 'SimulatedCrashException($point)';
-}
-
-typedef CrashHook = void Function(VaultCrashPoint point);
-
 typedef _PosixOpenNative = Int32 Function(Pointer<Utf8> pathname, Int32 flags);
 typedef _PosixOpenDart = int Function(Pointer<Utf8> pathname, int flags);
 typedef _PosixFsyncNative = Int32 Function(Int32 fd);

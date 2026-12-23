@@ -11,14 +11,13 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../vault/android_keystore.dart';
-import '../vault/sodium_ffi.dart';
-import '../vault/update_verifier.dart';
-import '../vault/windows_dpapi.dart';
+import '../security/local_key_protector.dart';
+import '../security/sodium_ffi.dart';
+import '../security/update_verifier.dart';
 
 /// 当前版本与构建号。发版时与 pubspec.yaml 保持一致。
-const appVersion = '0.28.3';
-const appBuildNumber = 79;
+const appVersion = '0.28.4';
+const appBuildNumber = 80;
 
 /// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
 bool updateFailedOnLaunch = false;
@@ -26,7 +25,9 @@ bool updateFailedOnLaunch = false;
 /// 刚由应用内更新启动：旧版本号（`--updated-from=x`），否则 null。
 String? updatedFromVersion;
 
-/// 被新文件顶替下来的旧文件后缀；新版启动后清理。
+/// 旧版（≤0.28.3）进程内更新曾把被顶替的旧文件改名为此后缀；该批量改名
+/// 方案已被火绒判为勒索特征并连根拔除，新代码不再产生这种文件。
+/// 此常量仅供 cleanupAfterUpdate 删除历史残留（只删不改名）。
 const _oldSuffix = '.yc_old';
 
 /// 进程内替换时遇到被占用、改不了名的文件：退回安装脚本方案。
@@ -607,11 +608,16 @@ class UpdateService {
     return error.osError?.message ?? error.message;
   }
 
-  /// 进程内覆盖安装：
+  /// 进程内覆盖安装（合规版）：
   /// 1. 解压到临时目录；
-  /// 2. 把要替换的旧文件全部改名让位（Windows 允许给运行中的 exe/dll 改名）；
-  /// 3. 放入新文件；任何一步失败都整体回滚，原版本不受影响；
-  /// 4. 启动新版（新版先等本进程退出再做单实例检查），然后退出。
+  /// 2. 逐文件 SHA-256 比对，哈希一致直接跳过；
+  /// 3. 不一致的单个文件：同目录写临时文件后 rename 原子替换目标，
+  ///    绝不先把原文件改名让位（旧版整批改名 .yc_old 的做法已被火绒
+  ///    判为勒索软件特征，彻底废除，也不再做改名式回滚）；
+  /// 4. 任一文件因占用无法替换（如正在运行的 exe / 已加载的 dll）时
+  ///    抛 _LockedFileException，整体退回既有的安装脚本方案：脚本等
+  ///    本进程退出后用 robocopy 覆盖（普通复制，不改名）；
+  /// 5. 全部替换成功才启动新版并退出。
   static Future<void> _installInProcess(String packagePath) async {
     final exe = File(Platform.resolvedExecutable);
     final targetDir = exe.parent.path;
@@ -628,49 +634,28 @@ class UpdateService {
       throw StateError('更新包里没有 $exeName');
     }
     final files = src.listSync(recursive: true).whereType<File>().toList();
-    final stamp = DateTime.now().millisecondsSinceEpoch;
-    final moved = <(String, String)>[];
-    final written = <String>[];
-    void rollback() {
-      for (final path in written.reversed) {
+    for (final file in files) {
+      final dest = p.join(targetDir, p.relative(file.path, from: src.path));
+      final destFile = File(dest);
+      if (destFile.existsSync()) {
+        final srcDigest = await sha256.bind(file.openRead()).first;
+        final destDigest = await sha256.bind(destFile.openRead()).first;
+        if (srcDigest.toString() == destDigest.toString()) continue;
+      }
+      // 单文件原子替换：临时文件与目标同目录，rename 覆盖。
+      final tmp = File('$dest.part');
+      try {
+        Directory(p.dirname(dest)).createSync(recursive: true);
+        file.copySync(tmp.path);
+        tmp.renameSync(dest);
+      } on FileSystemException catch (error) {
         try {
-          File(path).deleteSync();
+          if (tmp.existsSync()) tmp.deleteSync();
         } catch (_) {}
+        final code = error.osError?.errorCode;
+        if (code == 32 || code == 33) throw _LockedFileException(dest);
+        throw StateError('无法替换 $dest：${_describeFsError(error)}');
       }
-      for (final (original, backup) in moved.reversed) {
-        try {
-          File(backup).renameSync(original);
-        } catch (_) {}
-      }
-    }
-
-    try {
-      for (final file in files) {
-        final dest = p.join(targetDir, p.relative(file.path, from: src.path));
-        if (!File(dest).existsSync()) continue;
-        final backup = '$dest.$stamp$_oldSuffix';
-        try {
-          File(dest).renameSync(backup);
-        } on FileSystemException catch (error) {
-          final code = error.osError?.errorCode;
-          if (code == 32 || code == 33) throw _LockedFileException(dest);
-          throw StateError('无法替换 $dest：${_describeFsError(error)}');
-        }
-        moved.add((dest, backup));
-      }
-      for (final file in files) {
-        final dest = p.join(targetDir, p.relative(file.path, from: src.path));
-        try {
-          Directory(p.dirname(dest)).createSync(recursive: true);
-          file.copySync(dest);
-        } on FileSystemException catch (error) {
-          throw StateError('写入 $dest 失败：${_describeFsError(error)}');
-        }
-        written.add(dest);
-      }
-    } catch (_) {
-      rollback();
-      rethrow;
     }
     try {
       await Process.start(
@@ -680,8 +665,7 @@ class UpdateService {
         workingDirectory: targetDir,
       );
     } catch (error) {
-      rollback();
-      throw StateError('新版本启动失败，已恢复旧版本：$error');
+      throw StateError('新版本启动失败：$error');
     }
     try {
       staging.deleteSync(recursive: true);
@@ -690,7 +674,8 @@ class UpdateService {
     exit(0);
   }
 
-  /// 新版启动后删掉被顶替下来的旧文件（旧进程已退出，不再占用）。
+  /// 新版启动后清理：删除旧版（≤0.28.3）改名方案留下的 .yc_old 历史残留
+  /// （只删不改名；新版更新不再产生这种文件），顺带清掉已移除的旧音效。
   static void cleanupAfterUpdate() {
     if (kIsWeb || !Platform.isWindows) return;
     Timer(const Duration(seconds: 3), () {

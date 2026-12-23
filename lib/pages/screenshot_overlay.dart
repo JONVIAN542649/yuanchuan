@@ -666,9 +666,7 @@ class _ScreenshotOverlayState extends State<ScreenshotOverlay> {
                           ],
                           _Toolbar(
                             editing: _editing,
-                            hotkey: widget.appState.mouseHotkey != 0
-                                ? '截图键'
-                                : widget.appState.screenshotHotkeyLabel,
+                            hotkey: widget.appState.screenshotHotkeyLabel,
                             onEdit: () => setState(() {
                               if (_textAnchor != null) _commitPendingText();
                               _editing = !_editing;

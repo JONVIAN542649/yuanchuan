@@ -5,9 +5,9 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto_pkg;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_file_drop/services/update_service.dart';
-import 'package:local_file_drop/vault/sodium_ffi.dart';
-import 'package:local_file_drop/vault/update_verifier.dart';
-import 'package:local_file_drop/vault/windows_dpapi.dart';
+import 'package:local_file_drop/security/sodium_ffi.dart';
+import 'package:local_file_drop/security/update_verifier.dart';
+import 'package:local_file_drop/security/local_key_protector.dart';
 
 void main() {
   late SodiumFfi sodium;

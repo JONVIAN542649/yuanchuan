@@ -984,7 +984,7 @@ class TransferManager extends ChangeNotifier {
               'digest': message.header['digest'],
               'cleared': message.header['cleared'] == true,
               'courses': remoteCourses is List ? remoteCourses : const [],
-              for(final key in ['semester','practices','exams','grades']) if(message.header.containsKey(key))key:message.header[key],
+              for(final key in ['semester','practices','exams','grades','inferredStartMonday']) if(message.header.containsKey(key))key:message.header[key],
             };
             if (message.header['digest'] == localSchedule['digest']) {
               // 内容相同：让课表存储记下该对端已同步（不触发任何覆盖提示）。
@@ -1295,7 +1295,7 @@ class TransferManager extends ChangeNotifier {
         'digest': local['digest'],
         'cleared': local['cleared'] == true,
         'courses': local['courses'],
-        for(final key in ['semester','practices','exams','grades']) if(local.containsKey(key))key:local[key],
+        for(final key in ['semester','practices','exams','grades','inferredStartMonday']) if(local.containsKey(key))key:local[key],
       });
       final reply = await channel.read(timeout: const Duration(seconds: 10));
       if (reply.type == 'scheduleEqual') return true;

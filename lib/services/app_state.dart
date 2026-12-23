@@ -535,13 +535,10 @@ class AppState extends ChangeNotifier {
   int hotkeyMods = modAlt;
   int hotkeyKey = 0x41;
 
-  /// 鼠标侧键截图：0 关闭，1 后退侧键，2 前进侧键。
-  int mouseHotkey = 0;
   String get screenshotHotkeyLabel => hotkeyLabel(hotkeyMods, hotkeyKey);
 
   static const _hotkeyModsKey = 'local_file_drop.hotkey.mods';
   static const _hotkeyKeyKey = 'local_file_drop.hotkey.key';
-  static const _mouseHotkeyKey = 'local_file_drop.hotkey.mouse';
   static const _fontFamilyKey = 'local_file_drop.display.font_family';
   static const _avatarKey = 'local_file_drop.self.avatar';
 
@@ -593,7 +590,6 @@ class AppState extends ChangeNotifier {
     final preferences = await SharedPreferences.getInstance();
     hotkeyMods = preferences.getInt(_hotkeyModsKey) ?? modAlt;
     hotkeyKey = preferences.getInt(_hotkeyKeyKey) ?? 0x41;
-    mouseHotkey = preferences.getInt(_mouseHotkeyKey) ?? 0;
     await _applyHotkeys();
   }
 
@@ -601,7 +597,6 @@ class AppState extends ChangeNotifier {
     if (!Platform.isWindows) return;
     final ok = await TrayService.instance.setHotkey(hotkeyMods, hotkeyKey);
     screenshotHotkeyUnavailable = hotkeyKey != 0 && !ok;
-    await TrayService.instance.setMouseHotkey(mouseHotkey);
     notifyListeners();
   }
 
@@ -626,14 +621,6 @@ class AppState extends ChangeNotifier {
     await preferences.setInt(_hotkeyKeyKey, key);
     notifyListeners();
     return true;
-  }
-
-  Future<void> setMouseHotkey(int button) async {
-    mouseHotkey = button;
-    await TrayService.instance.setMouseHotkey(button);
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setInt(_mouseHotkeyKey, button);
-    notifyListeners();
   }
 
   Future<void> setFontFamily(String? family) async {

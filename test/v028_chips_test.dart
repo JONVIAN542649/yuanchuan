@@ -105,7 +105,11 @@ void main() {
           expect(app.anySessions.sessionById(id)!.messages.length, 2);
           await tester.tap(find.text('下午').last);
           await tester.pumpAndSettle();
-          await tester.tap(find.text('发送所选'));
+          await tester.tap(find.text('发送所选').first);
+          await tester.pumpAndSettle();
+        } else {
+          // 两段式（v0.28.4 规格）：单选点选也只选中，必须点「发送所选」才发送。
+          await tester.tap(find.text('发送所选').first);
           await tester.pumpAndSettle();
         }
         expect(

@@ -31,46 +31,6 @@ void main() {
     },
   );
 
-  test('only the pinned tray class belonging to the child is eligible', () {
-    const matches = RemoteDesktopService.isApolloTray;
-    expect(matches(42, 42, 'TRAY'), isTrue);
-    expect(matches(42, 42, 'tray'), isTrue);
-    expect(matches(42, 43, 'TRAY'), isFalse);
-    expect(matches(0, 0, 'TRAY'), isFalse);
-    expect(matches(42, 42, 'Shell_TrayWnd'), isFalse);
-    expect(matches(42, 42, 'DXGI'), isFalse);
-  });
-
-  testWidgets('stop cancels both polling phases and clears the session', (
-    tester,
-  ) async {
-    final service = RemoteDesktopService.instance;
-    addTearDown(service.stop);
-    var calls = 0;
-    service.startTraySweep(() => calls++);
-    expect(calls, 1);
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(calls, 2);
-    service.stop();
-    await tester.pump(const Duration(seconds: 10));
-    expect(calls, 2);
-
-    service.allowedDevice = 'phone';
-    service.startTraySweep(() => calls++);
-    await tester.pump(const Duration(seconds: 5));
-    final startupCalls = calls;
-    await tester.pump(const Duration(seconds: 3));
-    expect(calls, startupCalls + 1);
-    expect(service.traySweepActive, isTrue);
-    service.stop();
-    service.stop();
-    expect(service.traySweepActive, isFalse);
-    expect(service.allowedDevice, isNull);
-    expect(service.running, isFalse);
-    await tester.pump(const Duration(seconds: 10));
-    expect(calls, startupCalls + 1);
-  });
-
   test('remote config keeps audio device routing untouched', () {
     final raw = RemoteDesktopService.buildSunshineConfig('原传-PC');
     final lines = raw.split('\n').where((l) => l.trim().isNotEmpty).toList();

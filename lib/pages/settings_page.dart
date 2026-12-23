@@ -644,25 +644,6 @@ class _SettingsPageState extends State<SettingsPage>
                   ],
                 ),
               ),
-              _Row(
-                icon: Icons.mouse_outlined,
-                title: '侧键截图',
-                help: '选中的侧键会变成截图键，它原来的前进/后退功能会失效',
-                trailing: DropdownButton<int>(
-                  value: state.mouseHotkey,
-                  underline: const SizedBox.shrink(),
-                  borderRadius: BorderRadius.circular(14),
-                  items: const [
-                    DropdownMenuItem(value: 0, child: Text('不使用')),
-                    DropdownMenuItem(value: 1, child: Text('后退侧键')),
-                    DropdownMenuItem(value: 2, child: Text('前进侧键')),
-                  ],
-                  onChanged: (value) async {
-                    await state.setMouseHotkey(value ?? 0);
-                    if (mounted) setState(() {});
-                  },
-                ),
-              ),
             ],
           ),
         ),

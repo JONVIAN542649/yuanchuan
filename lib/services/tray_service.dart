@@ -74,10 +74,6 @@ class TrayService {
       await _call<bool>('setHotkey', {'mods': modifiers, 'vk': virtualKey}) ??
       false;
 
-  /// 鼠标侧键截图：0 关闭，1 后退侧键，2 前进侧键。
-  Future<bool> setMouseHotkey(int button) async =>
-      await _call<bool>('setMouseHotkey', {'button': button}) ?? false;
-
   /// 把文件拖出窗口（到桌面、微信、资源管理器）。拖放结束后返回是否放下。
   Future<bool> dragFiles(List<String> paths) async =>
       await _call<bool>('dragFiles', paths) ?? false;
