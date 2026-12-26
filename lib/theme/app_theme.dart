@@ -32,8 +32,8 @@ final bool _isDesktop =
 /// 内置衬线字体（pubspec 里的 YuanSerif = 思源宋体）。
 const serifFamily = 'YuanSerif';
 
-/// 两端两套风格：
-/// - 电脑：Claude Desktop。暖色米白 / 暖炭黑底，橙陶土色点缀，正文衬线。
+/// 两端两套风格（v0.29 统一纯平黑白灰哑光）：
+/// - 电脑：Claude Desktop 版式，纯白 / 纯黑灰底，黑白反色点缀，正文衬线。
 /// - 手机：Grok。纯白 / 纯黑，黑白高对比，标题衬线、正文无衬线。
 class _Palette {
   const _Palette({
@@ -53,11 +53,11 @@ class _Palette {
     ink: Color(0xFF2B2A27),
     subtle: Color(0xFF65625D),
     canvas: Color(0xFFFFFFFF),
-    surface: Color(0xFFFFFFFF),
+    surface: Color(0xFFFAFAFA),
     line: Color(0xFFE8E8E8),
-    chip: Color(0xFFEBE8DF),
-    chipHover: Color(0xFFE3DFD4),
-    accent: Color(0xFFC96442),
+    chip: Color(0xFFF0F0ED),
+    chipHover: Color(0xFFE5E5E0),
+    accent: Color(0xFF1C1B18),
   );
   static const claudeDark = _Palette(
     ink: Color(0xFFECE9E1),
@@ -65,9 +65,9 @@ class _Palette {
     canvas: Color(0xFF191919),
     surface: Color(0xFF1F1F1F),
     line: Color(0xFF333333),
-    chip: Color(0xFF393937),
-    chipHover: Color(0xFF434340),
-    accent: Color(0xFFD97757),
+    chip: Color(0xFF2A2A28),
+    chipHover: Color(0xFF353532),
+    accent: Color(0xFFF2F1ED),
   );
   static const grokLight = _Palette(
     ink: Color(0xFF0D0D0D),
@@ -131,13 +131,15 @@ extension AppPalette on BuildContext {
   BorderRadius get cardRadius => BorderRadius.circular(16);
   BorderRadius get chipRadius => BorderRadius.circular(12);
 
-  /// 点缀色：电脑是 Claude 的陶土橙，手机是 Grok 的黑 / 白。
+  /// 点缀色：两端统一黑白灰哑光（浅色黑、深色白）。
   Color get accent => _p.accent;
 
-  /// 主按钮：电脑陶土橙底白字；手机浅色黑底白字、深色白底黑字。
-  Color get accentFill => _isDesktop ? _p.accent : (isDark ? Colors.white : _p.ink);
+  /// 主按钮 / 开关 / 勾选框：双端统一黑白反色高对比。
+  /// 深色白底黑字（#F2F1ED / #141413），浅色黑底白字（#1C1B18 / #FFFFFF）。
+  Color get accentFill =>
+      isDark ? const Color(0xFFF2F1ED) : const Color(0xFF1C1B18);
   Color get onAccent =>
-      _isDesktop ? Colors.white : (isDark ? Colors.black : Colors.white);
+      isDark ? const Color(0xFF141413) : const Color(0xFFFFFFFF);
 
   /// 自己发出的气泡。
   Color get bubbleSend => _isDesktop
@@ -180,8 +182,8 @@ ThemeData buildAppTheme(
     seedColor: AppColors.brand,
     brightness: brightness,
   ).copyWith(
-    primary: _isDesktop ? palette.accent : (dark ? Colors.white : AppColors.brand),
-    onPrimary: _isDesktop ? Colors.white : (dark ? Colors.black : Colors.white),
+    primary: dark ? const Color(0xFFF2F1ED) : const Color(0xFF1C1B18),
+    onPrimary: dark ? const Color(0xFF141413) : const Color(0xFFFFFFFF),
     surface: surface,
     onSurface: ink,
   );

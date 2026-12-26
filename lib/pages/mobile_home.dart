@@ -87,17 +87,20 @@ class _MobileHomeState extends State<MobileHome> {
             child: Column(
               children: [
                 Expanded(
-                  child: IndexedStack(
+                  child: MobileTabFadeSwitcher(
                     index: _tab,
-                    children: [
-                      _HomeTab(
-                        appState: appState,
-                        greeting: _greeting(),
-                        onOpenSettings: () => setState(() => _tab = 2),
-                      ),
-                      AiAssistantPage(appState: appState, embedded: true, visible:_tab==1),
-                      SettingsPage(appState: appState),
-                    ],
+                    child: IndexedStack(
+                      index: _tab,
+                      children: [
+                        _HomeTab(
+                          appState: appState,
+                          greeting: _greeting(),
+                          onOpenSettings: () => setState(() => _tab = 2),
+                        ),
+                        AiAssistantPage(appState: appState, embedded: true, visible:_tab==1),
+                        SettingsPage(appState: appState),
+                      ],
+                    ),
                   ),
                 ),
                 if (!keyboardOpen)

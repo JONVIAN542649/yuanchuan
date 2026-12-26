@@ -7,7 +7,15 @@ import 'package:desktop_drop/desktop_drop.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import '../services/netdisk/common.dart' show parseShareLink;
-import 'package:flutter/gestures.dart' show kPrimaryButton;
+import 'package:flutter/gestures.dart'
+    show
+        GestureDisposition,
+        GestureMultiDragStartCallback,
+        MultiDragGestureRecognizer,
+        MultiDragPointerState,
+        PointerDeviceKind,
+        PointerDownEvent,
+        kPrimaryButton;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -47,11 +55,6 @@ import '../theme/smooth_scroll.dart';
 // 手机端仍走原来的 HomePage，不受影响。
 
 const _ease = Curves.easeOutCubic;
-
-Widget _stackLayout(Widget? current, List<Widget> previous) => Stack(
-      fit: StackFit.expand,
-      children: [...previous, if (current != null) current],
-    );
 
 enum _Pane { chats, favorites, ai, downloads, remote, plugins, settings }
 
@@ -403,20 +406,15 @@ color:context.canvas,
                       border: Border.all(
                           color: context.line.withValues(alpha: 0.6)),
                     ),
-                    child: AnimatedSwitcher(
-                    duration: motionDurationOf(context),
-                    switchInCurve: Curves.linear,
-                    switchOutCurve: Curves.linear,
-                    layoutBuilder: _stackLayout,
-                    transitionBuilder: motionSwitcherTransition,
-                    child: selected == null
-                        ? const _NoSelection(key: ValueKey('none'))
-                        : DesktopChat(
-                            key: ValueKey(selected.device.id),
-                            appState: app,
-                            device: selected,
-                          ),
-                  ),
+                    child: SequentialPaneSwitcher(
+                      child: selected == null
+                          ? const _NoSelection(key: ValueKey('none'))
+                          : DesktopChat(
+                              key: ValueKey(selected.device.id),
+                              appState: app,
+                              device: selected,
+                            ),
+                    ),
                   ),
                 ),
               ],
@@ -471,14 +469,7 @@ color:context.canvas,
                   : null,
             ),
             Expanded(
-              child: AnimatedSwitcher(
-                duration: motionDurationOf(context),
-                switchInCurve: Curves.linear,
-                switchOutCurve: Curves.linear,
-                layoutBuilder: _stackLayout,
-                transitionBuilder: motionSwitcherTransition,
-                child: content,
-              ),
+              child: SequentialPaneSwitcher(child: content),
             ),
           ],
               ),
@@ -760,6 +751,11 @@ class _RailState extends State<_Rail> {
   }
 
   Widget _wrapDraggable(String dragKey, Widget child) {
+    final feedback = Material(
+      color: Colors.transparent,
+      child: Opacity(opacity: 0.85, child: child),
+    );
+    final childWhenDragging = Opacity(opacity: 0.3, child: child);
     return DragTarget<String>(
       onWillAcceptWithDetails: (d) =>
           d.data != dragKey && (_order.contains(d.data) || d.data.startsWith('plugin:')),
@@ -775,15 +771,21 @@ class _RailState extends State<_Rail> {
                   ),
                 )
               : null,
-          child: Draggable<String>(
+          child: LongPressDraggable<String>(
             data: dragKey,
             axis: Axis.vertical,
-            feedback: Material(
-              color: Colors.transparent,
-              child: Opacity(opacity: 0.85, child: child),
+            delay: const Duration(milliseconds: 350),
+            feedback: feedback,
+            childWhenDragging: childWhenDragging,
+            // 鼠标按住拖动超过 6px 才启动（不动/≤6px 微抖动/350ms 长按都由
+            // LongPressDraggable 处理），避免立即拖拽吞掉普通点击。
+            child: _RailMouseDraggable(
+              data: dragKey,
+              axis: Axis.vertical,
+              feedback: feedback,
+              childWhenDragging: childWhenDragging,
+              child: child,
             ),
-            childWhenDragging: Opacity(opacity: 0.3, child: child),
-            child: child,
           ),
         );
       },
@@ -912,6 +914,62 @@ color:context.isDark?const Color(0xff1f1f1f):const Color(0xfffafafa),
         ],
       ),
     );
+  }
+}
+
+/// 左栏鼠标专用拖拽：只有鼠标指针移动超过 [threshold] 才启动，触摸指针完全忽略
+/// （触摸/长按排序仍由外层 [LongPressDraggable] 的 350ms 延迟负责）。
+class _RailMouseDraggable extends Draggable<String> {
+  const _RailMouseDraggable({
+    required super.child,
+    required super.feedback,
+    super.data,
+    super.axis,
+    super.childWhenDragging,
+  });
+
+  @override
+  MultiDragGestureRecognizer createRecognizer(
+      GestureMultiDragStartCallback onStart) {
+    return _RailMouseDragRecognizer()..onStart = onStart;
+  }
+}
+
+class _RailMouseDragRecognizer extends MultiDragGestureRecognizer {
+  _RailMouseDragRecognizer({super.debugOwner});
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    if (event.kind != PointerDeviceKind.mouse) return;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  MultiDragPointerState createNewPointerState(PointerDownEvent event) {
+    return _RailMouseDragState(event.position, event.kind, gestureSettings);
+  }
+
+  @override
+  String get debugDescription => 'rail mouse multidrag';
+}
+
+class _RailMouseDragState extends MultiDragPointerState {
+  _RailMouseDragState(super.initialPosition, super.kind, super.gestureSettings);
+
+  /// 鼠标移动超过 6px 才启动拖拽，保证 ≤6px 抖动仍是普通点击。
+  static const double threshold = 6.0;
+
+  @override
+  void checkForResolutionAfterMove() {
+    assert(pendingDelta != null);
+    if (pendingDelta!.distance > threshold) {
+      resolve(GestureDisposition.accepted);
+    }
+  }
+
+  @override
+  void accepted(GestureMultiDragStartCallback starter) {
+    starter(initialPosition);
   }
 }
 
