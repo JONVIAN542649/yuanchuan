@@ -950,15 +950,26 @@ class _WeekGridState extends State<_WeekGrid> {
 
   /// 撞课组内用户选择置顶显示的课程 id（内存态，不改写课表数据）。
   final Map<String, String> _pinned = <String, String>{};
+  ScrollController? _hScroll;
+  int? _hScrollAlignedWeek;
 
   List<(int, int)> get _periods => widget.periods;
   List<ScheduleCourse> get _courses => widget.courses;
   List<ScheduleCourse> get _allCourses => widget.allCourses;
 
   @override
+  void dispose() {
+    _hScroll?.dispose();
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant _WeekGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.week != widget.week) _pinned.clear();
+    if (oldWidget.week != widget.week) {
+      _pinned.clear();
+      _hScrollAlignedWeek = null;
+    }
   }
 
   Map<String, int> _buildColorIndexOf(List<ScheduleCourse> all) {
@@ -1407,8 +1418,36 @@ class _WeekGridState extends State<_WeekGrid> {
           );
         }
         if (fitWidth < dayColumnWidth) {
+          int? todayWeekday;
+          for (var d = 1; d <= 7; d++) {
+            if (isToday(d)) {
+              todayWeekday = d;
+              break;
+            }
+          }
+          final maxScroll = math.max(
+              0.0, _axisWidth + dayColumnWidth * 7 - constraints.maxWidth);
+          final targetOffset = todayWeekday != null &&
+                  _axisWidth + todayWeekday * dayColumnWidth >
+                      constraints.maxWidth
+              ? (_axisWidth + todayWeekday * dayColumnWidth -
+                      constraints.maxWidth)
+                  .clamp(0.0, maxScroll)
+              : 0.0;
+          if (_hScroll == null) {
+            _hScroll = ScrollController(initialScrollOffset: targetOffset);
+            _hScrollAlignedWeek = widget.week;
+          } else if (_hScrollAlignedWeek != widget.week) {
+            _hScrollAlignedWeek = widget.week;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || _hScroll == null || !_hScroll!.hasClients) return;
+              _hScroll!.jumpTo(targetOffset.clamp(
+                  0.0, _hScroll!.position.maxScrollExtent));
+            });
+          }
           scroller = ListView(
             key: const ValueKey('schedule-grid-horizontal-scroll'),
+            controller: _hScroll,
             scrollDirection: Axis.horizontal,
             padding: EdgeInsets.zero,
             children: [scroller],

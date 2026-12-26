@@ -95,6 +95,11 @@ void main() {
     await tester.pumpWidget(
         MaterialApp(home: Scaffold(body: SettingsPage(appState: h.appState))));
     await tester.pumpAndSettle();
+    final appearanceNav = find.byKey(const ValueKey('settings-nav-1'));
+    if (appearanceNav.evaluate().isNotEmpty) {
+      await tester.tap(appearanceNav);
+      await tester.pumpAndSettle();
+    }
     for (final label in ['眠兔气泡', '静音']) {
       await tester.tap(find.text('晨露水滴').first);
       await tester.pumpAndSettle();
