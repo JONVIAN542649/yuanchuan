@@ -16,8 +16,8 @@ import '../security/sodium_ffi.dart';
 import '../security/update_verifier.dart';
 
 /// 当前版本与构建号。发版时与 pubspec.yaml 保持一致。
-const appVersion = '0.28.4';
-const appBuildNumber = 80;
+const appVersion = '0.29.0';
+const appBuildNumber = 81;
 
 /// 上次自动更新失败（安装脚本带 --update-failed 重启了原传）。
 bool updateFailedOnLaunch = false;
