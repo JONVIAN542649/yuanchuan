@@ -1,5 +1,6 @@
-import 'dart:ui' show ImageFilter;
 import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
@@ -7,7 +8,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/schedule_models.dart';
-import 'dart:io';
 import '../services/app_state.dart';
 import '../services/schedule_import.dart';
 import '../services/schedule_store.dart';
@@ -193,7 +193,7 @@ class _SchedulePageState extends State<SchedulePage> {
                             Navigator.pop(ctx);
                             _import();
                           },
-                          child: const Text('选择本地文件（JSON / CSV / XLSX）')),
+                          child: const Text('选择本地文件（JSON / CSV / XLSX / PDF）')),
                       if (Platform.isAndroid)
                         TextButton(
                             onPressed: () {
@@ -433,9 +433,7 @@ class _SchedulePageState extends State<SchedulePage> {
                                                   ? '第 $week 周 · 本周'
                                                   : '第 $week 周',
                                               style: TextStyle(
-                                                  color: context.isDark
-                                                      ? const Color(0xffefab81)
-                                                      : const Color(0xff93451c),
+                                                  color: context.ink,
                                                   fontWeight: FontWeight.bold,
                                                   fontSize: wide ? 15 : 13)),
                                           const Icon(Icons.expand_more,
@@ -592,7 +590,7 @@ class _SchedulePageState extends State<SchedulePage> {
             child: EmptyState(
               icon: Icons.calendar_month_outlined,
               title: '还没有课表',
-              message: '登录学校教务抓取，或导入 CSV / XLSX / ICS 文件',
+              message: '登录学校教务抓取，或导入 CSV / XLSX / PDF / JSON 文件',
               actionLabel: '教务导入',
               onAction: _showEduImportGuide,
             ),
@@ -624,6 +622,8 @@ class _SchedulePageState extends State<SchedulePage> {
         ),
       // T46 修复：按参考图样式改成网格周视图——左侧节次/时间轴、顶部周一到周日、
       // 课程按真实时间跨节次显示成色块，不再是按天分组的纵向列表。
+      // 模块六修复：去掉伪玻璃模糊底色，改为纯平表面；网格永远按固定节次等高布局，
+      // 不随课程起止时间（如午间 12:50-14:20 非标课时）缩放整周。
       SliverLayoutBuilder(
           builder: (context, constraints) => SliverToBoxAdapter(
               child: SizedBox(
@@ -635,17 +635,15 @@ class _SchedulePageState extends State<SchedulePage> {
                     padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
                     child: ClipRRect(
                         borderRadius: BorderRadius.circular(12),
-                        child: BackdropFilter(
-                            filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
-                            child: ColoredBox(
-                                color: context.surface.withValues(alpha: .36),
-                                child: _WeekGrid(
-                                  periods: store.periods,
-                                  courses: filtered,
-                                  allCourses: all,
-                                  startMonday: sem?.startMonday,
-                                  week: week,
-                                )))),
+                        child: ColoredBox(
+                            color: context.surface,
+                            child: _WeekGrid(
+                              periods: store.periods,
+                              courses: filtered,
+                              allCourses: all,
+                              startMonday: sem?.startMonday,
+                              week: week,
+                            ))),
                   )))),
       if (practice.isNotEmpty)
         SliverToBoxAdapter(
@@ -784,121 +782,480 @@ class _SchedulePageState extends State<SchedulePage> {
 }
 
 // T46 新增：网格周视图。左侧节次/时间轴 + 顶部周一到周日，课程按真实上课时间
-// 纵向定位、按时长拉伸高度，同一时间多门课左右并排不重叠。取代原来按天分组的纵向列表。
-class _WeekGrid extends StatelessWidget {
-  const _WeekGrid(
-      {required this.periods,
-      required this.courses,
-      required this.allCourses,
-      this.startMonday,
-      this.week});
-  final List<(int, int)> periods;
+// 纵向定位、按时长拉伸高度。
+//
+// 模块六修复：
+// - 网格永远按 periods 数量等高分配每节行高（与课程起止时间无关），午休/晚休只
+//   保留 schedule-gap-4 / schedule-gap-8 两段纯空白分隔带；非标准课时（如
+//   12:50-14:20 午间实训）通过分段坐标映射落在对应分隔带内，绝不压缩整周网格；
+// - 同日相互重叠的课程聚合为撞课组：网格内只占完整单列宽渲染当前置顶课程，
+//   右上角显示 `+N` 冲突徽标，点卡片或徽标弹出面板列出全部重叠课程并可切换置顶；
+// - 卡片纯平低饱和莫兰迪色块，三要素固定为「顶部课程名 / 紧贴底部教室 / 其上方
+//   小一号教师」，当日表头改为黑白灰高亮，不再写死橙色。
 
+/// 固定节次网格的分段坐标映射。
+///
+/// - [periodTop] / [periodBottom]：第 [i] 节（0 起）的顶部 / 底部纵坐标，严格等高；
+/// - [minuteToGridY]：把当天分钟数映射到网格坐标：
+///   1. 精确命中某节开始 `periods[i].$1` / 结束 `periods[i].$2`，直接锚定该节
+///      顶部 / 底部坐标；
+///   2. 落在某节内部，在该节顶部到底部之间线性插值；
+///   3. 落在两节之间（普通课间或午休 / 晚休分隔带），在前后相邻边界坐标之间
+///      线性插值；午休带边界跨度为 [sectionGap]；
+///   4. 早于第 1 节或晚于最后一节，安全夹紧到网格上下边界。
+class ScheduleGridGeometry {
+  ScheduleGridGeometry({
+    required List<(int, int)> periods,
+    required this.periodHeight,
+    this.sectionGap = 18.0,
+  })  : periods = List.unmodifiable(periods),
+        _hasNoonGap = periods.length > 4,
+        _hasEveningGap = periods.length > 8;
+
+  final List<(int, int)> periods;
+  final double periodHeight;
+  final double sectionGap;
+  final bool _hasNoonGap;
+  final bool _hasEveningGap;
+
+  bool get hasNoonGap => _hasNoonGap;
+  bool get hasEveningGap => _hasEveningGap;
+  int get periodCount => periods.length;
+
+  double get totalGap =>
+      ((_hasNoonGap ? 1 : 0) + (_hasEveningGap ? 1 : 0)) * sectionGap;
+
+  double get totalHeight =>
+      periods.isEmpty ? 0 : periods.length * periodHeight + totalGap;
+
+  double gapBeforeIndex(int index) =>
+      (_hasNoonGap && index >= 4 ? sectionGap : 0) +
+      (_hasEveningGap && index >= 8 ? sectionGap : 0);
+
+  /// 第 [index] 节（0 起）顶部纵坐标。
+  double periodTop(int index) => index * periodHeight + gapBeforeIndex(index);
+
+  /// 第 [index] 节（0 起）底部纵坐标。
+  double periodBottom(int index) => periodTop(index) + periodHeight;
+
+  /// 当天分钟数 → 网格纵坐标（详见类注释）。
+  double minuteToGridY(int minute, bool isEnd) {
+    if (periods.isEmpty) return 0;
+    if (minute < periods.first.$1) return 0;
+    if (isEnd) {
+      for (var i = 0; i < periods.length; i++) {
+        if (minute == periods[i].$2) return periodBottom(i);
+      }
+    } else {
+      for (var i = 0; i < periods.length; i++) {
+        if (minute == periods[i].$1) return periodTop(i);
+      }
+    }
+    for (var i = 0; i < periods.length; i++) {
+      final (start, end) = periods[i];
+      if (minute == start) return periodTop(i);
+      if (minute == end) return periodBottom(i);
+      if (minute > start && minute < end) {
+        final fraction = (minute - start) / (end - start);
+        return periodTop(i) + fraction * periodHeight;
+      }
+      if (i + 1 < periods.length &&
+          minute > end &&
+          minute < periods[i + 1].$1) {
+        final nextStart = periods[i + 1].$1;
+        final fraction = (minute - end) / (nextStart - end);
+        return periodBottom(i) +
+            fraction * (periodTop(i + 1) - periodBottom(i));
+      }
+    }
+    // 晚于最后一节（或落在无法归类的区间）：安全夹紧到网格底部。
+    return totalHeight;
+  }
+}
+
+/// 同一天内相互时间重叠的一组课程。
+class _ConflictCluster {
+  _ConflictCluster({required this.weekday, required this.courses});
+
+  final int weekday;
+
+  /// 按开始时间、结束时间、id 排好序的全部成员。
+  final List<ScheduleCourse> courses;
+
+  int get start => courses.map((c) => c.start).reduce(math.min);
+  int get end => courses.map((c) => c.end).reduce(math.max);
+
+  bool get isConflict => courses.length > 1;
+
+  /// 稳定的撞课组标识（星期 + 成员 id），用于徽标 key 与内存置顶状态。
+  String get key => '$weekday-${courses.map((c) => c.id).join('+')}';
+}
+
+/// 把某天的课程按时间重叠关系聚成冲突组（传递闭包）。
+///
+/// 结束时间恰好等于下一门开始时间不算重叠（与旧的 lane 分组一致）。
+List<_ConflictCluster> _conflictClustersForDay(
+    int weekday, List<ScheduleCourse> day) {
+  final sorted = List<ScheduleCourse>.of(day)
+    ..sort((a, b) {
+      final byStart = a.start.compareTo(b.start);
+      if (byStart != 0) return byStart;
+      final byEnd = a.end.compareTo(b.end);
+      if (byEnd != 0) return byEnd;
+      return a.id.compareTo(b.id);
+    });
+  final clusters = <_ConflictCluster>[];
+  var index = 0;
+  while (index < sorted.length) {
+    final members = <ScheduleCourse>[sorted[index]];
+    var maxEnd = sorted[index].end;
+    var next = index + 1;
+    while (next < sorted.length && sorted[next].start < maxEnd) {
+      members.add(sorted[next]);
+      if (sorted[next].end > maxEnd) maxEnd = sorted[next].end;
+      next++;
+    }
+    clusters.add(_ConflictCluster(weekday: weekday, courses: members));
+    index = next;
+  }
+  return clusters;
+}
+
+class _WeekGrid extends StatefulWidget {
+  const _WeekGrid({
+    required this.periods,
+    required this.courses,
+    required this.allCourses,
+    this.startMonday,
+    this.week,
+  });
+
+  final List<(int, int)> periods;
   final List<ScheduleCourse> courses, allCourses;
   final DateTime? startMonday;
   final int? week;
 
+  @override
+  State<_WeekGrid> createState() => _WeekGridState();
+}
+
+class _WeekGridState extends State<_WeekGrid> {
   static const _axisWidth = 46.0;
   static const _headerHeight = 44.0;
   static const _sectionGap = 18.0;
+  static const _minPeriodHeight = 56.0;
+  static const _cardInset = 4.0;
+  static const _minCardHeight = 26.0;
+  static const _bottomPadding = 8.0;
+
+  /// 撞课组内用户选择置顶显示的课程 id（内存态，不改写课表数据）。
+  final Map<String, String> _pinned = <String, String>{};
+
+  List<(int, int)> get _periods => widget.periods;
+  List<ScheduleCourse> get _courses => widget.courses;
+  List<ScheduleCourse> get _allCourses => widget.allCourses;
+
+  @override
+  void didUpdateWidget(covariant _WeekGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.week != widget.week) _pinned.clear();
+  }
+
+  Map<String, int> _buildColorIndexOf(List<ScheduleCourse> all) {
+    final map = <String, int>{};
+    for (final c in all) {
+      map.putIfAbsent(courseLabel(c.name), () => map.length);
+    }
+    return map;
+  }
+
+  ScheduleCourse _primaryFor(_ConflictCluster cluster) {
+    if (!cluster.isConflict) return cluster.courses.first;
+    final pinnedId = _pinned[cluster.key];
+    if (pinnedId != null) {
+      for (final c in cluster.courses) {
+        if (c.id == pinnedId) return c;
+      }
+    }
+    return cluster.courses.first;
+  }
+
+  ({double top, double height}) _cardRect(
+      double rawTop, double rawBottom, double gridHeight) {
+    var top = rawTop + _cardInset;
+    var bottom = rawBottom - _cardInset;
+    if (bottom - top < _minCardHeight) {
+      final center = (rawTop + rawBottom) / 2;
+      top = center - _minCardHeight / 2;
+      bottom = center + _minCardHeight / 2;
+    }
+    if (top < 0) {
+      top = 0;
+      if (bottom < _minCardHeight) bottom = _minCardHeight;
+    }
+    if (bottom > gridHeight) {
+      bottom = gridHeight;
+      if (top > bottom - _minCardHeight) {
+        top = math.max(0, bottom - _minCardHeight);
+      }
+    }
+    final height = math.max(_minCardHeight, bottom - top).toDouble();
+    final safeHeight =
+        math.min(height, math.max(0.0, gridHeight)).toDouble();
+    final safeTop =
+        top.clamp(0.0, math.max(0.0, gridHeight - safeHeight)).toDouble();
+    return (top: safeTop, height: safeHeight);
+  }
+
+  Future<void> _showConflictSheet(
+      BuildContext context, _ConflictCluster cluster, ScheduleCourse primary) async {
+    final total = cluster.courses.length;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * .72),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(children: [
+                  Expanded(
+                    child: Text('重叠课程 · $total 门',
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                            color: ctx.ink)),
+                  ),
+                  Text('点选一门置顶',
+                      style: TextStyle(fontSize: 12, color: ctx.subtle)),
+                ]),
+                const SizedBox(height: 4),
+                Text(
+                  '这些课程在同一时段重叠。点选后显示在本周网格正面，其余收在 +${total - 1} 中。',
+                  style: TextStyle(fontSize: 12, color: ctx.subtle, height: 1.4),
+                ),
+                const SizedBox(height: 10),
+                for (final c in cluster.courses)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _conflictOption(ctx, c, c.id == primary.id),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted || picked == null) return;
+    setState(() => _pinned[cluster.key] = picked);
+  }
+
+  Widget _conflictOption(
+      BuildContext ctx, ScheduleCourse course, bool selected) {
+    final weeks = course.weeks.isEmpty ? '每周' : course.weeks.join('、');
+    final infoStyle = TextStyle(fontSize: 12.5, color: ctx.ink, height: 1.35);
+    final labelStyle =
+        TextStyle(fontSize: 12.5, color: ctx.subtle, height: 1.35);
+
+    Widget infoRow(IconData icon, String label, String value) => Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(icon, size: 13, color: ctx.subtle),
+              ),
+              const SizedBox(width: 4),
+              SizedBox(width: 28, child: Text(label, style: labelStyle)),
+              Expanded(child: Text(value, style: infoStyle)),
+            ],
+          ),
+        );
+
+    return Material(
+      key: ValueKey('schedule-conflict-option-${course.id}'),
+      color: selected ? ctx.chip : ctx.surface,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => Navigator.pop(ctx, course.id),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+                color: selected
+                    ? ctx.ink.withValues(alpha: .35)
+                    : ctx.line),
+          ),
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                    color: selected ? ctx.ink : ctx.chip,
+                    shape: BoxShape.circle),
+                child: Icon(
+                  selected ? Icons.push_pin_rounded : Icons.circle_outlined,
+                  size: 13,
+                  color: selected ? ctx.canvas : ctx.subtle,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(course.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: ctx.ink,
+                            height: 1.25)),
+                    infoRow(
+                        Icons.schedule_rounded,
+                        '时间',
+                        '${course.weekdayLabel} '
+                            '${formatMinutes(course.start)}–${formatMinutes(course.end)}'),
+                    infoRow(Icons.room_outlined, '教室',
+                        course.room.isEmpty ? '未填' : course.room),
+                    infoRow(Icons.person_outline_rounded, '教师',
+                        course.teacher.isEmpty ? '未填' : course.teacher),
+                    infoRow(Icons.date_range_outlined, '周次', weeks),
+                  ],
+                ),
+              ),
+              if (selected)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6, top: 2),
+                  child: Icon(Icons.check_rounded, size: 16, color: ctx.ink),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _clusterCard(
+    BuildContext context, {
+    required _ConflictCluster cluster,
+    required double dayColumnWidth,
+    required ScheduleGridGeometry geometry,
+    required Map<String, int> colorIndexOf,
+  }) {
+    final primary = _primaryFor(cluster);
+    final rect = _cardRect(
+      geometry.minuteToGridY(cluster.start, false),
+      geometry.minuteToGridY(cluster.end, true),
+      geometry.totalHeight,
+    );
+    final conflictCount = cluster.courses.length - 1;
+    return Positioned(
+      left: _axisWidth + (cluster.weekday - 1) * dayColumnWidth + 1,
+      width: math.max(1.0, dayColumnWidth - 2),
+      top: rect.top,
+      height: rect.height,
+      child: _CourseBlock(
+        key: ValueKey('schedule-course-${primary.id}'),
+        course: primary,
+        colorIndex: colorIndexOf[courseLabel(primary.name)] ?? 0,
+        conflictCount: conflictCount,
+        badgeKey: conflictCount > 0
+            ? ValueKey('schedule-conflict-badge-${cluster.key}')
+            : null,
+        onTap: conflictCount > 0
+            ? () => _showConflictSheet(context, cluster, primary)
+            : () => _showCourseDetail(context, primary),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (courses.isEmpty) {
+    if (_courses.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 24),
         child: Center(
-          child: Text('本周没有课', style: TextStyle(color: context.subtle)),
+          child: Text('本周没有课',
+              style: TextStyle(color: context.subtle)),
         ),
       );
     }
     final today = DateTime.now();
-    final sm = startMonday;
+    final sm = widget.startMonday;
     final monday = sm == null
         ? DateTime(today.year, today.month, today.day - today.weekday + 1)
         : DateTime(sm.year, sm.month, sm.day);
     final weekMonday =
-        monday.add(Duration(days: sm == null ? 0 : ((week ?? 1) - 1) * 7));
+        monday.add(Duration(days: sm == null ? 0 : ((widget.week ?? 1) - 1) * 7));
     bool isToday(int weekday) {
-      final wm = weekMonday;
-      final d = wm.add(Duration(days: weekday - 1));
+      final d = weekMonday.add(Duration(days: weekday - 1));
       return d.year == today.year &&
           d.month == today.month &&
           d.day == today.day;
     }
 
-    var minStart = 8 * 60;
-    var maxEnd = 20 * 60;
-    for (final c in courses) {
-      if (periods.first.$1 < minStart) minStart = periods.first.$1;
-      if (periods.last.$2 > maxEnd) maxEnd = periods.last.$2;
-      if (c.start < minStart) minStart = c.start;
-      if (c.end > maxEnd) maxEnd = c.end;
-    }
-    minStart = (minStart ~/ 60) * 60;
-    maxEnd = ((maxEnd + 59) ~/ 60) * 60;
-
     final byDay = <int, List<ScheduleCourse>>{};
-    for (final c in courses) {
+    for (final c in _courses) {
       byDay.putIfAbsent(c.weekday, () => []).add(c);
     }
-    // 修复（审查反馈）：颜色原来按课程名字符编码求和分配，相邻课程容易撞成同一个颜色；
-    // 改成按课程第一次出现的顺序依次分配，撞色概率小很多。
-    final colorIndexOf = <String, int>{};
-    for (final c in allCourses) {
-      colorIndexOf.putIfAbsent(courseLabel(c.name), () => colorIndexOf.length);
-    }
-    // Overlapping courses share a day column instead of painting over each other.
-    final lanes = <ScheduleCourse, ({int lane, int count})>{};
-    for (final day in byDay.values) {
-      day.sort((a, b) => a.start.compareTo(b.start));
-      var first = 0;
-      while (first < day.length) {
-        var end = day[first].end;
-        var last = first + 1;
-        while (last < day.length && day[last].start < end) {
-          if (day[last].end > end) end = day[last].end;
-          last++;
-        }
-        for (var i = first; i < last; i++) {
-          lanes[day[i]] = (lane: i - first, count: last - first);
-        }
-        first = last;
-      }
-    }
+    final clustersByDay = <int, List<_ConflictCluster>>{
+      for (final entry in byDay.entries)
+        entry.key: _conflictClustersForDay(entry.key, entry.value),
+    };
+    // 颜色按课程第一次出现的顺序分配，同一门课固定一个低饱和莫兰迪色。
+    final colorIndexOf = _buildColorIndexOf(_allCourses);
+    final periods = _periods;
+
     return LayoutBuilder(
       builder: (context, constraints) {
-        final available = constraints.maxWidth - _axisWidth;
-        final fitWidth = available / 7;
-        final dayColumnWidth =
-            fitWidth >= 76 ? fitWidth : (available / 5).clamp(60.0, 76.0);
-        final gridHeight =
-            (constraints.maxHeight - _headerHeight - 20).clamp(1.0, 2000.0);
+        if (periods.isEmpty) {
+          return Center(
+            child: Text('暂无作息时间表',
+                style: TextStyle(color: context.subtle)),
+          );
+        }
+        final availableWidth =
+            math.max(1.0, constraints.maxWidth - _axisWidth);
+        final fitWidth = availableWidth / 7;
+        final dayColumnWidth = fitWidth >= 76
+            ? fitWidth
+            : (availableWidth / 5).clamp(60.0, 76.0);
         final hasNoonGap = periods.length > 4;
         final hasEveningGap = periods.length > 8;
-        final snapped = courses.every((c) =>
-            periods.any((p) => p.$1 == c.start) &&
-            periods.any((p) => p.$2 == c.end));
         final totalGap =
             ((hasNoonGap ? 1 : 0) + (hasEveningGap ? 1 : 0)) * _sectionGap;
-        final usableHeight = (gridHeight - totalGap).clamp(1.0, 2000.0);
-        final pxPerMinute = usableHeight / (maxEnd - minStart);
-        double gapBeforePeriodIndex(int idx) =>
-            (hasNoonGap && idx >= 4 ? _sectionGap : 0) +
-            (hasEveningGap && idx >= 8 ? _sectionGap : 0);
-        double y(int minute, bool end) {
-          if (snapped) {
-            final idx = periods.indexWhere((p) => (end ? p.$2 : p.$1) == minute);
-            final safeIdx = idx < 0 ? 0 : idx;
-            return (safeIdx + (end ? 1 : 0)) * usableHeight / periods.length +
-                gapBeforePeriodIndex(safeIdx);
-          }
-          final extra = (hasNoonGap && minute >= 13 * 60 ? _sectionGap : 0) +
-              (hasEveningGap && minute >= 18 * 60 + 30 ? _sectionGap : 0);
-          return (minute - minStart) * pxPerMinute + extra;
-        }
-        final wm = weekMonday;
+        final minGridHeight = periods.length * _minPeriodHeight + totalGap;
+        final viewportHeight = constraints.hasBoundedHeight
+            ? constraints.maxHeight
+            : minGridHeight + _headerHeight + _bottomPadding;
+        final fitGridHeight =
+            (viewportHeight - _headerHeight - 20).clamp(0.0, double.infinity);
+        // 大窗自适应撑满；矮窗保底每节 _minPeriodHeight，超出部分纵向滚动。
+        final gridHeight = math.max(fitGridHeight, minGridHeight);
+        final periodHeight = (gridHeight - totalGap) / periods.length;
+        final geometry = ScheduleGridGeometry(
+          periods: periods,
+          periodHeight: periodHeight,
+          sectionGap: _sectionGap,
+        );
+
         final grid = SizedBox(
           width: _axisWidth + dayColumnWidth * 7,
+          height: _headerHeight + gridHeight + _bottomPadding,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -912,7 +1269,7 @@ class _WeekGrid extends StatelessWidget {
                         width: dayColumnWidth,
                         decoration: isToday(d)
                             ? BoxDecoration(
-                                color: const Color(0xff51392e),
+                                color: context.ink,
                                 borderRadius: BorderRadius.circular(8),
                               )
                             : null,
@@ -926,15 +1283,15 @@ class _WeekGrid extends StatelessWidget {
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w600,
                                       color: isToday(d)
-                                          ? const Color(0xffefab81)
+                                          ? context.canvas
                                           : context.ink)),
                               Text(
-                                '${wm.add(Duration(days: d - 1)).month}/'
-                                '${wm.add(Duration(days: d - 1)).day}',
+                                '${weekMonday.add(Duration(days: d - 1)).month}/'
+                                '${weekMonday.add(Duration(days: d - 1)).day}',
                                 style: TextStyle(
                                     fontSize: 10,
                                     color: isToday(d)
-                                        ? const Color(0xffefab81)
+                                        ? context.canvas.withValues(alpha: .78)
                                         : context.subtle),
                               ),
                             ],
@@ -945,38 +1302,60 @@ class _WeekGrid extends StatelessWidget {
                 ),
               ),
               SizedBox(
-                height: gridHeight + 19,
+                height: gridHeight,
                 child: Stack(
+                  clipBehavior: Clip.none,
                   children: [
-                    for (final (i, time) in periods.indexed)
+                    for (var i = 0; i < periods.length; i++)
                       Positioned(
-                          top: y(time.$1, false) + 8,
-                          left: 0,
-                          right: 0,
-                          height: (y(time.$2, true) - y(time.$1, false))
-                              .clamp(1.0, gridHeight),
-                          child: Row(children: [
+                        left: 0,
+                        right: 0,
+                        top: geometry.periodTop(i),
+                        height: periodHeight,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
                             SizedBox(
-                                width: _axisWidth,
-                                child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(
-                                        '${i + 1}\n${formatMinutes(time.$1)}\n${formatMinutes(time.$2)}',
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                            fontSize: 11,
-                                            height: 1.06,
-                                            color: context.subtle)))),
-                            Expanded(
+                              width: _axisWidth,
+                              height: periodHeight,
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.only(top: 3, right: 4),
                                 child: Align(
-                                    alignment: Alignment.topCenter,
-                                    child: Divider(
-                                        height: 1, color: context.line)))
-                          ])),
+                                  alignment: Alignment.topRight,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.topRight,
+                                    child: Text(
+                                      '${i + 1}\n'
+                                      '${formatMinutes(periods[i].$1)}\n'
+                                      '${formatMinutes(periods[i].$2)}',
+                                      textAlign: TextAlign.right,
+                                      style: TextStyle(
+                                          fontSize: 11,
+                                          height: 1.06,
+                                          color: context.subtle),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.topCenter,
+                                child: Divider(
+                                    height: 1,
+                                    thickness: 1,
+                                    color: context.line),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     if (hasNoonGap)
                       Positioned(
                         key: const ValueKey('schedule-gap-4'),
-                        top: y(periods[3].$2, true) + 8,
+                        top: geometry.periodBottom(3),
                         left: 0,
                         right: 0,
                         height: _sectionGap,
@@ -985,7 +1364,7 @@ class _WeekGrid extends StatelessWidget {
                     if (hasEveningGap)
                       Positioned(
                         key: const ValueKey('schedule-gap-8'),
-                        top: y(periods[7].$2, true) + 8,
+                        top: geometry.periodBottom(7),
                         left: 0,
                         right: 0,
                         height: _sectionGap,
@@ -995,243 +1374,350 @@ class _WeekGrid extends StatelessWidget {
                       Positioned(
                         left: _axisWidth + d * dayColumnWidth,
                         top: 0,
-                        bottom: 0,
+                        height: gridHeight,
                         child: Container(
                             width: .5,
                             color: context.line.withValues(alpha: .35)),
                       ),
                     for (var d = 1; d <= 7; d++)
-                      for (final c in byDay[d] ?? const <ScheduleCourse>[])
-                        Positioned(
-                          left: _axisWidth +
-                              (d - 1 + lanes[c]!.lane / lanes[c]!.count) *
-                                  dayColumnWidth +
-                              1,
-                          width: (dayColumnWidth / lanes[c]!.count - 2)
-                              .clamp(1.0, dayColumnWidth),
-                          top: y(c.start, false) + 9,
-                          height: (y(c.end, true) - y(c.start, false) - 2)
-                              .clamp(2.0, gridHeight + 2),
-                          child: _CourseBlock(
-                              course: c,
-                              colorIndex: colorIndexOf[courseLabel(c.name)]!),
+                      for (final cluster
+                          in clustersByDay[d] ?? const <_ConflictCluster>[])
+                        _clusterCard(
+                          context,
+                          cluster: cluster,
+                          dayColumnWidth: dayColumnWidth,
+                          geometry: geometry,
+                          colorIndexOf: colorIndexOf,
                         ),
                   ],
                 ),
               ),
+              const SizedBox(height: _bottomPadding),
             ],
           ),
         );
+
+        final needsVerticalScroll =
+            _headerHeight + gridHeight + _bottomPadding > viewportHeight + .5;
+        Widget scroller = grid;
+        if (needsVerticalScroll) {
+          scroller = SingleChildScrollView(
+            key: const ValueKey('schedule-grid-vertical-scroll'),
+            child: scroller,
+          );
+        }
+        if (fitWidth < dayColumnWidth) {
+          scroller = ListView(
+            key: const ValueKey('schedule-grid-horizontal-scroll'),
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.zero,
+            children: [scroller],
+          );
+        }
         return MediaQuery.withClampedTextScaling(
-            maxScaleFactor: 1.12,
-            child: fitWidth < dayColumnWidth
-                ? ListView(scrollDirection: Axis.horizontal, children: [grid])
-                : grid);
+          maxScaleFactor: 1.12,
+          child: scroller,
+        );
       },
     );
   }
 }
 
-/// 网格里的单门课色块：颜色按课程第一次出现的顺序分配（colorIndex 由 _WeekGrid 统一算好传
-/// 进来），同一门课固定一个颜色，相邻课程不容易撞色。
-/// 修复（审查反馈）：原来只有 Tooltip，手机上点了没反应；现在点一下弹底部面板看时间和
-/// 教室，完整内容在详情中展示。
+/// 单门无冲突课程的详情面板。
+Future<void> _showCourseDetail(
+    BuildContext context, ScheduleCourse course) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (ctx) => SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(course.name,
+                style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: ctx.ink)),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Icon(Icons.schedule_rounded, size: 16, color: ctx.subtle),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                      '${course.weekdayLabel} ${formatMinutes(course.start)}'
+                      '–${formatMinutes(course.end)}',
+                      style: TextStyle(fontSize: 13.5, color: ctx.ink)),
+                ),
+              ],
+            ),
+            if (course.room.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Icon(Icons.room_outlined, size: 16, color: ctx.subtle),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(course.room,
+                        style: TextStyle(fontSize: 13.5, color: ctx.ink)),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Icon(Icons.date_range_outlined, size: 16, color: ctx.subtle),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                      '周次 ${course.weeks.isEmpty ? '每周' : course.weeks.join('、')}',
+                      style: TextStyle(fontSize: 13.5, color: ctx.ink)),
+                ),
+              ],
+            ),
+            if (course.note.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(course.note,
+                  style: TextStyle(fontSize: 13.5, color: ctx.ink)),
+            ],
+            if (course.teacher.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Icon(Icons.person_outline_rounded,
+                      size: 16, color: ctx.subtle),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(course.teacher,
+                        style: TextStyle(fontSize: 13.5, color: ctx.ink)),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// 网格里的单门课色块：纯平低饱和莫兰迪色块，颜色按课程第一次出现的顺序分配
+/// （colorIndex 由 _WeekGrid 统一算好传进来），同一门课固定一个颜色。
+///
+/// 三要素硬锁定：顶部课程名、紧贴底部教室、教室正上方小一号教师；窄卡长课名
+/// 自动省略为单行，绝不挤压底部教师 / 教室两行。
+/// 撞课组时右上角显示 `+N` 高对比单色徽标，点卡片或徽标由调用方打开重叠面板。
 class _CourseBlock extends StatelessWidget {
-  const _CourseBlock({required this.course, required this.colorIndex});
+  const _CourseBlock({
+    super.key,
+    required this.course,
+    required this.colorIndex,
+    required this.onTap,
+    this.conflictCount = 0,
+    this.badgeKey,
+  });
 
   final ScheduleCourse course;
   final int colorIndex;
+  final VoidCallback onTap;
+
+  /// 撞课组里「其余课程」的数量：0 表示无冲突；>0 时右上角显示 `+N`。
+  final int conflictCount;
+  final Key? badgeKey;
 
   static const _palette = [
-    Color(0xff7e98ae),
-    Color(0xff8490a2),
-    Color(0xffb0a28c),
-    Color(0xff7e9e8a),
-    Color(0xff76968e),
-    Color(0xff9a88a8),
-    Color(0xffb08e84),
-    Color(0xffb88880),
-    Color(0xff769ca2),
-    Color(0xffb69e76),
-    Color(0xffac8690),
-    Color(0xff808ab0),
-    Color(0xff949c7a),
+    Color(0xff7d8e9c),
+    Color(0xff8b8077),
+    Color(0xff7e8e7a),
+    Color(0xff948279),
+    Color(0xff847e96),
+    Color(0xff778b90),
+    Color(0xff908773),
+    Color(0xff8c7d84),
+    Color(0xff7b8a80),
+    Color(0xff958b7c),
+    Color(0xff7f8694),
+    Color(0xff8a8a75),
   ];
 
-  void _showDetail(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+  @override
+  Widget build(BuildContext context) {
+    final base = _palette[colorIndex % _palette.length];
+    final fill = context.isDark
+        ? Color.alphaBlend(base.withValues(alpha: .58), const Color(0xff1e1e1d))
+        : base;
+    final hasConflict = conflictCount > 0;
+    return Semantics(
+      button: true,
+      label: '${course.name} ${course.teacher} ${course.room}'
+          '${hasConflict ? ' 另有 $conflictCount 门重叠课程' : ''}',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Stack(
             children: [
-              Text(course.name,
-                  style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                      color: ctx.ink)),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Icon(Icons.schedule_rounded, size: 16, color: ctx.subtle),
-                  const SizedBox(width: 6),
-                  Text(
-                      '${course.weekdayLabel} ${formatMinutes(course.start)}'
-                      '-${formatMinutes(course.end)}',
-                      style: TextStyle(fontSize: 13.5, color: ctx.ink)),
-                ],
+              Positioned.fill(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(5, 3, 5, 3),
+                  child: LayoutBuilder(builder: (context, b) {
+                    final title = courseLabel(course.name);
+                    final teacher = sanitizeTeacher(course.teacher);
+                    final room = roomLabel(course.room);
+                    final compact = b.maxWidth < 80;
+                    final h = b.maxHeight;
+                    final titleWidth = math.max(
+                        1.0, b.maxWidth - (hasConflict ? 20.0 : 0.0));
+                    double titleSize = compact
+                        ? (h / 4.2).clamp(8.8, 10.8)
+                        : (h / 4.2).clamp(10.0, 12.5);
+                    double teacherSize = compact
+                        ? (titleSize * 0.82).clamp(7.5, 9.0)
+                        : (titleSize * 0.86).clamp(8.8, 10.5);
+                    double roomSize = compact
+                        ? (titleSize * 0.86).clamp(8.0, 9.5)
+                        : (titleSize * 0.90).clamp(9.2, 11.0);
+                    // 非标准短课（如落在午休带里的 12:50-14:20）高度很矮，
+                    // 按可用高度重新分配字号，三要素仍全部保留且不溢出。
+                    if (h < 42) {
+                      final lines = (title.isEmpty ? 0 : 1) +
+                          (teacher.isEmpty ? 0 : 1) +
+                          (room.isEmpty ? 0 : 1);
+                      final lineH = h / math.max(1, lines);
+                      titleSize = (lineH / 1.15 * 0.94)
+                          .clamp(5.0, math.min(titleSize, 9.6));
+                      teacherSize = (titleSize * 0.84)
+                          .clamp(4.6, math.min(teacherSize, 8.6));
+                      roomSize = (titleSize * 0.90)
+                          .clamp(4.8, math.min(roomSize, 9.0));
+                    }
+                    final titleStyle = TextStyle(
+                      height: 1.15,
+                      color: Colors.white,
+                      fontSize: titleSize,
+                      fontWeight: FontWeight.w700,
+                    );
+                    final teacherLineH =
+                        teacher.isEmpty ? 0.0 : teacherSize * 1.15;
+                    final roomLineH = room.isEmpty ? 0.0 : roomSize * 1.15;
+                    final availTitleH = (h - teacherLineH - roomLineH - 1)
+                        .clamp(0.0, h);
+                    var titleMaxLines = 2;
+                    if (availTitleH < titleSize * 1.15 * 2) {
+                      titleMaxLines = 1;
+                    } else if (title.isNotEmpty) {
+                      final tp = TextPainter(
+                        text: TextSpan(text: title, style: titleStyle),
+                        maxLines: 2,
+                        textDirection: TextDirection.ltr,
+                      )..layout(maxWidth: titleWidth);
+                      if (tp.didExceedMaxLines) titleMaxLines = 1;
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (title.isNotEmpty)
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.topLeft,
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                    right: hasConflict ? 20 : 0),
+                                child: Text(
+                                  title,
+                                  maxLines: titleMaxLines,
+                                  overflow: TextOverflow.ellipsis,
+                                  textScaler: TextScaler.noScaling,
+                                  style: titleStyle,
+                                ),
+                              ),
+                            ),
+                          )
+                        else
+                          const Spacer(),
+                        if (teacher.isNotEmpty || room.isNotEmpty)
+                          Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (teacher.isNotEmpty)
+                                Text(
+                                  teacher,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textScaler: TextScaler.noScaling,
+                                  style: TextStyle(
+                                    height: 1.15,
+                                    color: const Color(0xffe2e2de),
+                                    fontSize: teacherSize,
+                                    fontWeight: FontWeight.w400,
+                                  ),
+                                ),
+                              if (room.isNotEmpty)
+                                Text(
+                                  room,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textScaler: TextScaler.noScaling,
+                                  style: TextStyle(
+                                    height: 1.15,
+                                    color: const Color(0xfff0f0ec),
+                                    fontSize: roomSize,
+                                    fontWeight: FontWeight.w400,
+                                  ),
+                                ),
+                            ],
+                          ),
+                      ],
+                    );
+                  }),
+                ),
               ),
-              if (course.room.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Icon(Icons.room_outlined, size: 16, color: ctx.subtle),
-                    const SizedBox(width: 6),
-                    Text(course.room,
-                        style: TextStyle(fontSize: 13.5, color: ctx.ink)),
-                  ],
+              if (hasConflict)
+                Positioned(
+                  top: 2,
+                  right: 2,
+                  child: GestureDetector(
+                    key: badgeKey,
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: context.isDark
+                            ? Colors.white
+                            : const Color(0xff101010),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '+$conflictCount',
+                        textScaler: TextScaler.noScaling,
+                        style: TextStyle(
+                          fontSize: 10,
+                          height: 1.1,
+                          fontWeight: FontWeight.w700,
+                          color: context.isDark
+                              ? const Color(0xff101010)
+                              : Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-              ],
-              if (course.weeks.isNotEmpty)
-                Text('周次  ${course.weeks.join("、")}'),
-              if (course.note.isNotEmpty) Text(course.note),
-              if (course.teacher.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Icon(Icons.person_outline_rounded,
-                        size: 16, color: ctx.subtle),
-                    const SizedBox(width: 6),
-                    Text(course.teacher,
-                        style: TextStyle(fontSize: 13.5, color: ctx.ink)),
-                  ],
-                ),
-              ],
             ],
           ),
         ),
       ),
     );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final base = _palette[colorIndex % _palette.length];
-    final dark =
-        Color.alphaBlend(base.withValues(alpha: .29), const Color(0xff191a18));
-    return Semantics(
-        button: true,
-        label: '${course.name} ${course.teacher} ${course.room}',
-        child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => _showDetail(context),
-            child: Container(
-                decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          Color.alphaBlend(
-                              Colors.white.withValues(alpha: .035), dark),
-                          dark
-                        ]),
-                    borderRadius: BorderRadius.circular(8),
-                    border:
-                        Border.all(color: Colors.white.withValues(alpha: .09))),
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-                child: LayoutBuilder(builder: (context, b) {
-                  final title = courseLabel(course.name);
-                  final teacher = sanitizeTeacher(course.teacher);
-                  final room = roomLabel(course.room);
-                  final compact = b.maxWidth < 80;
-                  final titleSize = compact
-                      ? (b.maxHeight / 4.2).clamp(8.8, 10.8)
-                      : (b.maxHeight / 4.2).clamp(10.0, 12.5);
-                  final teacherSize = compact
-                      ? (titleSize * 0.82).clamp(7.5, 9.0)
-                      : (titleSize * 0.86).clamp(8.8, 10.5);
-                  final roomSize = compact
-                      ? (titleSize * 0.86).clamp(8.0, 9.5)
-                      : (titleSize * 0.90).clamp(9.2, 11.0);
-                  final titleStyle = TextStyle(
-                    height: 1.15,
-                    color: Colors.white,
-                    fontSize: titleSize,
-                    fontWeight: FontWeight.w700,
-                  );
-                  final teacherLineH =
-                      teacher.isEmpty ? 0.0 : teacherSize * 1.15;
-                  final roomLineH = room.isEmpty ? 0.0 : roomSize * 1.15;
-                  final availTitleH =
-                      (b.maxHeight - teacherLineH - roomLineH - 1)
-                          .clamp(0.0, b.maxHeight);
-                  var titleMaxLines = 2;
-                  if (availTitleH < titleSize * 1.15 * 2) {
-                    titleMaxLines = 1;
-                  } else if (compact && title.isNotEmpty) {
-                    final tp = TextPainter(
-                      text: TextSpan(text: title, style: titleStyle),
-                      maxLines: 2,
-                      textDirection: TextDirection.ltr,
-                    )..layout(maxWidth: b.maxWidth);
-                    if (tp.didExceedMaxLines) titleMaxLines = 1;
-                  }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (title.isNotEmpty)
-                        Expanded(
-                          child: Align(
-                            alignment: Alignment.topLeft,
-                            child: Text(
-                              title,
-                              maxLines: titleMaxLines,
-                              overflow: TextOverflow.ellipsis,
-                              textScaler: TextScaler.noScaling,
-                              style: titleStyle,
-                            ),
-                          ),
-                        )
-                      else
-                        const Spacer(),
-                      if (teacher.isNotEmpty || room.isNotEmpty)
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (teacher.isNotEmpty)
-                              Text(
-                                teacher,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textScaler: TextScaler.noScaling,
-                                style: TextStyle(
-                                  height: 1.15,
-                                  color: const Color(0xffe0e0dd),
-                                  fontSize: teacherSize,
-                                  fontWeight: FontWeight.w400,
-                                ),
-                              ),
-                            if (room.isNotEmpty)
-                              Text(
-                                room,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textScaler: TextScaler.noScaling,
-                                style: TextStyle(
-                                  height: 1.15,
-                                  color: const Color(0xffe8e8e4),
-                                  fontSize: roomSize,
-                                  fontWeight: FontWeight.w400,
-                                ),
-                              ),
-                          ],
-                        ),
-                    ],
-                  );
-                }))));
   }
 }
