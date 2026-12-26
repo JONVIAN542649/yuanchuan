@@ -22,6 +22,7 @@ import '../services/autostart_service.dart';
 import '../services/sound_service.dart';
 import '../services/update_service.dart';
 import '../services/remote_desktop_service.dart';
+import '../widgets/clean_controls.dart';
 import 'devices_page.dart' show openScanner, showPairingDialog;
 import 'update_page.dart';
 
@@ -50,7 +51,26 @@ class _SettingsPageState extends State<SettingsPage>
 
   bool _bootAutostart = false;
   bool _hideRecents = false;
+  int _pcCategory = 0;
   final _scroll = SmoothScrollController();
+  Future<String?>? _receivePathFuture;
+  Future<bool>? _storageAccessFuture;
+
+  Future<String?> _cachedReceivePath(AppState state) {
+    return _receivePathFuture ??= state.gateway
+        .receiveDirectory()
+        .then<String?>((dir) => dir.path)
+        .catchError((Object _) => null);
+  }
+
+  Future<bool> _cachedStorageAccess(AppState state) {
+    return _storageAccessFuture ??= state.gateway
+        .hasStorageAccess()
+        .catchError((Object _) => true);
+  }
+
+  bool get _androidPlatform =>
+      widget.appState.gateway.isAndroid || isCleanAndroidPlatform();
 
   @override
   void initState() {
@@ -68,16 +88,20 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   Future<void> _loadMobileOptions() async {
-    if (!widget.appState.gateway.isAndroid) return;
-    final results = await Future.wait([
-      widget.appState.gateway.isBootAutostartEnabled(),
-      widget.appState.gateway.isHideFromRecents(),
-    ]);
-    if (mounted) {
-      setState(() {
-        _bootAutostart = results[0];
-        _hideRecents = results[1];
-      });
+    if (!_androidPlatform) return;
+    try {
+      final results = await Future.wait([
+        widget.appState.gateway.isBootAutostartEnabled(),
+        widget.appState.gateway.isHideFromRecents(),
+      ]);
+      if (mounted) {
+        setState(() {
+          _bootAutostart = results[0];
+          _hideRecents = results[1];
+        });
+      }
+    } catch (_) {
+      // 旧版 Android 或测试环境缺少通道时保持默认值。
     }
   }
 
@@ -223,644 +247,863 @@ class _SettingsPageState extends State<SettingsPage>
   @override
   Widget build(BuildContext context) {
     final state = widget.appState;
-    final android = state.gateway.isAndroid;
-    final parts = <_Section>[
-      // ── 本机资料 ──
-      _Section(
-        title: '本机资料',
-        child: Row(
-          children: [
-            Tooltip(
-              message: '更换头像（右键或长按清除）',
-              child: GestureDetector(
-                onTap: _pickAvatar,
-                onSecondaryTap: () => unawaited(state.setSelfAvatar(null)),
-                onLongPress: () => unawaited(state.setSelfAvatar(null)),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: DeviceAvatar(
-                    size: android ? 36 : 52,
-                    icon: android ? Icons.smartphone : Icons.computer,
-                    bytes: state.selfAvatarBytes,
+    final android = _androidPlatform;
+    return LayoutBuilder(builder: (context, constraints) {
+      if (android) {
+        final cards = _androidCards(state);
+        return ListView.separated(
+          key: const ValueKey('settings-android-list'),
+          controller: _scroll,
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+          itemCount: cards.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 10),
+          itemBuilder: (_, index) => Entrance(child: cards[index]),
+        );
+      }
+      if (constraints.maxWidth >= 680) {
+        final groups = _pcCategoryGroups(state, _pcCategory);
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 812),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 152,
+                    child: ListView(
+                      padding: const EdgeInsets.only(bottom: 24),
+                      children: [
+                        for (var i = 0; i < _pcCategories.length; i++)
+                          _SettingsNavItem(
+                            key: ValueKey('settings-nav-$i'),
+                            icon: _pcCategories[i].icon,
+                            label: _pcCategories[i].title,
+                            selected: i == _pcCategory,
+                            onTap: () {
+                              if (i == _pcCategory) return;
+                              setState(() => _pcCategory = i);
+                              if (_scroll.hasClients) _scroll.jumpTo(0);
+                            },
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: TextField(
-                controller: nameController,
-                focusNode: _nicknameFocus,
-                onSubmitted: (_) => _nicknameFocus.unfocus(),
-                decoration: InputDecoration(
-                    hintText: state.defaultDeviceName,
-                    isDense: true,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    filled: false,
-                    contentPadding: EdgeInsets.zero),
-              ),
-            ),
-            if (android)
-              for (final scan in [true, false])
-                Padding(
-                    padding: const EdgeInsets.only(left: 4),
-                    child: OutlinedButton(
-                        style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 9),
-                            minimumSize: const Size(0, 34),
-                            shape: const StadiumBorder()),
-                        onPressed: () => scan
-                            ? openScanner(context, state)
-                            : showPairingDialog(context, state),
-                        child: Text(scan ? '扫码' : '配对码',
-                            style: const TextStyle(fontSize: 12)))),
-          ],
-        ),
-      ),
-      // ── 配对设备 ──
-      _Section(
-        title: '配对设备',
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (!android)
-              OutlinedButton.icon(
-                  onPressed: () => showPairingDialog(context, state),
-                  icon: const Icon(Icons.qr_code_2_rounded),
-                  label: const Text('本机配对码')),
-            if (state.deviceStore.devices.isEmpty)
-              Text('暂无已配对设备', style: TextStyle(color: context.subtle))
-            else
-              for (final device in state.deviceStore.devices)
-                _Row(
-                  icon: Icons.verified_user_outlined,
-                  title: device.name,
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    tooltip: '删除配对',
-                    onPressed: () async {
-                      await state.removeDevice(device.id);
-                      if (context.mounted) setState(() {});
-                    },
-                  ),
-                ),
-          ],
-        ),
-      ),
-      // ── 外观（按字数短 → 长） ──
-      _Section(
-        title: '外观',
-        child: ValueListenableBuilder<double>(
-          valueListenable: state.fontScaleNotifier,
-          builder: (context, scale, _) => Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ValueListenableBuilder<ThemeMode>(
-                valueListenable: state.themeModeNotifier,
-                builder: (context, mode, _) => _Row(
-                  icon: Icons.contrast_outlined,
-                  title: '主题',
-                  trailing: SegmentedButton<ThemeMode>(
-                    showSelectedIcon: false,
-                    style:
-                        const ButtonStyle(visualDensity: VisualDensity.compact),
-                    segments: const [
-                      ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
-                      ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
-                      ButtonSegment(
-                          value: ThemeMode.system, label: Text('跟随系统')),
-                    ],
-                    selected: {mode},
-                    onSelectionChanged: (value) =>
-                        unawaited(state.setThemeMode(value.first)),
-                  ),
-                ),
-              ),
-              ValueListenableBuilder<String?>(
-                valueListenable: state.fontFamilyNotifier,
-                builder: (context, family, _) => _Row(
-                  icon: Icons.font_download_outlined,
-                  title: '字体',
-                  trailing: Padding(
-                      padding: EdgeInsets.only(right: android ? 48 : 0),
-                      child: DropdownButton<String?>(
-                        alignment: AlignmentDirectional.centerEnd,
-                        selectedItemBuilder: (_) => [
-                          for (final choice in fontChoices)
-                            SizedBox(
-                                width: 90,
-                                child: Align(
-                                    alignment: Alignment.centerRight,
-                                    child: Text(
-                                        choice.label
-                                            .replaceAll('（默认）', '')
-                                            .trim(),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                            fontFamily: choice.family)))),
-                        ],
-                        value: fontChoices.any((c) => c.family == family)
-                            ? family
-                            : null,
-                        underline: const SizedBox.shrink(),
-                        borderRadius: BorderRadius.circular(14),
-                        items: [
-                          for (final choice in fontChoices)
-                            DropdownMenuItem<String?>(
-                              value: choice.family,
-                              child: Text(choice.label,
-                                  style: TextStyle(fontFamily: choice.family)),
-                            ),
-                        ],
-                        onChanged: (value) =>
-                            unawaited(state.setFontFamily(value)),
-                      )),
-                ),
-              ),
-              _Row(
-                icon: Icons.format_size,
-                title: '字号',
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if ((scale - AppState.defaultFontScale).abs() > 0.001)
-                      TextButton(
-                        style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact),
-                        onPressed: () => unawaited(
-                            state.setFontScale(AppState.defaultFontScale)),
-                        child:
-                            const Text('恢复默认', style: TextStyle(fontSize: 12)),
-                      ),
-                    Text('${(scale * 100).round()}%',
-                        style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: context.subtle)),
-                  ],
-                ),
-              ),
-              Slider(
-                value: scale,
-                min: 0.85,
-                max: android ? 1.6 : 1.4,
-                divisions: android ? 15 : 11,
-                label: '${(scale * 100).round()}%',
-                onChanged: (value) => unawaited(state.setFontScale(value)),
-              ),
-              if (!android)
-                ValueListenableBuilder<double>(
-                  valueListenable: state.uiScaleNotifier,
-                  builder: (context, uiScale, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _Row(
-                        icon: Icons.zoom_in_rounded,
-                        title: '界面缩放',
-                        help: '调整桌面端整体界面与弹窗缩放比例，支持 Ctrl + / - / 0 快捷缩放',
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if ((uiScale - AppState.defaultUiScale).abs() >
-                                0.001)
-                              TextButton(
-                                style: TextButton.styleFrom(
-                                    visualDensity: VisualDensity.compact),
-                                onPressed: () => unawaited(
-                                    state.setUiScale(AppState.defaultUiScale)),
-                                child: const Text('恢复默认',
-                                    style: TextStyle(fontSize: 12)),
-                              ),
-                            IconButton(
-                              icon: const Icon(Icons.remove_rounded, size: 18),
-                              visualDensity: VisualDensity.compact,
-                              tooltip: '缩小 (Ctrl + -)',
-                              onPressed: uiScale <= 0.851
-                                  ? null
-                                  : () => unawaited(state.stepUiScale(-0.05)),
-                            ),
-                            Text('${(uiScale * 100).round()}%',
-                                style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: context.subtle)),
-                            IconButton(
-                              icon: const Icon(Icons.add_rounded, size: 18),
-                              visualDensity: VisualDensity.compact,
-                              tooltip: '放大 (Ctrl + +)',
-                              onPressed: uiScale >= 1.499
-                                  ? null
-                                  : () => unawaited(state.stepUiScale(0.05)),
-                            ),
-                          ],
+                  const SizedBox(width: 20),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 640),
+                        child: ListView.separated(
+                          key: ValueKey('settings-pc-panel-$_pcCategory'),
+                          controller: _scroll,
+                          padding: const EdgeInsets.only(bottom: 28),
+                          itemCount: groups.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 10),
+                          itemBuilder: (_, index) =>
+                              Entrance(child: groups[index]),
                         ),
                       ),
-                      Slider(
-                        value: uiScale,
-                        min: 0.85,
-                        max: 1.5,
-                        divisions: 13,
-                        label: '${(uiScale * 100).round()}%',
-                        onChanged: (value) =>
-                            unawaited(state.setUiScale(value)),
-                      ),
-                    ],
-                  ),
-                ),
-              if (!android)
-                ValueListenableBuilder<bool>(
-                  valueListenable: state.autoZoomOnMaximizeNotifier,
-                  builder: (context, autoZoom, _) => _SwitchRow(
-                    icon: Icons.open_in_full_rounded,
-                    title: '最大化放大',
-                    help: '窗口最大化时自动适度放大界面与弹窗，避免大屏下内容偏小',
-                    value: autoZoom,
-                    onChanged: (value) =>
-                        unawaited(state.setAutoZoomOnMaximize(value)),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-      // ── 接收 ──
-      _Section(
-        title: '接收',
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _Row(
-              icon: Icons.folder_outlined,
-              title: '保存位置',
-              help: '收到的文件存在这里；同名文件会自动加序号，不会覆盖',
-              below: FutureBuilder(
-                future: state.gateway.receiveDirectory(),
-                builder: (context, snapshot) => SelectableText(
-                  snapshot.hasError
-                      ? '无法访问，请先授予文件访问权限'
-                      : snapshot.data?.path ?? '…',
-                  style: TextStyle(fontSize: 12.5, color: context.subtle),
-                ),
-              ),
-            ),
-            if (android)
-              FutureBuilder<bool>(
-                future: state.gateway.hasStorageAccess(),
-                builder: (context, snapshot) {
-                  if (snapshot.data != false) return const SizedBox.shrink();
-                  return _Row(
-                    icon: Icons.warning_amber_rounded,
-                    title: '需要文件访问权限',
-                    trailing: TextButton(
-                      onPressed: () async {
-                        await state.gateway.requestStorageAccess();
-                        if (mounted) setState(() {});
-                      },
-                      child: const Text('去授权'),
                     ),
-                  );
-                },
-              ),
-            _SwitchRow(
-              icon: Icons.mark_chat_read_outlined,
-              title: '自动接收',
-              help: '开启后自动接收已配对设备发来的文件；关闭则每次新会话弹窗确认（60 秒不处理自动拒绝）',
-              value: !state.askBeforeReceive,
-              onChanged: (value) => state.setAskBeforeReceive(!value),
-            ),
-            if (!android)
-              _SwitchRow(
-                  icon: Icons.content_paste_go_rounded,
-                  title: "自动复制",
-                  value: state.autoCopyReceived,
-                  onChanged: state.setAutoCopyReceived),
-          ],
-        ),
-      ),
-      // ── 提示音 ──
-      _Section(
-        title: '提示音',
-        help: '6 款柔音可选，点击喇叭即可试听。Android 8+ 自动按音效切换独立通知渠道。',
-        child: Column(
-          children: [
-            _Row(
-              icon: Icons.chat_bubble_outline_rounded,
-              title: '消息音效',
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  DropdownButton<String>(
-                    value: normalizeSoundId(state.messageSound),
-                    underline: const SizedBox.shrink(),
-                    borderRadius: BorderRadius.circular(14),
-                    isDense: true,
-                    items: [
-                      for (final s in notificationSounds)
-                        DropdownMenuItem(value: s.id, child: Text(s.label)),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) {
-                        unawaited(state.setMessageSound(value));
-                        setState(() {});
-                      }
-                    },
-                  ),
-                  IconButton(
-                    tooltip: '试听',
-                    icon: const Icon(Icons.volume_up_outlined, size: 19),
-                    onPressed: state.messageSound == 'mute'
-                        ? null
-                        : () =>
-                            unawaited(SoundService.play(state.messageSound)),
                   ),
                 ],
               ),
             ),
-            _Row(
-              icon: Icons.notifications_none_rounded,
-              title: '待办音效',
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  DropdownButton<String>(
-                    value: normalizeSoundId(state.todoSound),
-                    underline: const SizedBox.shrink(),
-                    borderRadius: BorderRadius.circular(14),
-                    isDense: true,
-                    items: [
-                      for (final s in notificationSounds)
-                        DropdownMenuItem(value: s.id, child: Text(s.label)),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) {
-                        unawaited(state.setTodoSound(value));
-                        setState(() {});
-                      }
-                    },
-                  ),
-                  IconButton(
-                    tooltip: '试听',
-                    icon: const Icon(Icons.volume_up_outlined, size: 19),
-                    onPressed: state.todoSound == 'mute'
-                        ? null
-                        : () => unawaited(SoundService.play(state.todoSound)),
-                  ),
-                ],
+          ),
+        );
+      }
+      // 窄窗：无侧栏，单列紧凑分组。
+      final children = <Widget>[];
+      for (var i = 0; i < _pcCategories.length; i++) {
+        if (i > 0) children.add(const SizedBox(height: 14));
+        children.add(Padding(
+          padding: EdgeInsets.fromLTRB(2, i == 0 ? 0 : 4, 0, 6),
+          child: Text(
+            _pcCategories[i].title,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: context.subtle,
+            ),
+          ),
+        ));
+        final groups = _pcCategoryGroups(state, i);
+        for (var j = 0; j < groups.length; j++) {
+          if (j > 0) children.add(const SizedBox(height: 10));
+          children.add(Entrance(child: groups[j]));
+        }
+      }
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: ListView(
+            controller: _scroll,
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            children: children,
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _compactIconButton({
+    required IconData icon,
+    required String tooltip,
+    VoidCallback? onPressed,
+    double size = 18,
+  }) {
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      icon: Icon(icon, size: size),
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+      style: IconButton.styleFrom(
+        foregroundColor: context.subtle,
+        disabledForegroundColor: context.subtle.withValues(alpha: 0.35),
+        minimumSize: const Size(30, 30),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.compact,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+    );
+  }
+
+  Widget _profileRow(AppState state, {required bool android}) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+      child: Row(
+        children: [
+          Tooltip(
+            message: '更换头像（右键或长按清除）',
+            child: GestureDetector(
+              onTap: _pickAvatar,
+              onSecondaryTap: () => unawaited(state.setSelfAvatar(null)),
+              onLongPress: () => unawaited(state.setSelfAvatar(null)),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: DeviceAvatar(
+                  size: android ? 36 : 42,
+                  icon: android ? Icons.smartphone : Icons.computer,
+                  bytes: state.selfAvatarBytes,
+                ),
               ),
             ),
+          ),
+          SizedBox(width: android ? 10 : 12),
+          Expanded(
+            child: TextField(
+              controller: nameController,
+              focusNode: _nicknameFocus,
+              onSubmitted: (_) => _nicknameFocus.unfocus(),
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w500,
+                color: context.ink,
+              ),
+              decoration: InputDecoration(
+                hintText: state.defaultDeviceName,
+                hintStyle: TextStyle(color: context.subtle),
+                isDense: true,
+                isCollapsed: true,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                filled: false,
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+          ),
+          if (android) ...[
+            const SizedBox(width: 6),
+            OutlinedButton(
+              style: _compactOutlinedStyle(context).copyWith(
+                padding: const WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 8)),
+                minimumSize: const WidgetStatePropertyAll(Size(0, 30)),
+              ),
+              onPressed: () => openScanner(context, state),
+              child: const Text('扫码'),
+            ),
+            const SizedBox(width: 4),
+            OutlinedButton(
+              style: _compactOutlinedStyle(context).copyWith(
+                padding: const WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 8)),
+                minimumSize: const WidgetStatePropertyAll(Size(0, 30)),
+              ),
+              onPressed: () => showPairingDialog(context, state),
+              child: const Text('配对码'),
+            ),
           ],
-        ),
+        ],
       ),
-      // ── 截图（电脑） ──
-      if (!android)
-        _Section(
-          title: '截图',
-          child: Column(
-            children: [
-              _Row(
-                icon: Icons.keyboard_outlined,
-                title: '截图热键',
-                help: '框选好后再按一次截图键 = 复制，Enter = 发给手机，Esc = 退出',
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                        state.screenshotHotkeyUnavailable
-                            ? '${state.screenshotHotkeyLabel} 被占用'
-                            : state.screenshotHotkeyLabel,
-                        style: TextStyle(
-                            fontSize: 13,
-                            color: state.screenshotHotkeyUnavailable
-                                ? Colors.orange
-                                : context.subtle)),
-                    const SizedBox(width: 8),
-                    OutlinedButton(
-                      onPressed: _recordHotkey,
-                      child: const Text('修改'),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      if (state.hasAutoSync)
-        // ── 自动同步（手机） ──
-        _Section(
-          title: '自动同步',
-          child: Column(
-            children: [
-              if (state.deviceStore.devices.length >= 2)
-                _Row(
-                  icon: Icons.computer_outlined,
-                  title: '同步目标',
-                  help: state.autoSync.pausedCount > 0
-                      ? '旧队列有 ${state.autoSync.pausedCount} 项无法确认目标，已暂停。请手动选择文件发送。'
-                      : '系统截屏、悬浮球截屏和录屏必须指定设备，离线时等待该设备上线',
-                  trailing: DropdownButton<String>(
-                    value: () {
-                      final preferred = state.autoSync.preferredTargetId;
-                      final ids = {
-                        for (final device in state.deviceStore.devices)
-                          device.id,
-                      };
-                      return preferred != null && ids.contains(preferred)
-                          ? preferred
-                          : '';
-                    }(),
-                    underline: const SizedBox.shrink(),
-                    borderRadius: BorderRadius.circular(14),
-                    items: [
-                      const DropdownMenuItem(value: '', child: Text('自动')),
-                      for (final device in state.deviceStore.devices)
-                        DropdownMenuItem(
-                            value: device.id,
-                            child: Text(device.name,
-                                overflow: TextOverflow.ellipsis)),
-                    ],
-                    onChanged: (value) async {
-                      await state.setSyncTargetDevice(
-                          (value == null || value.isEmpty) ? null : value);
-                      if (context.mounted) setState(() {});
-                    },
-                  ),
-                ),
-              _SwitchRow(
-                icon: Icons.content_paste_rounded,
-                title: '剪切互通',
-                help: '在配对设备间同步剪贴板文字',
-                value: android
-                    ? state.autoSync.clipboardEnabled
-                    : state.autoSync.desktopClipboardOptIn,
-                onChanged: (value) async {
-                  await state.setSyncClipboard(value);
-                  if (context.mounted) setState(() {});
-                },
-              ),
-              if (android)
-                _SwitchRow(
-                  icon: Icons.download_rounded,
-                  title: '同步文件',
-                  help:
-                      '连接期间，下载目录及其子文件夹（微信、QQ、浏览器等）新下载的文件自动发到电脑；安装包和下载中的临时文件除外',
-                  value: state.autoSync.filesEnabled,
-                  onChanged: (value) async {
-                    await state.setSyncFiles(value);
-                    if (context.mounted) setState(() {});
-                  },
-                ),
-            ],
-          ),
-        ),
-      // ── 悬浮与后台（手机，按字数短 → 长） ──
-      if (android)
-        _Section(
-          title: '悬浮与后台',
-          child: Column(
-            children: [
-              _SwitchRow(
-                icon: Icons.power_settings_new_rounded,
-                title: '开机自启',
-                value: _bootAutostart,
-                onChanged: _toggleBootAutostart,
-              ),
-              _SwitchRow(
-                icon: Icons.folder_shared_outlined,
-                title: '免确认共享',
-                help: '允许已配对电脑直接查看手机最近一小时的文件，无需每次弹窗确认',
-                value: state.recentAlwaysAllowEnabled,
-                onChanged: (value) =>
-                    unawaited(state.setRecentAlwaysAllowEnabled(value)),
-              ),
-              _SwitchRow(
-                icon: Icons.visibility_off_outlined,
-                title: '隐藏任务卡',
-                help: '开启后多任务界面里看不到原传，后台照常接收文件。从桌面图标、通知或悬浮球都能打开',
-                value: _hideRecents,
-                onChanged: (value) async {
-                  await widget.appState.gateway.setHideFromRecents(value);
-                  if (mounted) setState(() => _hideRecents = value);
-                },
-              ),
-              _SwitchRow(
-                icon: Icons.content_paste_search_outlined,
-                title: '远程剪贴板',
-                help: '允许已配对电脑 Any 在局域网直连下读取/写入手机剪贴板，可随时关闭',
-                value: state.phoneRpc.permissions.clipboardRead &&
-                    state.phoneRpc.permissions.clipboardWrite,
-                onChanged: (value) async {
-                  await state.phoneRpc.update(state.phoneRpc.permissions
-                      .copyWith(clipboardRead: value, clipboardWrite: value));
-                  if (mounted) setState(() {});
-                },
-              ),
-              _SwitchRow(
-                icon: Icons.folder_open_outlined,
-                title: '远程读文件',
-                help: '允许已配对电脑 Any 读取原传共享目录内的文件，可随时关闭',
-                value: state.phoneRpc.permissions.fileRead,
-                onChanged: (value) async {
-                  await state.phoneRpc.update(
-                      state.phoneRpc.permissions.copyWith(fileRead: value));
-                  if (mounted) setState(() {});
-                },
-              ),
-            ],
-          ),
-        ),
-      // ── 窗口与启动（电脑） ──
-      if (!android)
-        _Section(
-          title: '窗口与启动',
-          child: Column(
-            children: [
-              if (_autostartEnabled == true)
-                _Row(
-                  icon: Icons.launch_outlined,
-                  title: '启动状态',
-                  help: '静默驻托盘：不弹窗口，点托盘图标唤出。',
-                  trailing: DropdownButton<StartupMode>(
-                    value: _startupMode,
-                    underline: const SizedBox.shrink(),
-                    borderRadius: BorderRadius.circular(14),
-                    items: [
-                      for (final mode in StartupMode.values)
-                        DropdownMenuItem(value: mode, child: Text(mode.label)),
-                    ],
-                    onChanged: (mode) {
-                      if (mode != null) unawaited(_changeStartupMode(mode));
-                    },
-                  ),
-                ),
-              _Row(
-                icon: Icons.picture_in_picture_alt_outlined,
-                title: '窗口形态',
-                trailing: OutlinedButton(
-                  onPressed: () => state.setDisplayMode(DisplayMode.panel),
-                  child: const Text('悬浮小窗'),
-                ),
-              ),
-              _SwitchRow(
-                icon: Icons.power_settings_new_rounded,
-                title: '开机自启',
-                value: _autostartEnabled ?? false,
-                onChanged: _autostartEnabled == null ? null : _toggleAutostart,
-              ),
-            ],
-          ),
-        ),
-      // ── 关于原传 ──
-      _Section(
-        title: '关于原传',
-        help: '文件只在已配对设备间加密直连，不经过第三方服务器；原样传输不压缩，完成后做 SHA-256 校验。',
-        child: _Row(
-          icon: Icons.info_outline_rounded,
-          title: '原传 v$appVersion',
-          trailing: FilledButton.tonalIcon(
-            onPressed: _checkingUpdate ? null : _checkUpdate,
-            icon: _checkingUpdate
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.update, size: 18),
-            label: Text(_checkingUpdate ? '正在检查…' : '检查更新'),
-          ),
-        ),
+    );
+  }
+
+  Widget _pairingCodeRow(AppState state) {
+    return _SettingRow(
+      icon: Icons.qr_code_2_rounded,
+      title: '本机配对码',
+      trailing: OutlinedButton(
+        style: _compactOutlinedStyle(context),
+        onPressed: () => showPairingDialog(context, state),
+        child: const Text('出示'),
       ),
+    );
+  }
+
+  List<Widget> _deviceRows(AppState state) {
+    if (state.deviceStore.devices.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+          child: Text(
+            '暂无已配对设备',
+            style: TextStyle(fontSize: 12.5, color: context.subtle),
+          ),
+        ),
+      ];
+    }
+    return [
+      for (final device in state.deviceStore.devices)
+        _SettingRow(
+          icon: Icons.verified_user_outlined,
+          title: device.name,
+          trailing: _compactIconButton(
+            icon: Icons.delete_outline,
+            tooltip: '删除配对',
+            onPressed: () async {
+              await state.removeDevice(device.id);
+              if (mounted) setState(() {});
+            },
+          ),
+        ),
     ];
-    final byTitle = {for (final part in parts) part.title: part.child};
-    _Section group(String title, List<String> keys) => _Section(
-        title: title,
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          for (final key in keys)
-            if (byTitle[key] != null) byTitle[key]!
-        ]));
-    final sections = android
-        ? [
-            group('账号与设备', ['本机资料', '配对设备']),
-            group('外观与声音', ['外观', '提示音']),
-            group('传输与同步', ['接收', '自动同步']),
-            group('后台与关于', ['悬浮与后台', '关于原传']),
-          ]
-        : parts;
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 780),
-        child: ListView.separated(
-          controller: _scroll,
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-          itemCount: sections.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 12),
-          itemBuilder: (context, index) => sections[index],
+  }
+
+  Widget _themeRow(AppState state) {
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: state.themeModeNotifier,
+      builder: (context, mode, _) => _SettingRow(
+        icon: Icons.contrast_outlined,
+        title: '主题',
+        trailing: CleanSlidingPill<ThemeMode>(
+          key: const ValueKey('theme-pill'),
+          options: const [
+            CleanOption(ThemeMode.light, '浅色'),
+            CleanOption(ThemeMode.dark, '深色'),
+            CleanOption(ThemeMode.system, '跟随'),
+          ],
+          value: mode,
+          itemWidth: 52,
+          height: 30,
+          onChanged: (value) => unawaited(state.setThemeMode(value)),
         ),
       ),
     );
+  }
+
+  String _shortFontLabel(String label) =>
+      label.replaceAll('（默认）', '').replaceAll('（需已安装）', '').trim();
+
+  Widget _fontRow(AppState state) {
+    return ValueListenableBuilder<String?>(
+      valueListenable: state.fontFamilyNotifier,
+      builder: (context, family, _) => _SettingRow(
+        icon: Icons.font_download_outlined,
+        title: '字体',
+        trailing: CleanSelectTrigger<String?>(
+          key: const ValueKey('font-select'),
+          value: family,
+          maxWidth: 190,
+          menuTitle: '选择字体',
+          options: [
+            for (final choice in fontChoices)
+              CleanOption<String?>(
+                choice.family,
+                choice.label,
+                shortLabel: _shortFontLabel(choice.label),
+                style: TextStyle(fontFamily: choice.family),
+              ),
+          ],
+          onChanged: (value) => unawaited(state.setFontFamily(value)),
+        ),
+      ),
+    );
+  }
+
+  Widget _fontSizeRow(AppState state, {required bool android}) {
+    return ValueListenableBuilder<double>(
+      valueListenable: state.fontScaleNotifier,
+      builder: (context, scale, _) => _SettingRow(
+        icon: Icons.format_size,
+        title: '字号',
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if ((scale - AppState.defaultFontScale).abs() > 0.001)
+              TextButton(
+                style: _compactTextStyle(context),
+                onPressed: () =>
+                    unawaited(state.setFontScale(AppState.defaultFontScale)),
+                child: const Text('恢复默认'),
+              ),
+            Text(
+              '${(scale * 100).round()}%',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: context.subtle,
+              ),
+            ),
+          ],
+        ),
+        below: _CompactSlider(
+          value: scale,
+          min: 0.85,
+          max: android ? 1.6 : 1.4,
+          divisions: android ? 15 : 11,
+          label: '${(scale * 100).round()}%',
+          onChanged: (value) => unawaited(state.setFontScale(value)),
+        ),
+      ),
+    );
+  }
+
+  Widget _uiScaleRow(AppState state) {
+    return ValueListenableBuilder<double>(
+      valueListenable: state.uiScaleNotifier,
+      builder: (context, uiScale, _) => _SettingRow(
+        icon: Icons.zoom_in_rounded,
+        title: '界面缩放',
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if ((uiScale - AppState.defaultUiScale).abs() > 0.001)
+              TextButton(
+                style: _compactTextStyle(context),
+                onPressed: () =>
+                    unawaited(state.setUiScale(AppState.defaultUiScale)),
+                child: const Text('恢复默认'),
+              ),
+            _compactIconButton(
+              icon: Icons.remove_rounded,
+              tooltip: '缩小 (Ctrl + -)',
+              onPressed: uiScale <= 0.851
+                  ? null
+                  : () => unawaited(state.stepUiScale(-0.05)),
+            ),
+            Text(
+              '${(uiScale * 100).round()}%',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: context.subtle,
+              ),
+            ),
+            _compactIconButton(
+              icon: Icons.add_rounded,
+              tooltip: '放大 (Ctrl + +)',
+              onPressed: uiScale >= 1.499
+                  ? null
+                  : () => unawaited(state.stepUiScale(0.05)),
+            ),
+          ],
+        ),
+        below: _CompactSlider(
+          value: uiScale,
+          min: 0.85,
+          max: 1.5,
+          divisions: 13,
+          label: '${(uiScale * 100).round()}%',
+          onChanged: (value) => unawaited(state.setUiScale(value)),
+        ),
+      ),
+    );
+  }
+
+  Widget _autoZoomRow(AppState state) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: state.autoZoomOnMaximizeNotifier,
+      builder: (context, autoZoom, _) => _SettingRow(
+        icon: Icons.open_in_full_rounded,
+        title: '最大化放大',
+        hint: '最大化时自动放大界面',
+        trailing: _CleanSwitch(
+          value: autoZoom,
+          onChanged: (value) => unawaited(state.setAutoZoomOnMaximize(value)),
+        ),
+      ),
+    );
+  }
+
+  Widget _soundRow(AppState state, {required bool todo}) {
+    final soundId =
+        normalizeSoundId(todo ? state.todoSound : state.messageSound);
+    return _SettingRow(
+      icon: todo
+          ? Icons.notifications_none_rounded
+          : Icons.chat_bubble_outline_rounded,
+      title: todo ? '待办音效' : '消息音效',
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CleanSelectTrigger<String>(
+            key: ValueKey(todo ? 'todo-sound-select' : 'message-sound-select'),
+            value: soundId,
+            maxWidth: 130,
+            menuTitle: todo ? '选择待办音效' : '选择消息音效',
+            options: [
+              for (final sound in notificationSounds)
+                CleanOption<String>(sound.id, sound.label),
+            ],
+            onChanged: (value) {
+              if (todo) {
+                unawaited(state.setTodoSound(value));
+              } else {
+                unawaited(state.setMessageSound(value));
+              }
+              setState(() {});
+            },
+          ),
+          const SizedBox(width: 2),
+          _compactIconButton(
+            icon: Icons.volume_up_outlined,
+            tooltip: '试听',
+            size: 19,
+            onPressed: soundId == 'mute'
+                ? null
+                : () => unawaited(SoundService.play(
+                    todo ? state.todoSound : state.messageSound)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _saveLocationBlock(AppState state, {required bool android}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SettingRow(
+          icon: Icons.folder_outlined,
+          title: '保存位置',
+          below: FutureBuilder<String?>(
+            future: _cachedReceivePath(state),
+            builder: (context, snapshot) => SelectableText(
+              snapshot.connectionState != ConnectionState.done
+                  ? '…'
+                  : (snapshot.data ?? '无法访问，请先授予文件访问权限'),
+              maxLines: 1,
+              style: TextStyle(fontSize: 11.5, color: context.subtle),
+            ),
+          ),
+        ),
+        if (android)
+          FutureBuilder<bool>(
+            future: _cachedStorageAccess(state),
+            builder: (context, snapshot) {
+              if (snapshot.data != false) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Divider(height: 1, thickness: 1, color: context.line),
+                  _SettingRow(
+                    icon: Icons.warning_amber_rounded,
+                    title: '文件权限',
+                    trailing: TextButton(
+                      style:
+                          _compactTextStyle(context, foreground: context.ink),
+                      onPressed: () async {
+                        await state.gateway.requestStorageAccess();
+                        if (mounted) {
+                          setState(() {
+                            _storageAccessFuture = null;
+                            _receivePathFuture = null;
+                          });
+                        }
+                      },
+                      child: const Text('去授权'),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _autoReceiveRow(AppState state) {
+    return _SettingRow(
+      icon: Icons.mark_chat_read_outlined,
+      title: '自动接收',
+      hint: '关闭后接收前需确认',
+      trailing: _CleanSwitch(
+        value: !state.askBeforeReceive,
+        onChanged: (value) async {
+          await state.setAskBeforeReceive(!value);
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _autoCopyRow(AppState state) {
+    return _SettingRow(
+      icon: Icons.content_paste_go_rounded,
+      title: '自动复制',
+      trailing: _CleanSwitch(
+        value: state.autoCopyReceived,
+        onChanged: (value) async {
+          await state.setAutoCopyReceived(value);
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _syncTargetRow(AppState state) {
+    final preferred = state.autoSync.preferredTargetId;
+    final ids = {
+      for (final device in state.deviceStore.devices) device.id,
+    };
+    final current =
+        preferred != null && ids.contains(preferred) ? preferred : '';
+    return _SettingRow(
+      icon: Icons.computer_outlined,
+      title: '同步目标',
+      hint: state.autoSync.pausedCount > 0 ? '旧队列已暂停，请手动发送' : null,
+      trailing: CleanSelectTrigger<String>(
+        key: const ValueKey('sync-target-select'),
+        value: current,
+        maxWidth: 150,
+        menuTitle: '选择同步目标',
+        options: [
+          const CleanOption<String>('', '自动'),
+          for (final device in state.deviceStore.devices)
+            CleanOption<String>(device.id, device.name),
+        ],
+        onChanged: (value) async {
+          await state.setSyncTargetDevice(value.isEmpty ? null : value);
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _clipboardSyncRow(AppState state, {required bool android}) {
+    return _SettingRow(
+      icon: Icons.content_paste_rounded,
+      title: '剪切互通',
+      trailing: _CleanSwitch(
+        value: android
+            ? state.autoSync.clipboardEnabled
+            : state.autoSync.desktopClipboardOptIn,
+        onChanged: (value) async {
+          await state.setSyncClipboard(value);
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _syncFilesRow(AppState state) {
+    return _SettingRow(
+      icon: Icons.download_rounded,
+      title: '同步文件',
+      hint: '下载目录新文件自动发送',
+      trailing: _CleanSwitch(
+        value: state.autoSync.filesEnabled,
+        onChanged: (value) async {
+          await state.setSyncFiles(value);
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _screenshotRow(AppState state) {
+    return _SettingRow(
+      icon: Icons.keyboard_outlined,
+      title: '截图热键',
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            state.screenshotHotkeyUnavailable
+                ? '${state.screenshotHotkeyLabel} 被占用'
+                : state.screenshotHotkeyLabel,
+            style: TextStyle(
+              fontSize: 12,
+              color: state.screenshotHotkeyUnavailable
+                  ? context.danger
+                  : context.subtle,
+            ),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton(
+            style: _compactOutlinedStyle(context),
+            onPressed: _recordHotkey,
+            child: const Text('修改'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _startupRows(AppState state) {
+    return [
+      _SettingRow(
+        icon: Icons.power_settings_new_rounded,
+        title: '开机自启',
+        trailing: _CleanSwitch(
+          value: _autostartEnabled ?? false,
+          onChanged: _autostartEnabled == null ? null : _toggleAutostart,
+        ),
+      ),
+      if (_autostartEnabled == true)
+        _SettingRow(
+          icon: Icons.launch_outlined,
+          title: '启动状态',
+          trailing: CleanSlidingPill<StartupMode>(
+            key: const ValueKey('startup-pill'),
+            options: [
+              for (final mode in StartupMode.values)
+                CleanOption<StartupMode>(mode, mode.label),
+            ],
+            value: _startupMode,
+            itemWidth: 80,
+            height: 30,
+            onChanged: (mode) => unawaited(_changeStartupMode(mode)),
+          ),
+        ),
+      _SettingRow(
+        icon: Icons.picture_in_picture_alt_outlined,
+        title: '窗口形态',
+        trailing: OutlinedButton(
+          style: _compactOutlinedStyle(context),
+          onPressed: () => state.setDisplayMode(DisplayMode.panel),
+          child: const Text('悬浮小窗'),
+        ),
+      ),
+    ];
+  }
+
+  Widget _aboutRow(AppState state) {
+    return _SettingRow(
+      icon: Icons.info_outline_rounded,
+      title: '原传 v$appVersion',
+      trailing: OutlinedButton.icon(
+        style: _compactOutlinedStyle(context),
+        onPressed: _checkingUpdate ? null : _checkUpdate,
+        icon: _checkingUpdate
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.update, size: 16),
+        label: Text(_checkingUpdate ? '正在检查…' : '检查更新'),
+      ),
+    );
+  }
+
+  List<Widget> _appearanceRows(AppState state, {required bool android}) {
+    return [
+      _themeRow(state),
+      _fontRow(state),
+      _fontSizeRow(state, android: android),
+      if (!android) _uiScaleRow(state),
+      if (!android) _autoZoomRow(state),
+    ];
+  }
+
+  List<Widget> _soundRows(AppState state) {
+    return [
+      _soundRow(state, todo: false),
+      _soundRow(state, todo: true),
+    ];
+  }
+
+  List<Widget> _receiveRows(AppState state, {required bool android}) {
+    return [
+      _saveLocationBlock(state, android: android),
+      _autoReceiveRow(state),
+      if (!android) _autoCopyRow(state),
+    ];
+  }
+
+  List<Widget> _autoSyncRows(AppState state, {required bool android}) {
+    return [
+      if (state.deviceStore.devices.length >= 2) _syncTargetRow(state),
+      _clipboardSyncRow(state, android: android),
+      if (android) _syncFilesRow(state),
+    ];
+  }
+
+  List<Widget> _backgroundRows(AppState state) {
+    return [
+      _SettingRow(
+        icon: Icons.power_settings_new_rounded,
+        title: '开机自启',
+        trailing: _CleanSwitch(
+          value: _bootAutostart,
+          onChanged: _toggleBootAutostart,
+        ),
+      ),
+      _SettingRow(
+        icon: Icons.folder_shared_outlined,
+        title: '免确认共享',
+        hint: '最近文件免确认查看',
+        trailing: _CleanSwitch(
+          value: state.recentAlwaysAllowEnabled,
+          onChanged: (value) async {
+            await state.setRecentAlwaysAllowEnabled(value);
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      _SettingRow(
+        icon: Icons.visibility_off_outlined,
+        title: '隐藏任务卡',
+        hint: '多任务界面隐藏',
+        trailing: _CleanSwitch(
+          value: _hideRecents,
+          onChanged: (value) async {
+            await state.gateway.setHideFromRecents(value);
+            if (mounted) setState(() => _hideRecents = value);
+          },
+        ),
+      ),
+      _SettingRow(
+        icon: Icons.content_paste_search_outlined,
+        title: '远程剪贴板',
+        trailing: _CleanSwitch(
+          value: state.phoneRpc.permissions.clipboardRead &&
+              state.phoneRpc.permissions.clipboardWrite,
+          onChanged: (value) async {
+            await state.phoneRpc.update(state.phoneRpc.permissions
+                .copyWith(clipboardRead: value, clipboardWrite: value));
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      _SettingRow(
+        icon: Icons.folder_open_outlined,
+        title: '远程读文件',
+        trailing: _CleanSwitch(
+          value: state.phoneRpc.permissions.fileRead,
+          onChanged: (value) async {
+            await state.phoneRpc
+                .update(state.phoneRpc.permissions.copyWith(fileRead: value));
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _pcCategoryGroups(AppState state, int index) {
+    switch (index) {
+      case 0:
+        return [
+          _SettingsGroupCard(
+            title: '本机资料',
+            children: [_profileRow(state, android: false)],
+          ),
+          _SettingsGroupCard(
+            title: '配对设备',
+            children: [
+              _pairingCodeRow(state),
+              ..._deviceRows(state),
+            ],
+          ),
+        ];
+      case 1:
+        return [
+          _SettingsGroupCard(
+            title: '外观',
+            children: _appearanceRows(state, android: false),
+          ),
+          _SettingsGroupCard(
+            title: '提示音',
+            children: _soundRows(state),
+          ),
+        ];
+      case 2:
+        return [
+          _SettingsGroupCard(
+            title: '接收',
+            children: _receiveRows(state, android: false),
+          ),
+          if (state.hasAutoSync)
+            _SettingsGroupCard(
+              title: '自动同步',
+              children: _autoSyncRows(state, android: false),
+            ),
+        ];
+      case 3:
+        return [
+          _SettingsGroupCard(
+            title: '窗口启动',
+            children: _startupRows(state),
+          ),
+          _SettingsGroupCard(
+            title: '截图',
+            children: [_screenshotRow(state)],
+          ),
+        ];
+      default:
+        return [
+          _SettingsGroupCard(
+            title: '关于原传',
+            children: [_aboutRow(state)],
+          ),
+        ];
+    }
+  }
+
+  List<Widget> _androidCards(AppState state) {
+    return [
+      _SettingsGroupCard(
+        key: const ValueKey('settings-android-group-0'),
+        title: '账号与设备',
+        children: [
+          _profileRow(state, android: true),
+          ..._deviceRows(state),
+        ],
+      ),
+      _SettingsGroupCard(
+        key: const ValueKey('settings-android-group-1'),
+        title: '外观与声音',
+        children: [
+          ..._appearanceRows(state, android: true),
+          ..._soundRows(state),
+        ],
+      ),
+      _SettingsGroupCard(
+        key: const ValueKey('settings-android-group-2'),
+        title: '传输与同步',
+        children: [
+          ..._receiveRows(state, android: true),
+          if (state.hasAutoSync) ..._autoSyncRows(state, android: true),
+        ],
+      ),
+      _SettingsGroupCard(
+        key: const ValueKey('settings-android-group-3'),
+        title: '后台与关于',
+        children: [
+          ..._backgroundRows(state),
+          _aboutRow(state),
+        ],
+      ),
+    ];
   }
 }
 
@@ -1052,7 +1295,7 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
     try {
       final elevated = await _native.invokeMethod<bool>('isElevated');
       if (mounted) setState(() => _elevated = elevated);
-    } on PlatformException {
+    } catch (_) {
       // Remote control remains available with the current privileges.
     }
   }
@@ -1147,182 +1390,283 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
           manualSelection: _selection,
           lastDeviceId: host.lastDeviceId,
         );
-        return _Section(
-          title: '远程桌面',
-          help:
-              '将手机和电脑连接到同一 Wi-Fi 或热点。开启后，在手机与这台电脑的聊天页点右上角电脑图标。退出原传或关闭远控即结束授权。',
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (host.legacyCursorMarker) ...[
-                  Container(
-                    key: const ValueKey('legacy-cursor-banner'),
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: context.chip,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: context.line),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+        final elevated = _elevated == true;
+        final statusText = host.busy
+            ? '启动中…'
+            : host.running
+                ? '串流中 · ${host.targetHeight}P · ${host.targetFps}Hz'
+                : '未开启';
+        final canPickDevice = !(host.running || host.busy);
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 540),
+            child: Container(
+              key: const ValueKey('remote-desktop-card'),
+              decoration: BoxDecoration(
+                color: context.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: context.line),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    child: Row(
                       children: [
                         Text(
-                          '检测到旧版本远控留下的系统光标替换标记',
+                          '远程桌面',
                           style: TextStyle(
+                            fontFamily: context.titleFont,
+                            fontSize: 16,
                             fontWeight: FontWeight.w600,
                             color: context.ink,
                           ),
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '旧版本可能把 Windows 系统指针换成了固定的 96×96 图案。点「恢复系统光标」会让 Windows 按当前设置重新加载全部系统指针，只执行一次，成功后清除该标记；不会改动你的指针大小、颜色或方案。',
-                          style: TextStyle(fontSize: 12, color: context.subtle),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton(
-                          key: const ValueKey('legacy-cursor-restore'),
-                          onPressed: _restoreLegacyCursor,
-                          child: const Text('恢复系统光标'),
-                        ),
-                        if (_cursorRestoreFailed) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            '恢复未成功，旧版标记已保留，可稍后重试。',
+                        const Spacer(),
+                        Container(
+                          key: const ValueKey('remote-status-badge'),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: context.chip,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: context.line),
+                          ),
+                          child: Text(
+                            statusText,
                             style: TextStyle(
-                              fontSize: 12,
-                              color: Theme.of(context).colorScheme.error,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: context.subtle,
                             ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, thickness: 1, color: context.line),
+                  _RemoteRow(
+                    label: '授权设备',
+                    trailing: CleanSelectTrigger<String>(
+                      key: const ValueKey('remote-device-select'),
+                      options: [
+                        for (final d in devices)
+                          CleanOption<String>(
+                            d.device.id,
+                            '${d.device.name}${d.online ? '' : '（离线）'}',
+                          ),
+                      ],
+                      value: current,
+                      hint: devices.isEmpty ? '请先与手机配对' : '选择已配对的手机',
+                      maxWidth: 230,
+                      menuTitle: '选择授权设备',
+                      onChanged: canPickDevice
+                          ? (id) {
+                              setState(() => _selection = id);
+                              unawaited(host.setLastDevice(id));
+                            }
+                          : null,
+                    ),
+                  ),
+                  Divider(height: 1, thickness: 1, color: context.line),
+                  _RemoteRow(
+                    label: '帧率',
+                    trailing: CleanSlidingPill<int>(
+                      key: const ValueKey('remote-fps-pill'),
+                      options: const [
+                        CleanOption<int>(60, '60'),
+                        CleanOption<int>(90, '90'),
+                        CleanOption<int>(120, '120'),
+                      ],
+                      value: host.targetFps,
+                      itemWidth: 46,
+                      height: 30,
+                      onChanged: (value) => unawaited(host.setTargetFps(value)),
+                    ),
+                  ),
+                  Divider(height: 1, thickness: 1, color: context.line),
+                  _RemoteRow(
+                    label: '分辨率',
+                    trailing: CleanSlidingPill<int>(
+                      key: const ValueKey('remote-resolution-pill'),
+                      options: const [
+                        CleanOption<int>(720, '720P'),
+                        CleanOption<int>(1080, '1080P'),
+                      ],
+                      value: host.targetHeight,
+                      itemWidth: 62,
+                      height: 30,
+                      onChanged: (value) =>
+                          unawaited(host.setTargetHeight(value)),
+                    ),
+                  ),
+                  Divider(height: 1, thickness: 1, color: context.line),
+                  _RemoteRow(
+                    label: '管理权限',
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          elevated ? '管理员' : '普通权限',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: context.subtle,
+                          ),
+                        ),
+                        if (!elevated) ...[
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            key: const ValueKey('remote-restart-elevated'),
+                            style: _compactOutlinedStyle(context),
+                            onPressed:
+                                (host.busy || host.running || _restarting)
+                                    ? null
+                                    : _restartElevated,
+                            child: const Text('管理员重启'),
                           ),
                         ],
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
-                ],
-                const Text('允许控制这台电脑的设备'),
-                DropdownButton<String>(
-                  isExpanded: true,
-                  value: current,
-                  hint: Text(devices.isEmpty ? '请先与手机配对' : '选择已配对的手机'),
-                  items: [
-                    for (final d in devices)
-                      DropdownMenuItem(
-                        value: d.device.id,
-                        child: Text(
-                          '${d.device.name}${d.online ? "" : "（离线）"}',
-                          overflow: TextOverflow.ellipsis,
+                  if (host.legacyCursorMarker) ...[
+                    Divider(height: 1, thickness: 1, color: context.line),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                      child: Container(
+                        key: const ValueKey('legacy-cursor-banner'),
+                        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                        decoration: BoxDecoration(
+                          color: context.chip,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: context.line),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '检测到旧版本光标替换标记',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: context.ink,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                OutlinedButton(
+                                  key: const ValueKey('legacy-cursor-restore'),
+                                  style: _compactOutlinedStyle(context),
+                                  onPressed: _restoreLegacyCursor,
+                                  child: const Text('恢复系统光标'),
+                                ),
+                              ],
+                            ),
+                            if (_cursorRestoreFailed)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  '恢复未成功，旧版标记已保留，可稍后重试。',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: context.danger,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
-                  ],
-                  onChanged: host.running || host.busy
-                      ? null
-                      : (id) {
-                          setState(() => _selection = id);
-                          if (id != null) unawaited(host.setLastDevice(id));
-                        },
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    const SizedBox(width: 64, child: Text('帧率')),
-                    SegmentedButton<int>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: 60, label: Text('60')),
-                        ButtonSegment(value: 90, label: Text('90')),
-                        ButtonSegment(value: 120, label: Text('120')),
-                      ],
-                      selected: {host.targetFps},
-                      onSelectionChanged: (s) =>
-                          unawaited(host.setTargetFps(s.first)),
                     ),
                   ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    const SizedBox(width: 64, child: Text('分辨率')),
-                    SegmentedButton<int>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: 720, label: Text('720P')),
-                        ButtonSegment(value: 1080, label: Text('1080P')),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(
+                          height: 42,
+                          child: FilledButton(
+                            key: const ValueKey('remote-toggle-button'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: context.ink,
+                              foregroundColor: context.surface,
+                              disabledBackgroundColor: context.chip,
+                              disabledForegroundColor: context.subtle,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              textStyle: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            onPressed: host.busy || _restarting
+                                ? null
+                                : host.running
+                                    ? host.stop
+                                    : current == null
+                                        ? null
+                                        : () => host.start(current),
+                            child: Text(
+                              host.busy
+                                  ? '启动中…'
+                                  : host.running
+                                      ? '关闭远程桌面'
+                                      : '开启远程桌面',
+                            ),
+                          ),
+                        ),
+                        if (host.error != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Tooltip(
+                              message: host.error!,
+                              child: Text(
+                                host.error!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: context.danger,
+                                ),
+                              ),
+                            ),
+                          ),
                       ],
-                      selected: {host.targetHeight},
-                      onSelectionChanged: (s) =>
-                          unawaited(host.setTargetHeight(s.first)),
                     ),
-                  ],
-                ),
-                if (host.running) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    '修改帧率或分辨率后，手机重新连接远控生效。',
-                    style: TextStyle(fontSize: 12, color: context.subtle),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 16, 8),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        key: const ValueKey('cursor-manual-help'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: context.subtle,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          minimumSize: const Size(0, 26),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          visualDensity: VisualDensity.compact,
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        onPressed: _showCursorRecoveryHelp,
+                        child: const Text('光标异常恢复'),
+                      ),
+                    ),
                   ),
                 ],
-                const SizedBox(height: 12),
-                Text(
-                  '指针大小与颜色可在手机远控的鼠标设置中调整。',
-                  style: TextStyle(fontSize: 12.5, color: context.subtle),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  '默认相对触控板，手指落下时保持光标位置。请保持电脑唤醒、显示器开启。',
-                ),
-                TextButton(
-                  key: const ValueKey('cursor-manual-help'),
-                  style: TextButton.styleFrom(
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size(0, 32),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: _showCursorRecoveryHelp,
-                  child: const Text('本机光标异常放大？查看手动恢复方法'),
-                ),
-                const SizedBox(height: 8),
-                if (_elevated == true)
-                  const Text('原传正以管理员身份运行，可控制同一桌面的管理员窗口。')
-                else if (_elevated == false) ...[
-                  const Text('控制任务管理器等管理员窗口时，请在电脑上确认重启，再开启远控。管理员权限持续到退出原传。'),
-                  TextButton.icon(
-                    icon: const Icon(Icons.admin_panel_settings_outlined),
-                    label: const Text('以管理员身份重启原传'),
-                    onPressed: host.busy || host.running || _restarting
-                        ? null
-                        : _restartElevated,
-                  ),
-                  if (host.running) const Text('请先关闭远程桌面再重启。'),
-                ],
-                const SizedBox(height: 8),
-                FilledButton.icon(
-                  onPressed: host.busy || _restarting
-                      ? null
-                      : host.running
-                          ? host.stop
-                          : current == null
-                              ? null
-                              : () => host.start(current),
-                  icon: Icon(host.running ? Icons.stop_outlined : Icons.desktop_windows),
-                  label: Text(
-                    host.busy
-                        ? '启动中…'
-                        : host.running
-                            ? '关闭远程桌面'
-                            : '开启远程桌面',
-                  ),
-                ),
-                if (host.error != null)
-                  Text(
-                    host.error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-              ],
+              ),
             ),
           ),
         );
@@ -1331,146 +1675,355 @@ class RemoteDesktopPanelState extends State<RemoteDesktopPanel> {
   }
 }
 
-/// 设置里的一行：图标 · 标题（可带 ? 说明） · 右侧控件；可选下方内容。
-class _Row extends StatelessWidget {
-  const _Row({
-    required this.icon,
+/// 设置分组行：图标 · 标题（可带 ≤1 行短提示）· 右侧控件；可选下方内容。
+/// 所有右侧控件都贴齐分组卡片同一条右基准线。
+class _SettingRow extends StatelessWidget {
+  const _SettingRow({
+    this.icon,
     required this.title,
-    this.help,
+    this.hint,
     this.trailing,
     this.below,
   });
 
-  final IconData icon;
+  final IconData? icon;
   final String title;
-  final String? help;
+  final String? hint;
   final Widget? trailing;
   final Widget? below;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          LayoutBuilder(builder: (context, box) {
-            final maxControl = (box.maxWidth - 112).clamp(80.0, 380.0);
-            return ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 48),
-                child: Row(children: [
-                  Icon(icon, size: 20, color: context.subtle),
-                  const SizedBox(width: 12),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LayoutBuilder(builder: (context, box) {
+          final maxControl = (box.maxWidth - 132).clamp(96.0, 360.0);
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 36),
+              child: Row(
+                children: [
+                  if (icon != null) ...[
+                    Icon(icon, size: 18, color: context.subtle),
+                    const SizedBox(width: 10),
+                  ],
                   Expanded(
-                      child: Text(title,
-                          maxLines: 2,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                              color: context.ink))),
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: context.ink,
+                          ),
+                        ),
+                        if (hint != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 1),
+                            child: Text(
+                              hint!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: context.subtle,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                   if (trailing != null) ...[
                     const SizedBox(width: 8),
                     ConstrainedBox(
-                        constraints: BoxConstraints(maxWidth: maxControl),
-                        child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerRight,
-                            child: trailing!)),
+                      constraints: BoxConstraints(maxWidth: maxControl),
+                      child: trailing!,
+                    ),
                   ],
-                ]));
-          }),
-          if (help != null)
-            Padding(
-                padding: const EdgeInsets.only(left: 32),
-                child: Text(help!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: context.subtle))),
-          if (below != null)
-            Padding(
-              padding: const EdgeInsets.only(left: 32, top: 4),
-              child: below!,
+                ],
+              ),
             ),
+          );
+        }),
+        if (below != null)
+          Padding(
+            padding: EdgeInsets.fromLTRB(icon != null ? 40 : 14, 0, 10, 8),
+            child: below!,
+          ),
+      ],
+    );
+  }
+}
+
+class _CleanSwitch extends StatelessWidget {
+  const _CleanSwitch({required this.value, required this.onChanged});
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Transform.scale(
+      scale: 0.82,
+      alignment: Alignment.centerRight,
+      child: Switch(
+        value: value,
+        onChanged: onChanged,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return context.canvas.withValues(alpha: 0.6);
+          }
+          return states.contains(WidgetState.selected)
+              ? context.surface
+              : context.canvas;
+        }),
+        trackColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return context.chip;
+          }
+          return states.contains(WidgetState.selected)
+              ? context.ink
+              : context.chip;
+        }),
+        trackOutlineColor: WidgetStatePropertyAll(context.line),
+      ),
+    );
+  }
+}
+
+class _CompactSlider extends StatelessWidget {
+  const _CompactSlider({
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.label,
+    required this.onChanged,
+  });
+
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final String label;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SliderTheme(
+      data: SliderTheme.of(context).copyWith(
+        trackHeight: 2.5,
+        activeTrackColor: context.ink,
+        inactiveTrackColor: context.line,
+        thumbColor: context.ink,
+        overlayColor: context.ink.withValues(alpha: 0.08),
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+        valueIndicatorColor: context.ink,
+        valueIndicatorTextStyle:
+            TextStyle(color: context.surface, fontSize: 11),
+      ),
+      child: Slider(
+        value: value,
+        min: min,
+        max: max,
+        divisions: divisions,
+        label: label,
+        onChanged: onChanged,
+      ),
+    );
+  }
+}
+
+class _SettingsGroupCard extends StatelessWidget {
+  const _SettingsGroupCard({
+    super.key,
+    required this.title,
+    required this.children,
+  });
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = [
+      for (final child in children)
+        if (!(child is SizedBox && child.height == 0)) child,
+    ];
+    return Container(
+      decoration: BoxDecoration(
+        color: context.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: context.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+            child: Text(
+              title,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: context.subtle,
+                letterSpacing: 0.2,
+              ),
+            ),
+          ),
+          for (var i = 0; i < visible.length; i++) ...[
+            if (i > 0) Divider(height: 1, thickness: 1, color: context.line),
+            visible[i],
+          ],
+          const SizedBox(height: 2),
         ],
       ),
     );
   }
 }
 
-class _SwitchRow extends StatelessWidget {
-  const _SwitchRow({
+class _PcCategory {
+  const _PcCategory(this.title, this.icon);
+
+  final String title;
+  final IconData icon;
+}
+
+const _pcCategories = [
+  _PcCategory('账号设备', Icons.devices_other_outlined),
+  _PcCategory('外观声音', Icons.palette_outlined),
+  _PcCategory('传输同步', Icons.swap_horiz),
+  _PcCategory('窗口启动', Icons.desktop_windows_outlined),
+  _PcCategory('关于原传', Icons.info_outline_rounded),
+];
+
+class _SettingsNavItem extends StatelessWidget {
+  const _SettingsNavItem({
+    super.key,
     required this.icon,
-    required this.title,
-    required this.value,
-    required this.onChanged,
-    this.help,
+    required this.label,
+    required this.selected,
+    required this.onTap,
   });
 
   final IconData icon;
-  final String title;
-  final String? help;
-  final bool value;
-  final ValueChanged<bool>? onChanged;
-
-  @override
-  Widget build(BuildContext context) => _Row(
-        icon: icon,
-        title: title,
-        help: help,
-        // 去掉 Switch 自带的外边距，和下拉框、按钮右边缘对齐。
-        trailing: Transform.scale(
-            scale: 0.82,
-            child: Switch(
-              value: value,
-              onChanged: onChanged,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            )),
-      );
-}
-
-class _Section extends StatelessWidget {
-  const _Section({required this.title, required this.child, this.help});
-
-  final String title;
-  final Widget child;
-  final String? help;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final empty = child is SizedBox && (child as SizedBox).height == 0;
-    return Entrance(
-      child: Container(
-        padding: EdgeInsets.fromLTRB(20, 16, 20, empty ? 12 : 18),
-        decoration: BoxDecoration(
-          color: context.surface,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: context.line),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    final color = selected ? context.ink : context.subtle;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          splashColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+          hoverColor: context.chip.withValues(alpha: 0.6),
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: kCleanMotionDuration,
+            curve: kCleanMotionCurve,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            decoration: BoxDecoration(
+              color: selected ? context.chip : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
               children: [
-                Text(title,
+                Icon(icon, size: 18, color: color),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                        fontFamily: context.titleFont,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: context.ink)),
-                if (help != null)
-                  Expanded(
-                      child: Text(help!,
-                          maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      fontSize: 13.5,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      color: color,
+                    ),
+                  ),
+                ),
               ],
             ),
-            if (!empty) ...[const SizedBox(height: 10), child],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RemoteRow extends StatelessWidget {
+  const _RemoteRow({required this.label, required this.trailing});
+
+  final String label;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 32),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: context.ink,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            trailing,
           ],
         ),
       ),
     );
   }
 }
+
+ButtonStyle _compactOutlinedStyle(BuildContext context) =>
+    OutlinedButton.styleFrom(
+      foregroundColor: context.ink,
+      disabledForegroundColor: context.subtle.withValues(alpha: 0.5),
+      side: BorderSide(color: context.line),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      minimumSize: const Size(0, 30),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+      shape: const StadiumBorder(),
+      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+    );
+
+ButtonStyle _compactTextStyle(BuildContext context, {Color? foreground}) =>
+    TextButton.styleFrom(
+      foregroundColor: foreground ?? context.subtle,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      minimumSize: const Size(0, 28),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+    );
 
 /// 圈里一个问号：容易疑惑的设置把解释收起来，悬停或点击才显示。
 class HelpTip extends StatelessWidget {

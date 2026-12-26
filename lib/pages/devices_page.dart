@@ -11,6 +11,7 @@ import '../models/transfer_models.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
 import '../theme/smooth_scroll.dart';
+import '../widgets/clean_controls.dart';
 import 'cache_content_page.dart';
 import 'chat_page.dart';
 import 'scanner_page.dart';
@@ -434,21 +435,19 @@ class _ChatComposerState extends State<_ChatComposer> {
                         style:
                             TextStyle(fontSize: 12, color: context.subtle)),
                     const SizedBox(width: 8),
-                    DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
+                    Flexible(
+                      child: CleanSelectTrigger<String>(
+                        key: const ValueKey('send-target-select'),
                         value: _targetId,
-                        isDense: true,
-                        style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF536471)),
-                        items: [
+                        maxWidth: 220,
+                        menuTitle: '发送给',
+                        valueStyle: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w600),
+                        options: [
                           for (final device in devices)
-                            DropdownMenuItem(
-                              value: device.device.id,
-                              child: Text(
-                                '${device.device.name}${device.online ? '' : '（离线）'}',
-                              ),
+                            CleanOption<String>(
+                              device.device.id,
+                              '${device.device.name}${device.online ? '' : '（离线）'}',
                             ),
                         ],
                         onChanged: (id) => setState(() => _targetId = id),
