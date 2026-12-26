@@ -8,6 +8,8 @@ import 'dart:ui' show PointerDeviceKind;
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
+import 'package:flutter/gestures.dart' show DeviceGestureSettings;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -332,6 +334,13 @@ void main() {
 
       await tester.pumpWidget(MaterialApp(
         theme: ThemeData(platform: TargetPlatform.windows),
+        builder: (context, child) => MediaQuery(
+          // 模拟真实 Windows SM_CXDRAG=4.0 鼠标 slop，防止测试环境 18px 掩盖抖动吞点击。
+          data: MediaQuery.of(context).copyWith(
+            gestureSettings: const DeviceGestureSettings(touchSlop: 4.0),
+          ),
+          child: child!,
+        ),
         home: DesktopShell(appState: app),
       ));
       await tester.pumpAndSettle();
@@ -356,15 +365,19 @@ void main() {
       expect(find.text('去配置模型'), findsOneWidget);
       expect(find.text('消息'), findsNothing);
 
-      // 5px 微抖动点击「消息」：仍然是点击，不会误触发 350ms 拖拽而吞掉。
+      // 5px 微抖动点击「消息」：在真实 Windows 4px slop 下依然稳定切页。
       await jitterTap('消息', const Offset(5, 0));
       expect(find.text('消息'), findsOneWidget);
       expect(find.text('去配置模型'), findsNothing);
 
-      // 斜向约 5.66px 抖动点击「Any」：仍然触发 onTap。
+      // 斜向 (+3, +3) ≈ 4.24px 抖动点击非拖拽「设置」与拖拽「Any」：全部触发 onTap。
+      await jitterTap('设置', const Offset(3, 3));
+      expect(find.text('账号设备'), findsOneWidget);
+      expect(find.text('消息'), findsNothing);
+
       await jitterTap('Any', const Offset(4, 4));
       expect(find.text('去配置模型'), findsOneWidget);
-      expect(find.text('消息'), findsNothing);
+      expect(find.text('账号设备'), findsNothing);
 
       // 再普通点击「消息」返回会话列表。
       await tester.tap(find.byTooltip('消息'));

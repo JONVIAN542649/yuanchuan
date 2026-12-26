@@ -956,8 +956,8 @@ class _RailMouseDragRecognizer extends MultiDragGestureRecognizer {
 class _RailMouseDragState extends MultiDragPointerState {
   _RailMouseDragState(super.initialPosition, super.kind, super.gestureSettings);
 
-  /// 鼠标移动超过 6px 才启动拖拽，保证 ≤6px 抖动仍是普通点击。
-  static const double threshold = 6.0;
+  /// 鼠标移动超过 10px 才启动拖拽，保证 ≤10px 微抖动由 Pressable 稳定触发点击。
+  static const double threshold = 10.0;
 
   @override
   void checkForResolutionAfterMove() {

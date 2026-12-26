@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 // Keep the Material API used by this Flutter stable project.
 // ignore: deprecated_member_use
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 /// 原传视觉：参考 Grok 的克制留白。浅色是柔和灰白，深色是纯黑 + 炭灰卡片，
@@ -569,12 +571,26 @@ class _PressableState extends State<Pressable> {
         if (widget.onTap != null) setState(() => _hover = true);
       },
       onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
+      child: RawGestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapDown: (_) => _set(true),
-        onTapUp: (_) => _set(false),
-        onTapCancel: () => _set(false),
-        onTap: widget.onTap,
+        gestures: <Type, GestureRecognizerFactory>{
+          TapGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+            () => TapGestureRecognizer(
+              debugOwner: this,
+              // Windows 鼠标默认 slop 仅 1px，轻微手抖（2–6px）即取消点击；
+              // 统一放宽至 10px（与左栏鼠标拖拽阈值配合）彻底防吞点击。
+              preAcceptSlopTolerance: 10.0,
+              postAcceptSlopTolerance: 10.0,
+            ),
+            (TapGestureRecognizer instance) {
+              instance.onTapDown = (_) => _set(true);
+              instance.onTapUp = (_) => _set(false);
+              instance.onTapCancel = () => _set(false);
+              instance.onTap = widget.onTap;
+            },
+          ),
+        },
         child: AnimatedScale(
           scale: _down ? widget.scale : (_hover ? 1.04 : 1),
           duration: Duration(milliseconds: _down ? 90 : 320),
