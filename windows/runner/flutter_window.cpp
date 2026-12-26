@@ -2,6 +2,7 @@
 
 #include <flutter/standard_method_codec.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -149,6 +150,18 @@ bool ArgBool(const flutter::EncodableValue* args, const char* key) {
 }
 
 // ---- 把文件拖出窗口（拖到桌面 / 微信 / 资源管理器） ----
+// DoDragDrop pumps messages and may reenter the channel handler.
+thread_local bool dragging_out = false;
+
+bool OverOwnWindow() {
+  POINT pt{};
+  DWORD pid = 0;
+  if (::GetCursorPos(&pt)) {
+    ::GetWindowThreadProcessId(::WindowFromPoint(pt), &pid);
+  }
+  return pid == ::GetCurrentProcessId();
+}
+
 class DropSource : public IDropSource {
  public:
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
@@ -168,10 +181,16 @@ class DropSource : public IDropSource {
   }
   HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape, DWORD keys) override {
     if (escape) return DRAGDROP_S_CANCEL;
-    if (!(keys & MK_LBUTTON)) return DRAGDROP_S_DROP;
+    if (!(keys & MK_LBUTTON)) {
+      return OverOwnWindow() ? DRAGDROP_S_CANCEL : DRAGDROP_S_DROP;
+    }
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override {
+    if (OverOwnWindow()) {
+      ::SetCursor(::LoadCursor(nullptr, IDC_NO));
+      return S_OK;
+    }
     return DRAGDROP_S_USEDEFAULTCURSORS;
   }
 
@@ -181,19 +200,20 @@ class DropSource : public IDropSource {
 
 // 用 Shell 生成文件的 IDataObject（和在资源管理器里拖文件完全一样）。
 bool DragFilesOut(const std::vector<std::wstring>& paths) {
-  if (paths.empty()) return false;
+  if (dragging_out || paths.empty()) return false;
   // Each item keeps its own absolute path, including selections across folders.
   std::vector<PCIDLIST_ABSOLUTE> absolute;
-  for (const auto& path : paths) {
+  for (auto path : paths) {
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    if (::GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
     PIDLIST_ABSOLUTE pidl = ::ILCreateFromPathW(path.c_str());
-    if (!pidl) break;
+    if (!pidl) continue;
     absolute.push_back(pidl);
   }
+  if (absolute.empty()) return false;
   IShellItemArray* items = nullptr;
-  HRESULT hr = absolute.size() == paths.size()
-      ? ::SHCreateShellItemArrayFromIDLists(static_cast<UINT>(absolute.size()),
-                                           absolute.data(), &items)
-      : E_FAIL;
+  HRESULT hr = ::SHCreateShellItemArrayFromIDLists(
+      static_cast<UINT>(absolute.size()), absolute.data(), &items);
   for (auto* pidl : absolute) ::ILFree(const_cast<PIDLIST_ABSOLUTE>(pidl));
   if (FAILED(hr) || !items) return false;
 
@@ -203,7 +223,9 @@ bool DragFilesOut(const std::vector<std::wstring>& paths) {
   if (FAILED(hr) || !data) return false;
   auto* source = new DropSource();
   DWORD effect = DROPEFFECT_NONE;
+  dragging_out = true;
   hr = ::DoDragDrop(data, source, DROPEFFECT_COPY, &effect);
+  dragging_out = false;
   const bool ok = hr == DRAGDROP_S_DROP && (effect & DROPEFFECT_COPY) != 0;
   source->Release();
   data->Release();

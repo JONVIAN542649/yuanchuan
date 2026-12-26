@@ -292,23 +292,22 @@ class _ChatPageState extends State<ChatPage> {
             localPathOf(m) != null)
         .toList();
     if (picked.isEmpty) return;
-    var savedCount = 0;
-    try {
-      for (final m in picked) {
-        final saved = await saveMessageToPhone(widget.appState, m);
-        if (saved != null) savedCount++;
-      }
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content:
-              Text(savedCount > 0 ? '已保存 $savedCount 个文件到手机' : '所选文件已在手机中')));
-      setState(_selectedIds.clear);
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('保存失败：$error')));
+    final failed = <String>{};
+    final app = widget.appState;
+    for (final m in picked) {
+      try {
+        if (await saveMessageToPhone(app, m) == null) failed.add(m.id);
+      } catch (_) {
+        failed.add(m.id);
       }
     }
+    if (!mounted) return;
+    final saved = picked.length - failed.length;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(failed.isEmpty
+            ? '已保存 $saved 个文件到手机'
+            : '已保存 $saved 个文件，${failed.length} 个失败，可重试')));
+    setState(() => _selectedIds.retainAll(failed));
   }
 
   Future<void> _screenshot() async {
@@ -503,14 +502,17 @@ class _ChatPageState extends State<ChatPage> {
     final canCopy = picked.any((m) =>
         m.kind == ChatKind.text ||
         (Platform.isWindows && localPathOf(m) != null));
-    final canSave = Platform.isAndroid &&
+    final canSave = (Platform.isAndroid ||
+            defaultTargetPlatform == TargetPlatform.android) &&
         picked.any((m) => m.kind != ChatKind.text && localPathOf(m) != null);
     return SafeArea(
       top: false,
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
         color: context.surface,
-        child: Row(
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text('已选 ${_selectedIds.length} 条',
                 style: TextStyle(
@@ -532,7 +534,6 @@ class _ChatPageState extends State<ChatPage> {
               },
               child: Text(allSelected ? '取消全选' : '全选'),
             ),
-            const Spacer(),
             if (canSave)
               Padding(
                 padding: const EdgeInsets.only(right: 6),
@@ -946,14 +947,17 @@ class _ChatPageState extends State<ChatPage> {
             radius: BorderRadius.circular(16),
             onError: () => _fileRow(message, textColor));
         final content = image ?? _fileRow(message, textColor);
+        // 多选时移除内层点击识别器，整行统一切换勾选。
+        if (_selecting) return content;
         return GestureDetector(
-          onTap: !_selecting &&
-                  (message.finalized ||
+          behavior: HitTestBehavior.opaque,
+          onTap: (message.finalized ||
                       message.direction == ChatDirection.send) &&
                   canOpenMessage(message)
               ? () => unawaited(_open(message))
               : null,
-          child: content,
+          // 缩略图和文件行只负责绘制，长按始终由整行处理。
+          child: IgnorePointer(child: content),
         );
     }
   }

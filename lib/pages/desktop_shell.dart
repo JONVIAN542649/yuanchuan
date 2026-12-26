@@ -1763,6 +1763,9 @@ class _DesktopChatState extends State<DesktopChat> {
   void didUpdateWidget(covariant DesktopChat oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.device.device.id != widget.device.device.id) {
+      _pendingToggle = null;
+      _selected.clear();
+      _boxStart = _boxEnd = null;
       _restoreDraft();
     }
   }
@@ -1909,6 +1912,9 @@ class _DesktopChatState extends State<DesktopChat> {
     }
   }
 
+  String? _pendingToggle;
+  Offset? _pressPosition;
+
   void _boxDown(PointerDownEvent event) {
     if (event.buttons != kPrimaryButton) return;
     // 按在右边滚动条上：交给滚动条拖动，不开始框选。
@@ -1920,19 +1926,14 @@ class _DesktopChatState extends State<DesktopChat> {
     // 点在消息气泡/文字/按钮上时交给它们（选字、点按钮），只有空白处才开始框选。
     final hit = _contentAt(event.position);
     if (hit != null) {
-      if (HardwareKeyboard.instance.isControlPressed) {
-        setState(() {
-          if (!_selected.remove(hit)) _selected.add(hit);
-        });
+      if (_selecting || HardwareKeyboard.instance.isControlPressed) {
+        // 等松手再切换，避免拖动附件时先取消它的选中状态。
+        _listFocus.requestFocus();
+        _pendingToggle = hit;
+        _pressPosition = event.position;
         return;
       }
-      if (!HardwareKeyboard.instance.isShiftPressed) {
-        // 保留选区，按住其中任一附件即可整批拖出。
-        if (_selected.isNotEmpty && !_selected.contains(hit)) {
-          setState(_selected.clear);
-        }
-        return;
-      }
+      if (!HardwareKeyboard.instance.isShiftPressed) return;
     }
     _listFocus.requestFocus();
     _boxStartScrollOffset = _scroll.hasClients ? _scroll.offset : 0.0;
@@ -1947,6 +1948,10 @@ class _DesktopChatState extends State<DesktopChat> {
   }
 
   void _boxMove(PointerMoveEvent event) {
+    if (_pendingToggle != null &&
+        (event.position - _pressPosition!).distance > 4) {
+      _pendingToggle = null;
+    }
     if (_boxStart == null) return;
     _boxEnd = event.localPosition;
     _updateBoxSelection();
@@ -1964,9 +1969,19 @@ class _DesktopChatState extends State<DesktopChat> {
   }
 
   void _boxUp(PointerUpEvent event) {
+    final hit = _pendingToggle;
+    _pendingToggle = null;
+    if (hit != null && _contentAt(event.position) == hit) {
+      _listFocus.requestFocus();
+      setState(() {
+        if (!_selected.remove(hit)) _selected.add(hit);
+      });
+      return;
+    }
     _autoScrollTimer?.cancel();
     _autoScrollTimer = null;
     if (_boxStart == null) return;
+    if (_selected.isNotEmpty) _listFocus.requestFocus();
     final effStart = _effectiveBoxStart() ?? _boxStart!;
     final moved = ((_boxEnd ?? effStart) - effStart).distance > 4;
     setState(() {
@@ -1978,6 +1993,7 @@ class _DesktopChatState extends State<DesktopChat> {
   }
 
   void _boxCancel(PointerCancelEvent event) {
+    _pendingToggle = null;
     _autoScrollTimer?.cancel();
     _autoScrollTimer = null;
     if (_boxStart == null) return;
@@ -1998,98 +2014,28 @@ class _DesktopChatState extends State<DesktopChat> {
     return null;
   }
 
-  bool _draggingOut = false;
+  bool get _draggingOut => _SelectionBar.draggingOut;
 
-  Future<void> _dragOut(ChatMessage anchor) async {
-    if (_draggingOut || !Platform.isWindows) return;
-    final batch = _selected.contains(anchor.id);
-    final paths =
-        desktopDragPaths(app.chatStore.messagesOf(_id), _selected, anchor);
-    if (paths.isEmpty) return;
-    final state = app;
+  List<ChatMessage> get _picked => app.chatStore
+      .messagesOf(_id)
+      .where((m) => _selected.contains(m.id))
+      .toList();
+
+  Future<void> _dragOut([ChatMessage? anchor]) async {
+    if (_draggingOut) return;
+    _pendingToggle = null;
+    if (_dragging) setState(() => _dragging = false);
+    final batch = anchor == null || _selected.contains(anchor.id);
     final device = _id;
-    _draggingOut = true;
-    try {
-      final dropped = await TrayService.instance.dragFiles(paths);
-      if (!dropped) return;
-      state.markFilesUsed(paths);
-      if (mounted && batch && _id == device) setState(_selected.clear);
-    } finally {
-      _draggingOut = false;
-    }
+    final dropped =
+        await _SelectionBar.drag(app, batch ? _picked : [anchor], _toast);
+    if (mounted && dropped && batch && _id == device) setState(_selected.clear);
   }
 
   Future<void> _copySelected() async {
-    final messages = app.chatStore
-        .messagesOf(_id)
-        .where((message) => _selected.contains(message.id))
-        .toList();
-    if (messages.isEmpty) return;
-    final files = [
-      for (final message in messages)
-        if (message.kind != ChatKind.text) localPathOf(message),
-    ].whereType<String>().toList();
-    final texts = [
-      for (final message in messages)
-        if (message.kind == ChatKind.text) message.textContent ?? '',
-    ];
-    final hasText = texts.any((text) => text.trim().isNotEmpty);
-    final hasMedia = messages.any((message) => message.kind != ChatKind.text);
-    try {
-      if (Platform.isWindows && hasText && hasMedia) {
-        final segments = <ClipboardSegment>[];
-        for (final message in messages) {
-          if (message.kind == ChatKind.text) {
-            final text = message.textContent ?? '';
-            if (text.isNotEmpty) segments.add(ClipboardSegment.text(text));
-            continue;
-          }
-          final path = localPathOf(message);
-          final name = message.fileName ?? '文件';
-          if (message.kind == ChatKind.image && path != null) {
-            final file = File(path);
-            if (file.existsSync() && file.lengthSync() <= 1500 * 1024) {
-              final mime = mimeForImagePath(name);
-              segments.add(ClipboardSegment.image(
-                dataUrl: 'data:$mime;base64,${base64Encode(file.readAsBytesSync())}',
-                name: name,
-                localPath: path,
-              ));
-              continue;
-            }
-          }
-          segments.add(ClipboardSegment.file(name: name, path: path));
-        }
-        await WindowPresenter.copyCompositeToClipboard(
-          buildCompositeHtmlFragment(segments),
-          buildCompositePlainText(segments),
-        );
-        final used = [
-          for (final message in messages)
-            if (message.kind != ChatKind.text && localPathOf(message) != null)
-              localPathOf(message)!,
-        ];
-        if (used.isNotEmpty) app.markFilesUsed(used);
-        _toast('已复制图文混排 ${messages.length} 条');
-      } else if (hasText) {
-        final buffer = StringBuffer();
-        for (final message in messages) {
-          if (buffer.isNotEmpty) buffer.writeln();
-          buffer.write(message.kind == ChatKind.text
-              ? (message.textContent ?? '')
-              : '[${message.fileName ?? '文件'}]');
-        }
-        await Clipboard.setData(ClipboardData(text: buffer.toString()));
-        _toast('已复制 ${messages.length} 条');
-      } else if (files.isNotEmpty) {
-        await WindowPresenter.copyFilesToClipboard(files);
-        app.markFilesUsed(files);
-        _toast('已复制 ${messages.length} 条');
-      }
-      setState(_selected.clear);
-    } catch (error) {
-      _toast('复制失败：$error');
-    }
+    final device = _id;
+    final copied = await _SelectionBar.copy(app, _picked, _toast);
+    if (mounted && copied && _id == device) setState(_selected.clear);
   }
 
   @override
@@ -2097,9 +2043,16 @@ class _DesktopChatState extends State<DesktopChat> {
     final messages = app.chatStore.messagesOf(_id);
     final name = widget.device.device.name;
     return DropTarget(
-      onDragEntered: (_) => setState(() => _dragging = true),
-      onDragExited: (_) => setState(() => _dragging = false),
+      onDragEntered: (_) {
+        if (_draggingOut) return;
+        setState(() => _dragging = true);
+      },
+      onDragExited: (_) {
+        if (_draggingOut) return;
+        setState(() => _dragging = false);
+      },
       onDragDone: (details) {
+        if (_draggingOut) return;
         setState(() => _dragging = false);
         final paths = [for (final file in details.files) file.path];
         if (paths.isNotEmpty) {
@@ -2165,6 +2118,7 @@ class _DesktopChatState extends State<DesktopChat> {
                     ? _SelectionBar(
                         key: const ValueKey('selection'),
                         count: _selected.length,
+                        onDrag: () => unawaited(_dragOut()),
                         onCopy: () => unawaited(_copySelected()),
                         onCancel: () => setState(_selected.clear),
                       )
@@ -2253,6 +2207,7 @@ class _DesktopChatState extends State<DesktopChat> {
 
   Widget _messageList(List<ChatMessage> messages) {
     final live = {for (final message in messages) message.id};
+    _selected.retainAll(live);
     _itemKeys.removeWhere((id, _) => !live.contains(id));
     _contentKeys.removeWhere((id, _) => !live.contains(id));
     return ListView.custom(
@@ -2438,7 +2393,156 @@ double marqueeEffectiveStartY(
     startY + (currentScrollOffset - startScrollOffset);
 
 class _SelectionBar extends StatelessWidget {
+  // 聊天和收藏夹可能同时挂载，共用一个 OLE 拖出状态。
+  static bool draggingOut = false;
+
+  static Future<bool> drag(AppState app, List<ChatMessage> messages,
+      ValueChanged<String> toast) async {
+    if (draggingOut || !Platform.isWindows || messages.isEmpty) return false;
+    draggingOut = true;
+    Directory? temp;
+    var dropped = false;
+    try {
+      final paths = desktopDragPaths(
+          messages, messages.map((m) => m.id).toSet(), messages.first);
+      final text = messages
+          .where((m) => m.kind == ChatKind.text)
+          .map((m) => m.textContent ?? '')
+          .where((s) => s.trim().isNotEmpty)
+          .join('\r\n');
+      final payload = [...paths];
+      if (text.isNotEmpty) {
+        temp = Directory.systemTemp.createTempSync('yuanchuan_drag_');
+        final summary = File(p.join(temp.path, '文本汇总.txt'));
+        summary.writeAsStringSync(text);
+        payload.add(summary.path);
+      }
+      if (payload.isEmpty) {
+        toast('没有可拖出的本机文件');
+        return false;
+      }
+      dropped = await TrayService.instance.dragFiles(payload);
+      if (dropped && paths.isNotEmpty) app.markFilesUsed(paths);
+      return dropped;
+    } catch (error) {
+      toast('拖出失败：$error');
+      return false;
+    } finally {
+      draggingOut = false;
+      if (temp != null) {
+        void cleanup() {
+          try {
+            temp!.deleteSync(recursive: true);
+          } on FileSystemException {
+            // 接收方仍在读取时交给系统临时目录清理。
+          }
+        }
+
+        // 微信等应用可能在 OLE 返回后才开始读取。
+        if (dropped) {
+          Timer(const Duration(minutes: 10), cleanup);
+        } else {
+          cleanup();
+        }
+      }
+    }
+  }
+
+  static Future<bool> copy(AppState app, List<ChatMessage> messages,
+      ValueChanged<String> toast) async {
+    if (messages.isEmpty) return false;
+    try {
+      final files = [
+        for (final message in messages)
+          if (message.kind != ChatKind.text) localPathOf(message),
+      ].whereType<String>().toList();
+      final texts = [
+        for (final message in messages)
+          if (message.kind == ChatKind.text) message.textContent ?? '',
+      ];
+      final hasText = texts.any((text) => text.trim().isNotEmpty);
+      final hasMedia = messages.any((message) => message.kind != ChatKind.text);
+      if (Platform.isWindows && hasText && hasMedia) {
+        final segments = <ClipboardSegment>[];
+        for (final message in messages) {
+          if (message.kind == ChatKind.text) {
+            final text = message.textContent ?? '';
+            if (text.isNotEmpty) segments.add(ClipboardSegment.text(text));
+            continue;
+          }
+          final path = localPathOf(message);
+          final name = message.fileName ?? '文件';
+          if (message.kind == ChatKind.image && path != null) {
+            final file = File(path);
+            if (file.existsSync() && file.lengthSync() <= 1500 * 1024) {
+              final mime = mimeForImagePath(name);
+              segments.add(ClipboardSegment.image(
+                dataUrl:
+                    'data:$mime;base64,${base64Encode(file.readAsBytesSync())}',
+                name: name,
+                localPath: path,
+              ));
+              continue;
+            }
+          }
+          segments.add(ClipboardSegment.file(name: name, path: path));
+        }
+        await WindowPresenter.copyCompositeToClipboard(
+          buildCompositeHtmlFragment(segments),
+          buildCompositePlainText(segments),
+        );
+        final used = [
+          for (final message in messages)
+            if (message.kind != ChatKind.text && localPathOf(message) != null)
+              localPathOf(message)!,
+        ];
+        if (used.isNotEmpty) app.markFilesUsed(used);
+        toast('已复制图文混排 ${messages.length} 条');
+      } else if (hasText) {
+        final buffer = StringBuffer();
+        for (final message in messages) {
+          if (buffer.isNotEmpty) buffer.writeln();
+          buffer.write(message.kind == ChatKind.text
+              ? (message.textContent ?? '')
+              : '[${message.fileName ?? '文件'}]');
+        }
+        await Clipboard.setData(ClipboardData(text: buffer.toString()));
+        toast('已复制 ${messages.length} 条');
+      } else if (files.isNotEmpty) {
+        await WindowPresenter.copyFilesToClipboard(files);
+        app.markFilesUsed(files);
+        toast('已复制 ${messages.length} 条');
+      } else {
+        toast('没有可复制的本机文件');
+        return false;
+      }
+      return true;
+    } catch (error) {
+      toast('复制失败：$error');
+      return false;
+    }
+  }
+
+  static Widget handle(VoidCallback onDrag) => MouseRegion(
+        cursor: SystemMouseCursors.grab,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: (_) => onDrag(),
+          child: const Padding(
+            padding: EdgeInsets.all(8),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(Icons.open_in_new_rounded, size: 16),
+              SizedBox(width: 4),
+              Text('拖出'),
+            ]),
+          ),
+        ),
+      );
+
+  final VoidCallback onDrag;
+
   const _SelectionBar({
+    required this.onDrag,
     required this.count,
     required this.onCopy,
     required this.onCancel,
@@ -2469,25 +2573,29 @@ class _SelectionBar extends StatelessWidget {
               ),
             ],
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('已选 $count 条',
-                  style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: context.ink)),
-              const SizedBox(width: 14),
-              FilledButton.icon(
-                onPressed: onCopy,
-                icon: const Icon(Icons.content_copy_rounded, size: 16),
-                label: const Text('复制'),
-              ),
-              const SizedBox(width: 4),
-              _IconAction(
-                  icon: Icons.close_rounded, tooltip: '取消选择', onTap: onCancel),
-            ],
-          ),
+          child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('已选 $count 条',
+                      style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: context.ink)),
+                  handle(onDrag),
+                  FilledButton.icon(
+                    onPressed: onCopy,
+                    icon: const Icon(Icons.content_copy_rounded, size: 16),
+                    label: const Text('复制'),
+                  ),
+                  const SizedBox(width: 4),
+                  _IconAction(
+                      icon: Icons.close_rounded,
+                      tooltip: '取消选择',
+                      onTap: onCancel),
+                ],
+              )),
         ),
       ),
     );
@@ -3019,7 +3127,7 @@ class _MessageViewState extends State<_MessageView>
                     children: [
                       body,
                       if (noteChip != null) noteChip,
-                      meta,
+                      IgnorePointer(ignoring: widget.selecting, child: meta),
                     ],
                   ),
                 ),
@@ -3030,6 +3138,11 @@ class _MessageViewState extends State<_MessageView>
       ),
     );
   }
+
+  Widget _messageText(String text, {required TextStyle style}) =>
+      widget.selecting
+          ? Text(text, style: style)
+          : SelectableText(text, style: style);
 
   Widget _sentBody(TransferRecord? record) {
     if (m.kind == ChatKind.text) {
@@ -3047,7 +3160,7 @@ class _MessageViewState extends State<_MessageView>
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              SelectableText(
+              _messageText(
                 m.textContent ?? m.fileName ?? '',
                 style: TextStyle(
                     fontFamily: context.bodyFont,
@@ -3079,7 +3192,7 @@ class _MessageViewState extends State<_MessageView>
               constraints: BoxConstraints(
                 maxWidth: (constraints.maxWidth * 0.82).clamp(320.0, 1120.0),
               ),
-              child: SelectableText(
+              child: _messageText(
                 m.textContent ?? m.fileName ?? '',
                 style: TextStyle(
                     fontFamily: context.bodyFont,
@@ -3208,7 +3321,13 @@ class _MessageViewState extends State<_MessageView>
                 : '点击打开 · 按住拖出',
         waitDuration: const Duration(milliseconds: 800),
         child: GestureDetector(
-          onTap: clickable ? () => unawaited(_open()) : null,
+          onTap: clickable && !widget.selecting
+              ? () {
+                  if (!HardwareKeyboard.instance.isControlPressed) {
+                    unawaited(_open());
+                  }
+                }
+              : null,
           onPanStart: draggable ? (_) => widget.onDragOut() : null,
           child: MouseRegion(
             cursor: draggable
@@ -3363,6 +3482,19 @@ const _noFolder = '\u0000none';
 class _FavoritesPaneState extends State<_FavoritesPane> {
   final _search = TextEditingController();
   String _folder = _allFolder;
+  final _selected = <String>{};
+
+  void _toggle(String id) => setState(() {
+        if (!_selected.remove(id)) _selected.add(id);
+      });
+
+  Future<void> _operate(List<ChatMessage> messages,
+      {required bool drag}) async {
+    final ok = drag
+        ? await _SelectionBar.drag(widget.appState, messages, _toast)
+        : await _SelectionBar.copy(widget.appState, messages, _toast);
+    if (ok && mounted) setState(_selected.clear);
+  }
 
   ChatStore get store => widget.appState.chatStore;
 
@@ -3457,8 +3589,11 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
     }
   }
 
-  void _toast(String text) => ScaffoldMessenger.of(context)
-      .showSnackBar(SnackBar(content: Text(text)));
+  void _toast(String text) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    }
+  }
 
   List<ChatMessage> _visible() {
     final query = _search.text.trim().toLowerCase();
@@ -3496,6 +3631,8 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
   @override
   Widget build(BuildContext context) {
     final items = _visible();
+    _selected.retainAll(items.map((m) => m.id));
+    final picked = items.where((m) => _selected.contains(m.id)).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -3514,8 +3651,8 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
             decoration: InputDecoration(
               isDense: true,
               hintText: '搜索备注、内容或文件名',
-              prefixIcon: Icon(Icons.search_rounded,
-                  size: 20, color: context.subtle),
+              prefixIcon:
+                  Icon(Icons.search_rounded, size: 20, color: context.subtle),
               suffixIcon: _search.text.isEmpty
                   ? null
                   : _IconAction(
@@ -3595,8 +3732,7 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
                             children: [
                               Icon(Icons.bookmark_border_rounded,
                                   size: 44,
-                                  color:
-                                      context.subtle.withValues(alpha: 0.5)),
+                                  color: context.subtle.withValues(alpha: 0.5)),
                               const SizedBox(height: 10),
                               Text(
                                 _search.text.isNotEmpty
@@ -3615,6 +3751,9 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
                         itemBuilder: (context, index) {
                           final message = items[index];
                           final card = _FavoriteCard(
+                            selected: _selected.contains(message.id),
+                            selecting: picked.isNotEmpty,
+                            onToggle: () => _toggle(message.id),
                             appState: widget.appState,
                             message: message,
                             deviceName: _deviceName(message.deviceId),
@@ -3626,19 +3765,34 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
                             delay: Duration(
                                 milliseconds: 30 * (index < 10 ? index : 10)),
                             // 拖到左边文件夹上即可归类。
-                            child: Draggable<String>(
-                              data: message.id,
-                              feedback: Material(
-                                color: Colors.transparent,
-                                child: Opacity(
-                                  opacity: 0.85,
-                                  child: SizedBox(width: 320, child: card),
+                            child: Stack(children: [
+                              Draggable<String>(
+                                data: message.id,
+                                feedback: Material(
+                                  color: Colors.transparent,
+                                  child: Opacity(
+                                    opacity: 0.85,
+                                    child: SizedBox(width: 320, child: card),
+                                  ),
                                 ),
+                                childWhenDragging:
+                                    Opacity(opacity: 0.35, child: card),
+                                child: card,
                               ),
-                              childWhenDragging:
-                                  Opacity(opacity: 0.35, child: card),
-                              child: card,
-                            ),
+                              if (message.kind != ChatKind.text &&
+                                  !favoritePending(message) &&
+                                  localPathOf(message) != null)
+                                Positioned(
+                                  bottom: 18,
+                                  right: 10,
+                                  child: _SelectionBar.handle(() => unawaited(
+                                      _operate(
+                                          _selected.contains(message.id)
+                                              ? picked
+                                              : [message],
+                                          drag: true))),
+                                ),
+                            ]),
                           );
                         },
                       ),
@@ -3646,6 +3800,13 @@ class _FavoritesPaneState extends State<_FavoritesPane> {
             ],
           ),
         ),
+        if (picked.isNotEmpty)
+          _SelectionBar(
+            count: picked.length,
+            onCopy: () => unawaited(_operate(picked, drag: false)),
+            onDrag: () => unawaited(_operate(picked, drag: true)),
+            onCancel: () => setState(_selected.clear),
+          ),
       ],
     );
   }
@@ -3729,7 +3890,14 @@ class _FolderTileState extends State<_FolderTile> {
 }
 
 class _FavoriteCard extends StatefulWidget {
+  final bool selected;
+  final bool selecting;
+  final VoidCallback onToggle;
+
   const _FavoriteCard({
+    required this.selected,
+    required this.selecting,
+    required this.onToggle,
     required this.appState,
     required this.message,
     required this.deviceName,
@@ -3752,8 +3920,8 @@ class _FavoriteCardState extends State<_FavoriteCard> {
 
   ChatMessage get m => widget.message;
 
-  void _toast(String text) => ScaffoldMessenger.of(context)
-      .showSnackBar(SnackBar(content: Text(text)));
+  void _toast(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
   /// 复制收藏：文字复制正文；图片复制图片本身（小图走图文混排剪贴板，
   /// 与聊天里「复制所选」同一套机制；大图退回文件复制）。
@@ -3827,8 +3995,10 @@ class _FavoriteCardState extends State<_FavoriteCard> {
   @override
   Widget build(BuildContext context) {
     final pending = favoritePending(m);
-    final image = pending ? null : messageImage(m, maxWidth: 160, maxHeight: 110,
-        radius: BorderRadius.circular(10));
+    final image = pending
+        ? null
+        : messageImage(m,
+            maxWidth: 160, maxHeight: 110, radius: BorderRadius.circular(10));
     final content = m.kind == ChatKind.text
         ? Text(m.textContent ?? '',
             maxLines: 3,
@@ -3851,105 +4021,135 @@ class _FavoriteCardState extends State<_FavoriteCard> {
                     style: TextStyle(fontSize: 11.5, color: context.subtle)),
               ],
             ));
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: _ease,
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.fromLTRB(16, 14, 10, 12),
-        decoration: BoxDecoration(
-          color: context.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-              color: _hover ? context.ink.withValues(alpha: 0.2) : context.line),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        if (widget.selecting || HardwareKeyboard.instance.isControlPressed) {
+          widget.onToggle();
+        }
+      },
+      child: MouseRegion(
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            curve: _ease,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.fromLTRB(16, 14, 10, 12),
+            decoration: BoxDecoration(
+              color: widget.selected ? context.chip : context.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                  color: _hover
+                      ? context.ink.withValues(alpha: 0.2)
+                      : context.line),
+            ),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.bookmark_border_rounded, size: 16, color: context.ink),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(m.note ?? '',
-                      style: TextStyle(
-                          fontFamily: context.titleFont,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: context.ink)),
-                ),
-                AnimatedOpacity(
-                  opacity: _hover ? 1 : 0.0,
-                  duration: const Duration(milliseconds: 150),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (m.kind == ChatKind.text &&
-                          (m.textContent ?? '').isNotEmpty)
-                        _MiniAction(
-                          icon: Icons.content_copy_outlined,
-                          tooltip: '复制文字',
-                          onTap: () => unawaited(_copyFavorite()),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _MiniAction(
+                      icon: widget.selected
+                          ? Icons.check_circle
+                          : Icons.circle_outlined,
+                      tooltip: '选择收藏',
+                      onTap: widget.onToggle,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(m.note ?? '',
+                          style: TextStyle(
+                              fontFamily: context.titleFont,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: context.ink)),
+                    ),
+                    if (!widget.selecting)
+                      AnimatedOpacity(
+                        opacity: _hover ? 1 : 0.0,
+                        duration: const Duration(milliseconds: 150),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (m.kind == ChatKind.text &&
+                                (m.textContent ?? '').isNotEmpty)
+                              _MiniAction(
+                                icon: Icons.content_copy_outlined,
+                                tooltip: '复制文字',
+                                onTap: () => unawaited(_copyFavorite()),
+                              ),
+                            if (m.kind == ChatKind.image &&
+                                !pending &&
+                                localPathOf(m) != null)
+                              _MiniAction(
+                                icon: Icons.content_copy_outlined,
+                                tooltip: '复制图片',
+                                onTap: () => unawaited(_copyFavorite()),
+                              ),
+                            if (m.kind == ChatKind.file &&
+                                !pending &&
+                                localPathOf(m) != null)
+                              _MiniAction(
+                                icon: Icons.download_outlined,
+                                tooltip: '下载到本地',
+                                onTap: () => unawaited(_downloadFavorite()),
+                              ),
+                            _MiniAction(
+                              icon: Icons.edit_outlined,
+                              tooltip: '修改备注',
+                              onTap: () => unawaited(
+                                  editMessageNote(context, widget.appState, m)),
+                            ),
+                            _MiniAction(
+                              icon: Icons.chat_bubble_outline_rounded,
+                              tooltip: '回到聊天',
+                              onTap: widget.onJump,
+                            ),
+                          ],
                         ),
-                      if (m.kind == ChatKind.image &&
-                          !pending &&
-                          localPathOf(m) != null)
-                        _MiniAction(
-                          icon: Icons.content_copy_outlined,
-                          tooltip: '复制图片',
-                          onTap: () => unawaited(_copyFavorite()),
-                        ),
-                      if (m.kind == ChatKind.file &&
-                          !pending &&
-                          localPathOf(m) != null)
-                        _MiniAction(
-                          icon: Icons.download_outlined,
-                          tooltip: '下载到本地',
-                          onTap: () => unawaited(_downloadFavorite()),
-                        ),
-                      _MiniAction(
-                        icon: Icons.edit_outlined,
-                        tooltip: '修改备注',
-                        onTap: () => unawaited(
-                            editMessageNote(context, widget.appState, m)),
                       ),
-                      _MiniAction(
-                        icon: Icons.chat_bubble_outline_rounded,
-                        tooltip: '回到聊天',
-                        onTap: widget.onJump,
-                      ),
-                    ],
-                  ),
+                  ],
                 ),
+                const SizedBox(height: 10),
+                GestureDetector(
+                  onTap: !widget.selecting &&
+                          !pending &&
+                          m.kind != ChatKind.text &&
+                          canOpenMessage(m)
+                      ? () async {
+                          if (HardwareKeyboard.instance.isControlPressed) {
+                            widget.onToggle();
+                            return;
+                          }
+                          final ok = await openMessageFile(context, m);
+                          if (ok) {
+                            widget.appState.chatStore.markFileOpened(m.id);
+                          }
+                        }
+                      : null,
+                  child: content,
+                ),
+                const SizedBox(height: 10),
+                Padding(
+                    padding: EdgeInsets.only(
+                        right:
+                            image != null || m.kind == ChatKind.file ? 80 : 0),
+                    child: Text(
+                      [
+                        m.direction == ChatDirection.send
+                            ? '我发给 ${widget.deviceName}'
+                            : '来自 ${widget.deviceName}',
+                        '${_dayLabel(m.timestamp)} ${_clock(m.timestamp)}',
+                        if (pending) '待同步',
+                        widget.folder ?? '未分类',
+                      ].join(' · '),
+                      style: TextStyle(fontSize: 11.5, color: context.subtle),
+                    )),
               ],
             ),
-            const SizedBox(height: 10),
-            GestureDetector(
-              onTap: !pending && m.kind != ChatKind.text && canOpenMessage(m)
-                  ? () async {
-                      final ok = await openMessageFile(context, m);
-                      if (ok) widget.appState.chatStore.markFileOpened(m.id);
-                    }
-                  : null,
-              child: content,
-            ),
-            const SizedBox(height: 10),
-            Text(
-              [
-                m.direction == ChatDirection.send ? '我发给 ${widget.deviceName}'
-                    : '来自 ${widget.deviceName}',
-                '${_dayLabel(m.timestamp)} ${_clock(m.timestamp)}',
-                if (pending) '待同步',
-                widget.folder ?? '未分类',
-              ].join(' · '),
-              style: TextStyle(fontSize: 11.5, color: context.subtle),
-            ),
-          ],
-        ),
-      ),
+          )),
     );
   }
 }
